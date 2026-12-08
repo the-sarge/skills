@@ -48,6 +48,7 @@ For repos whose artifacts are themselves security infrastructure (today: cpace o
 | the-sarge/cpace | Hardened | Compliant (reference) |
 | the-sarge/ai-cli | Binary | Compliant: first verified release v0.2.0-rc.1 published 2026-08-09; publisher ran green, all 13 assets independently downloaded, 12 checksums passed, and all six arm64 binaries reported the exact tagged commit |
 | the-sarge/ras | Binary | Publisher designed, never run — needs first verified release |
+| the-sarge/sctp | Library | Compliant: first fork release [v1.13.0](https://github.com/the-sarge/sctp/releases/tag/v1.13.0) published 2026-12-08 UTC, annotated tag `30864f74b5c320788b05300448df2571a684e01d` on SHA `374961fd8132aa1769a6ac5aeb44bca09a4fd8db`. No publisher workflow: local `task preflight` (Darwin/arm64) and [deep checks 48006018728](https://github.com/the-sarge/sctp/actions/runs/48006018728) passed at the tagged SHA, and a `pion/webrtc/v4` consumer built against it through `proxy.golang.org`. The module path stays `github.com/pion/sctp`, so consumers use `replace`; runbook `docs/release.md`. Adoption lesson: read the assembled notes file before `gh release create`, which accepts an empty file (v1.13.0 briefly published with an empty body, corrected by `gh release edit`; tag untouched) |
 | GridSwarm/wiremux | Binary | Publishing works; over-spec relative to policy; simplify opportunistically, don't rewrite |
 | GridSwarm/codemux | Library | Compliant (manual) |
 | GridSwarm/keymux | Library | No code yet; adopt at first release |
