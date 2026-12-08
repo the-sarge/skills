@@ -45,6 +45,7 @@ For repos whose artifacts are themselves security infrastructure (today: cpace o
 
 | Repo | Tier | Status (2026-08-05) |
 |---|---|---|
+| the-sarge/acgo | Binary | Compliant: [v3.0.0](https://github.com/the-sarge/acgo/releases/tag/v3.0.0) published 2026-11-28 UTC from SHA `259cfa88e7161924ec6ce48f240be89507feac50` ([publisher 46191362819](https://github.com/the-sarge/acgo/actions/runs/46191362819), all 5 archives and `SHA256SUMS` independently downloaded and checksum-verified; `darwin/arm64` reported `3.0.0` / `259cfa88e7161924ec6ce48f240be89507feac50` via `--version` and passed `--smoke`). First verified release: [v3.0.0-rc.1](https://github.com/the-sarge/acgo/releases/tag/v3.0.0-rc.1), 2026-11-27 UTC ([publisher 45937569424](https://github.com/the-sarge/acgo/actions/runs/45937569424)). |
 | the-sarge/cpace | Hardened | Compliant (reference) |
 | the-sarge/ai-cli | Binary | Compliant: first verified release v0.2.0-rc.1 published 2026-08-09; publisher ran green, all 13 assets independently downloaded, 12 checksums passed, and all six arm64 binaries reported the exact tagged commit |
 | the-sarge/ras | Binary | Publisher designed, never run — needs first verified release |
