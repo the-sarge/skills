@@ -86,7 +86,7 @@ For every criterion containing a universal quantifier, record its supported doma
 
 ## Operating Discipline
 
-Follow the shared review-loop and contract-closure baselines supplied by `$implement-architecture-slice` for every slice/PR. {Repository `Review-loop exception:` entries from `AGENTS.md`, or none.} Weigh any replacement design in a scoped re-audit with the shared design-cost reference. {Track-specific approach stop conditions and vocabulary reminders.}
+Follow the shared review-loop and contract-closure protocols supplied by `$implement-architecture-slice` for every slice/PR. {Repository `Review-loop exception:` entries from `AGENTS.md`, or none.} Weigh any replacement design in a scoped re-audit with the shared design-cost reference. {Track-specific approach stop conditions and vocabulary reminders.}
 ```
 
 ## Program-overview doc skeleton

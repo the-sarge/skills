@@ -6,7 +6,7 @@ description: >-
 
 # RAS Review Loop
 
-Drive an existing PR through the review phase of the shared [review-loop baseline](../_shared/REVIEW-LOOP.md). The current agent owns judgment and edits; RAS supplies review and verification evidence.
+Drive an existing PR through the review phase of the shared [review-loop protocol](../_shared/REVIEW-LOOP.md). The current agent owns judgment and edits; RAS supplies review and verification evidence.
 
 This skill stops when the shared bounded review algorithm finishes against the declared evidence plan and review-round budget. It does not merge the PR, run final certification or hosted CI, update trackers, append the development journal, or perform release cleanup.
 

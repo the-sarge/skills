@@ -100,7 +100,7 @@ Repositories supply **facts**: the certification command (`task preflight` when 
 **E3. Line 76** (low/nit policy, last bullet), replace with:
 
 ```markdown
-- When every accepted fix from a review is docs-only polish (a cheap, high-confidence correction to wording, formatting or a link that does not change what any reader, person or agent, is told to do), skip another RAS review/verify cycle, run lightweight local docs checks plus a new local certification, and report that the RAS rerun was skipped by policy. A change to a rule, command or instruction is never polish, whatever the file type.
+- When every accepted fix from a review, whatever the finding's severity, is docs-only polish (a cheap, high-confidence correction to wording, formatting or a link that does not change what any reader, person or agent, is told to do), skip another RAS review/verify cycle, run lightweight local docs checks plus a new local certification, and report that the RAS rerun was skipped by policy. A change to a rule, command or instruction is never polish, whatever the file type.
 ```
 
 **E4. Line 100**, replace the first sentence ("After accepted findings from the initial review are verified, run at most one fully briefed replacement review.") with:
@@ -109,7 +109,7 @@ Repositories supply **facts**: the certification command (`task preflight` when 
 Decide the replacement review once, after disposing of the initial review, for its whole accepted `fix-now` set:
 
 - No accepted `fix-now` findings: no replacement review.
-- Every accepted fix is docs-only polish: apply the low/nit docs-only polish rule; no RAS verification or replacement review.
+- Every accepted fix is docs-only polish: apply the docs-only polish rule in the low/nit policy; no RAS verification or replacement review.
 - Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review. The size of the fixes does not change this.
 
 The replacement review is the last ordinary review round.
@@ -159,7 +159,7 @@ Existing headings keep their anchors; the new anchor is `#when-the-default-branc
 
 | File | Line | Replace | With |
 |---|---|---|---|
-| `planit/SKILL.md` | 12 | "Read the repository's review protocol when present and compose its stronger repository-specific rules with the shared [review-loop baseline](../_shared/REVIEW-LOOP.md)." | "Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md), taking repository facts as it describes." |
+| `planit/SKILL.md` | 12 | "Read the repository's review protocol when present and compose its stronger repository-specific rules with the shared [review-loop protocol](../_shared/REVIEW-LOOP.md)." | "Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md), taking repository facts as it describes." |
 | `planit/SKILL.md` | 31 | "Any later candidate change invalidates this receipt and returns the PR to review before a new certification, except the shared protocol's docs-only polish exemption: run its lightweight docs checks and generate a new local certification without another RAS review." | "Any later change to the candidate or its base invalidates this receipt, as the shared [certification rule](../_shared/REVIEW-LOOP.md#exact-head-local-certification-and-hosted-ci) describes." |
 | `planit/SKILL.md` | 33 | "If `main` advances, update the branch and repeat review, local certification, and CI." | "If `main` advances, follow the shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances)." |
 | `loop-review/SKILL.md` | 12 | first sentence (same wording as `planit:12`) | "Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md), taking repository facts as it describes." |
@@ -167,21 +167,21 @@ Existing headings keep their anchors; the new anchor is `#when-the-default-branc
 | `loop-review-merge/SKILL.md` | 14 | "Run the composed exact-head local-certification phase" | "Run the exact-head local-certification phase" |
 | `loop-review-merge/SKILL.md` | 15 | end of step 4 | append "If the default branch advances, follow the shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances)." |
 | `loop-review-merge/SKILL.md` | 21 | "The skill is complete when the reviewed, locally certified, and hosted-verified head is merged." | "The skill is complete when the locally certified and hosted-verified head is merged, its review evidence covering it directly or through a recorded base update." |
-| `ras-review-loop/SKILL.md` | 9 | ", composed with any stronger repository review protocol." | "." |
+| `ras-review-loop/SKILL.md` | 9 | "[review-loop baseline](../_shared/REVIEW-LOOP.md), composed with any stronger repository review protocol." | "[review-loop protocol](../_shared/REVIEW-LOOP.md)." |
 | `ras-review-loop/SKILL.md` | 18 | "4. Read the accepted work contract and repository review protocol." | "4. Read the accepted work contract and the repository facts the shared protocol names." |
 | `ras-review/SKILL.md` | 93 | "For a replacement review permitted by the baseline," | "For a replacement review owed under the shared protocol," |
 | `implement-architecture-slice/SKILL.md` | 25 | the whole paragraph | "Take repository facts and any `Review-loop exception:` entries as the shared review-loop protocol describes." |
-| `implement-architecture-slice/SKILL.md` | 88 | first three sentences ("Follow the shared … or explicit, reasoned overrides.") | "Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md); it owns disposition, family, stop, budget, certification, CI, merge, and base-update rules." Then "use RAS only as the composed protocol permits" becomes "use RAS only as that protocol permits". The rest stays. |
+| `implement-architecture-slice/SKILL.md` | 88 | first three sentences ("Follow the shared … or explicit, reasoned overrides.") | "Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md) for every loop rule." Then "use RAS only as the composed protocol permits" becomes "use RAS only as that protocol permits". The rest stays. |
 | `implement-architecture-slice/SKILL.md` | 92 | "requires the composed exact-head gates again" | "requires the shared exact-head gates again" |
 | `implement-architecture-slice/SKILL.md` | 96 | "If the base advances, repeat every gate required by the repository protocol." | "If the base advances, follow the shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances); the frontier revalidation above still applies to the updated head." |
 | `implement-architecture-slice/SKILL.md` | 98 | "This step is complete only when the exact reviewed, locally certified, and hosted-verified head is merged." | "This step is complete only when the exact locally certified and hosted-verified head is merged, its review evidence covering it directly or through a recorded base update." |
 | `architecture-handoff/SKILL.md` | 34 | first three sentences ("Every plan's Operating Discipline … limited to the differences.") | "Every plan's Operating Discipline section states that the shared [review-loop](../_shared/REVIEW-LOOP.md) and [contract-closure](../_shared/CONTRACT-CLOSURE.md) protocols govern, and names any `Review-loop exception:` entries in the repository's `AGENTS.md`. Repository documents hold facts, never loop rules." The last sentence becomes "Verify, by reference to the shared protocols or in the plan, that the plan covers …", list unchanged. |
-| `architecture-handoff/TEMPLATES.md` | 89 | ", composed with any existing repository-specific `docs/REVIEW-LOOP.md` and `docs/CONTRACT-CLOSURE.md` overlays." | ". {Repository `Review-loop exception:` entries from `AGENTS.md`, or none.}" |
+| `architecture-handoff/TEMPLATES.md` | 89 | "contract-closure baselines" and ", composed with any existing repository-specific `docs/REVIEW-LOOP.md` and `docs/CONTRACT-CLOSURE.md` overlays." | "contract-closure protocols" and ". {Repository `Review-loop exception:` entries from `AGENTS.md`, or none.}" |
 | `architecture-handoff/TEMPLATES.md` | 130 | "shared review-loop baseline plus any existing repository-specific `docs/REVIEW-LOOP.md` overlay for every child PR" | "shared review-loop protocol for every child PR" |
 | `orchestrate-architecture-program/SKILL.md` | 20 | "and review/merge overlays" | "and the repository facts the shared review-loop protocol names" |
-| `orchestrate-architecture-program/SKILL.md` | 24 | ", composing repository overlays without copying their rules here." | ", taking repository facts as they describe." |
+| `orchestrate-architecture-program/SKILL.md` | 24 | "Read the shared review and contract-closure baselines … composing repository overlays without copying their rules here." | "Read the shared review-loop and contract-closure protocols before making delegated technical approval decisions, taking repository facts as the review-loop protocol describes." |
 | `orchestrate-architecture-program/WORKERS.md` | 22 | "review/merge overlay locations" | "any `Review-loop exception:` entries" |
-| `orchestrate-architecture-program/WORKERS.md` | 25 | end of bullet | append "Workers finish review while queued and update the branch and certify once they hold the turn, per the shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances)." |
+| `orchestrate-architecture-program/WORKERS.md` | 25 | end of bullet | append "The shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances) says what workers finish while queued." |
 | `orchestrate-architecture-program/WORKERS.md` | 37 | "Reviewed and certified head, observed base," | "Reviewed and certified heads, any base-update record, observed base," |
 | `orchestrate-architecture-program/FOLLOW-UPS.md` | 41 | "or its composed review/validation/merge protocol when there is no separate documentation route" | "or the shared review-loop protocol with the repository's facts when there is no separate documentation route" |
 | `README.md` | 29–30 | "Repositories may overlay these with stronger rules of their own. An overlay adds / and explicitly overrides; it does not restate." | "These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`." (one physical line) |
@@ -196,9 +196,9 @@ New section immediately above the `# New test sections belong above this line` c
 # --- shared review-loop protocol: one protocol, replacement decision, base updates
 # Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or
 # reversing the rule fails here, not only deleting its heading.
-loop="$repo_root/_shared/REVIEW-LOOP.md"
+review_loop="$repo_root/_shared/REVIEW-LOOP.md"
 require_loop_rule() {
-  rg -Fq -- "$1" "$loop" || fail "_shared/REVIEW-LOOP.md: missing operative rule: $1"
+  rg -Fq -- "$1" "$review_loop" || fail "_shared/REVIEW-LOOP.md: missing operative rule: $1"
 }
 # Fails on any live skill text still carrying retired review-loop wording, and on
 # a failed search (rg exit 2), which must never read as "no matches".
@@ -369,5 +369,7 @@ Change A and skills-repo CI stay separate later decisions.
 | 13 GridCast cancellation | Owner decision; summary and risk table corrected | decision 3 |
 | 14 Reproducible rollout count | Fixed | After rollout |
 | Do Not Act On (5 items) | Agreed | — |
+
+Code-review preparation pass at `2a729fc` (Standards and Spec reviewers in parallel, fresh contexts). Spec: no findings. Standards, fixed: "protocol" rather than "baseline" on the lines this PR edits; the polish rule applies whatever the finding's severity; `WORKERS.md` and `implement-architecture-slice` point at the shared rule instead of restating it; `review_loop` variable name. Rejected: loosening the guards to short phrases (they deliberately pin operative clauses); pre-existing `planit` restatements and `implement-architecture-slice:92` wording. Deferred: where repository-wide skill tests live (with skills-repo CI, step 9).
 
 Implementation tabletop (fresh agent reading only `_shared/REVIEW-LOOP.md` and `planit/SKILL.md`, 17 scenarios): 12 unambiguous as intended. Fixed: a code change made inside the loop's fix/verify steps no longer reads as owing another review (E6); an edit the PR's code needs for the new base is rule 1 (E8); an interface change in the new base is a stated rule-2 trigger; an exception quotes or links the rule it replaces (E1). Pre-existing ambiguities left for a follow-up: where CI-failure fixes sit in the review budget, `gh pr merge --squash` versus planit's "repository-required strategy", the inner fix/verify loop's lack of a limit, and pushing a base update to an already-ready PR before recertification.

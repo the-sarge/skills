@@ -910,9 +910,9 @@ rg -Fq 'short_description: "Audit and apply the draft-gated pull_request CI stan
 # --- shared review-loop protocol: one protocol, replacement decision, base updates
 # Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or
 # reversing the rule fails here, not only deleting its heading.
-loop="$repo_root/_shared/REVIEW-LOOP.md"
+review_loop="$repo_root/_shared/REVIEW-LOOP.md"
 require_loop_rule() {
-  rg -Fq -- "$1" "$loop" || fail "_shared/REVIEW-LOOP.md: missing operative rule: $1"
+  rg -Fq -- "$1" "$review_loop" || fail "_shared/REVIEW-LOOP.md: missing operative rule: $1"
 }
 # Fails on any live skill text still carrying retired review-loop wording, and on
 # a failed search (rg exit 2), which must never read as "no matches".

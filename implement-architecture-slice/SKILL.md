@@ -85,7 +85,7 @@ This step is complete when the preparation pass is complete, the intended PR imp
 
 ## 4. Review, certify, and merge
 
-Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md); it owns disposition, family, stop, budget, certification, CI, merge, and base-update rules. Judge and fix findings yourself; use RAS only as that protocol permits. Route a `stop-for-decision` finding to the scoped re-audit branch only when no new user decision is required, and record dispositions and causal roots in linked audit history rather than appending them to the normative plan.
+Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md) for every loop rule. Judge and fix findings yourself; use RAS only as that protocol permits. Route a `stop-for-decision` finding to the scoped re-audit branch only when no new user decision is required, and record dispositions and causal roots in linked audit history rather than appending them to the normative plan.
 
 Always run RAS reviews through `ras-review` and RAS verifications through `ras-verify`. This is mandatory: never invoke `ras review`, `ras verify`, or equivalent direct CLI paths during this workflow, even when their syntax is known. Those skills carry run handling, severity-independent finding disposition, and the routing that presents only `stop-for-decision` findings to the operator before any fix; a direct CLI call silently drops all of it. If either required skill is unavailable, stop and report the missing dependency instead of falling back to the CLI.
 
