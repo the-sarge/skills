@@ -945,6 +945,7 @@ require_loop_rule 'once, for the whole accepted fix set from the initial review'
 require_loop_rule 'Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review.'
 require_loop_rule 'if every fix-now finding is docs-only polish:'
 require_loop_rule 'A change to a rule, command or instruction is never polish'
+require_loop_rule 'apply the edits, skip another RAS review/verify cycle, run lightweight local docs checks, and report that the RAS rerun was skipped by policy; certify the final head as usual'
 awk '/STOP, preserve the branch, and report the evidence/{stop=NR} /if every fix-now finding is docs-only polish:/{polish=NR} END{exit !(stop && polish > stop)}' "$review_loop" ||
   fail '_shared/REVIEW-LOOP.md: the docs-only polish exit must follow the family, history, and approach-stop checks'
 reject_retired_wording \
@@ -955,7 +956,7 @@ reject_retired_wording \
 require_loop_rule '### When the default branch advances'
 require_loop_rule "1. If the update needed conflict resolution, or any edit to the PR's own content to work with the new base, run one review of the updated head."
 require_loop_rule '2. Otherwise, if the new base changes an interface or contract the PR relies on,'
-require_loop_rule 'fix and verify accepted `fix-now` findings at the exact pushed head without another review'
+require_loop_rule 'fix accepted `fix-now` findings and verify them at the exact pushed head unless every one is docs-only polish, run no further review'
 require_loop_rule "A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first"
 require_loop_rule 'If, after rule 3 carried the evidence forward,'
 require_loop_rule '3. Otherwise, run no review. The review and verification evidence carries forward.'
