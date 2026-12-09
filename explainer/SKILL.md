@@ -27,7 +27,7 @@ Read the request into these fields, stating any default you apply:
 - **Topic**, and its **slug** (lowercase words joined by hyphens).
 - **Page kind.** A disagreement page when the disagreement is the subject: "X vs Y", "the debate over", "why do people disagree about", differing perspectives. Otherwise a mechanism page; a mechanism page with a contested corner stays a mechanism page and uses honesty labels there.
 - **Reader.** Default: a smart, curious adult new to this topic but not to thinking; for technical topics, an experienced software engineer. A `for:` phrase names someone else.
-- **Focus**, if the user named one ("skip the basics, focus on counting Bloom filters").
+- **Focus**, if the user named one ("skip the basics, focus on how BBR probes for bandwidth").
 - **Source mode.** Web by default. Codebase when the topic is the user's own project ("explain my GridCast app"): find the repository (current directory, a path the user gives, or ask), and treat its code, docs, and history as the primary sources. A topic can use both.
 - **Named sources**: URLs, local files, repositories, or works by title and author. They are anchors: research reads them first and builds on them, then supplements for gaps, competing views, and verification. When the user says "only these" or "stick to these", research adds nothing else and the page states that it draws on the named sources.
 - **Checkpoint.** On by default. "Just build it", "no plan", or similar turns it off.
