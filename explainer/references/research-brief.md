@@ -69,6 +69,8 @@ Rules for the file:
 
 ## Splitting the work
 
+When you are adding to an existing `sources.md` (a revision), start at the next unused source ID you are given and keep the file's existing sections.
+
 If the topic is large, you may be one of several researchers, each given a subtopic; write only your subtopic's sections and use the ID prefix you are given (for example `S-B1`, `S-B2`) so IDs stay unique.
 
 **Complete when:** every claim in `sources.md` carries a source ID; every source in the table has an access status; every named source appears in the table; disagreements are recorded; and the figures, dates, and quotations table holds every value a precise page on this topic would need.

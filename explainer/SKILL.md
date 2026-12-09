@@ -18,8 +18,6 @@ sources.md   research findings with citations
 verify/      computation scripts, their output, and verify/README.md
 ```
 
-If `<topic-slug>/` already exists, the request is a revision: go to [Revising an existing page](#revising-an-existing-page).
-
 ## 1. Intake
 
 Read the request into these fields, stating any default you apply:
@@ -32,9 +30,11 @@ Read the request into these fields, stating any default you apply:
 - **Named sources**: URLs, local files, repositories, or works by title and author. They are anchors: research reads them first and builds on them, then supplements for gaps, competing views, and verification. When the user says "only these" or "stick to these", research adds nothing else and the page states that it draws on the named sources.
 - **Checkpoint.** On by default. "Just build it", "no plan", or similar turns it off.
 
+Last, list `<output-root>`. If a directory holds a page on this topic (the same slug, or the same subject under another name: "BBRv3" and "BBR congestion control"), the request is a revision: go to [Revising an existing page](#revising-an-existing-page). Otherwise create `<slug>/`.
+
 When the topic name could mean materially different things ("Task" the runner versus task queues, "CPace" the PAKE versus anything else), ask one question before research.
 
-**Complete when:** topic, slug, page kind, reader, source mode, named sources (with mode), and checkpoint choice are all known, and the output directory is created.
+**Complete when:** topic, slug, page kind, reader, source mode, named sources (with mode), and checkpoint choice are all known, `<output-root>` has been checked for an existing page on the topic, and the new output directory is created.
 
 ## 2. Research
 
@@ -66,6 +66,6 @@ Run the checks in [references/verification.md](references/verification.md): comp
 
 ## Revising an existing page
 
-Read `plan.md` and `sources.md` first. Research only what is new, appending to `sources.md` in its existing format. Update `plan.md`; when the revision changes the tension chain or cruxes, or adds widgets, show the plan change to the user (unless the checkpoint is off). Edit `index.html`, then run all of stage 5, with the fact-check covering the whole page. When the user asks to start over, rename the old directory to `<topic-slug>.<YYYY-MM-DD>` and begin at stage 1.
+Read `plan.md` and `sources.md` first. Research only what is new, appending to `sources.md` in its existing format; give the research subagent the next unused source ID so numbering continues. Update `plan.md`; when the revision changes the tension chain or cruxes, or adds widgets, show the plan change to the user (unless the checkpoint is off). Edit `index.html`, then run all of stage 5, with the fact-check covering the whole page. When the user asks to start over, rename the old directory to `<topic-slug>.<YYYY-MM-DD>` (adding `-2`, `-3`… if that name is taken) and begin at stage 1.
 
 **Complete when:** the page reflects the request and stage 5's completion line holds.

@@ -17,9 +17,9 @@ Start from the tension chain (or the cruxes, on a disagreement page): for each l
 | **Causal web** | Several forces combine to produce an outcome | Select a factor to see its links and evidence, and who emphasizes it | Causes of the Reformation; Fed rate transmission channels |
 | **Comparison table** | Alternatives trade off along shared dimensions | Sort, filter, or highlight a dimension | Erasure codes by overhead and speed |
 | **Before/after toggle** | One change transforms a picture | A toggle | With and without a precode |
-| **Crux map** (disagreement) | Positions follow from premises | Choose a stance on each crux and see which positions hold that combination | Calvinism, Arminianism, Molinism by stance on election, grace, freedom |
-| **Two readings** (disagreement) | One text, data set, or event is read differently | Toggle between each position's annotated reading | Romans 9 read each way |
-| **Position spectrum** (disagreement) | Many positions spread along a few cruxes | Select a position to open its strongest statement | Views on divine sovereignty and freedom |
+| **Crux map** (disagreement) | Positions follow from premises | Choose a stance on each crux and see which positions hold that combination | Positions on a constitutional question by stance on fixed meaning, precedent, and who should adapt the law |
+| **Two readings** (disagreement) | One text, data set, or event is read differently | Toggle between each position's annotated reading | One constitutional clause read by each interpretive school |
+| **Position spectrum** (disagreement) | Many positions spread along a few cruxes | Select a position to open its strongest statement | Schools of interpretation along fixed-versus-evolving meaning |
 
 Crux maps, two readings, and position spectra show how positions follow from premises; they never score, rank, or recommend.
 

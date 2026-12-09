@@ -37,7 +37,7 @@ Record what was operated and seen in `verify/browser.md`: the console state, eac
 
 Fill in [fact-check-brief.md](fact-check-brief.md) and dispatch it to a subagent with a fresh context. When it returns, act on `verify/fact-check.md`:
 
-- **contradicted**: correct the page from the better source, and fix `sources.md` if the error started there.
+- **contradicted**: correct the page from the better source, and fix `sources.md` if the error started there. If the claim rests on a user-named source, present both sources' accounts with an honesty label instead, and list the conflict in the report.
 - **unsupported**: find support and add it to `sources.md`, or remove the claim.
 - **contested-presented-as-settled**: rewrite with an honesty label naming who disagrees.
 - **Could not settle**: keep the claim only with an honesty label, and list it in the report to the user.
@@ -66,4 +66,5 @@ When verification is done, tell the user:
 - the path to `index.html`, and how to open it (serve it over HTTP if math must render without the file-preview limitation);
 - two lines on what the page teaches and how (the mental shift or the cruxes, and the widgets);
 - verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts;
+- named sources that could not be read, and any conflict between a named source and other sources, with how the page presents it;
 - anything that could not be settled, as a list.

@@ -214,7 +214,9 @@ footer.sources ol { padding-left: 1.25rem; }
   /** Register a widget: init(root) runs once on load; reset(root) runs when its [data-reset] button is pressed. */
   function registerWidget(id, impl) {
     widgets.set(id, impl);
-    if (document.readyState !== "loading") startWidget(id);
+    // Widget scripts run at the end of <body>, so the element already exists: start now rather than
+    // waiting for DOMContentLoaded, which a stalled CDN request for deferred scripts would delay.
+    if (document.getElementById(id)) startWidget(id);
   }
   function startWidget(id) {
     const root = document.getElementById(id);

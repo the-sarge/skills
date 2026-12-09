@@ -32,7 +32,7 @@ Each section does one job: introduce a tension, resolve it, or let the reader op
 
 ## Voice
 
-Write as a knowledgeable guide talking to one smart reader: direct, concrete, conversational. Say what is surprising, elegant, or strange when it is, because that is where attention goes. Speak from the sources and the mechanism; write experience only as attributed fact ("operators at Google reported…"), never as the guide's own anecdote.
+Write as a knowledgeable guide talking to one smart reader: direct, concrete, conversational. Say what is surprising, elegant, or strange when it is, because that is where attention goes. On a disagreement page, attribute any such judgment to whoever holds it, so the guide's own voice stays neutral between positions. Speak from the sources and the mechanism; write experience only as attributed fact ("operators at Google reported…"), never as the guide's own anecdote.
 
 Prose habits to use:
 
@@ -72,6 +72,7 @@ End with whatever of these serves the topic, in an order that ends on a lift:
 **Focus:** <user's focus, or "none given">
 **Mental shift:** <one sentence>
 **Worked example:** <the example, with its numbers>
+**Commit:** <codebase mode: the repository commit the page describes; otherwise omit>
 
 ## Tension chain
 1. <Section title>: <the tension or resolution, one line>
