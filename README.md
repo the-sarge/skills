@@ -23,7 +23,6 @@ _releases/          # reviewed installation states that are not installed
 | Document | Owns |
 | --- | --- |
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
-| `_shared/PREFLIGHT-REVIEWERS.md` | the Counterexample and Claims reviewer briefs, the rules every preflight reviewer follows, and reviewer model tiers for the code-review preparation pass |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | weighing design options by the ordering and consistency obligations they add before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 
@@ -83,7 +82,7 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 ## Workflow skills
 
-`planit` plans standalone work and drives it to merge.
+`planit` plans standalone work and drives it to merge. `preflight-code-review` is the four-reviewer pass that `planit` and `implement-architecture-slice` run before the first RAS review.
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.
