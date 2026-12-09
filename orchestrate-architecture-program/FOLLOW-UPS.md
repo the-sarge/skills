@@ -38,7 +38,7 @@ Use repository mappings for these canonical states. Never triage external PRs as
 
 Triage may update `GLOSSARY.md`, ADRs, or `.out-of-scope/` records. Recording a rejection already settled by an accepted contract remains within delegated triage; a new product rejection still needs the human decision required by the delegation boundary.
 
-Use the worker's dedicated branch/worktree and the repository's authorized documentation workflow, or its composed review/validation/merge protocol when there is no separate documentation route. Obtain the coordinator's serialized merge turn. This uses existing gates; it does not add a new approval or review gate.
+Use the worker's dedicated branch/worktree and the repository's authorized documentation workflow when it has one; on either route, review, certification, and merge follow the shared review-loop protocol with the repository's facts. Obtain the coordinator's serialized merge turn. This uses existing gates; it does not add a new approval or review gate.
 
 Before an issue closure or ready brief relies on such a document as established, verify the resulting commit is reachable from the authoritative branch and cite the durable document link. A local file, pushed branch, or open documentation PR is pending publication. Include the document link and applicable review, validation, and merge evidence in the worker receipt. On interruption, record document publication as pending closure and resume that stage; continue independent work while it remains pending.
 

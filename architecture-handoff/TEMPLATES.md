@@ -86,7 +86,7 @@ For every criterion containing a universal quantifier, record its supported doma
 
 ## Operating Discipline
 
-Follow the shared review-loop and contract-closure baselines supplied by `$implement-architecture-slice` for every slice/PR, composed with any existing repository-specific `docs/REVIEW-LOOP.md` and `docs/CONTRACT-CLOSURE.md` overlays. Weigh any replacement design in a scoped re-audit with the shared design-cost reference. {Track-specific approach stop conditions and vocabulary reminders.}
+Follow the shared review-loop and contract-closure protocols supplied by `$implement-architecture-slice` for every slice/PR. {Repository `Review-loop exception:` entries from `AGENTS.md`, or none.} Weigh any replacement design in a scoped re-audit with the shared design-cost reference. {Track-specific approach stop conditions and vocabulary reminders.}
 ```
 
 ## Program-overview doc skeleton
@@ -127,7 +127,7 @@ Implement only through the audited child slices in **`docs/adr/{date}-{track}-pl
 - Depends on: {parent/child issues or none}
 - Size: {n} audited child slices/PRs
 - Status: {current state}
-- Process: shared review-loop baseline plus any existing repository-specific `docs/REVIEW-LOOP.md` overlay for every child PR
+- Process: shared review-loop protocol for every child PR
 - Program index: `docs/adr/{date}-architecture-deepening-program.md`
 - Normative plan: `docs/adr/{date}-{track}-plan.md`
 

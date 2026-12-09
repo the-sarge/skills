@@ -26,8 +26,7 @@ _releases/          # reviewed installation states that are not installed
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | weighing design options by the ordering and consistency obligations they add before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 
-Repositories may overlay these with stronger rules of their own. An overlay adds
-and explicitly overrides; it does not restate.
+These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
 ## Installing
 

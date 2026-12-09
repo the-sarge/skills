@@ -6,7 +6,7 @@ description: >-
 
 # RAS Review Loop
 
-Drive an existing PR through the review phase of the shared [review-loop baseline](../_shared/REVIEW-LOOP.md), composed with any stronger repository review protocol. The current agent owns judgment and edits; RAS supplies review and verification evidence.
+Drive an existing PR through the review phase of the shared [review-loop protocol](../_shared/REVIEW-LOOP.md). The current agent owns judgment and edits; RAS supplies review and verification evidence.
 
 This skill stops when the shared bounded review algorithm finishes against the declared evidence plan and review-round budget. It does not merge the PR, run final certification or hosted CI, update trackers, append the development journal, or perform release cleanup.
 
@@ -15,7 +15,7 @@ This skill stops when the shared bounded review algorithm finishes against the d
 1. Confirm the current directory is the intended repository and inspect `git status --short --branch`.
 2. Prefer a dedicated worktree and account for user-owned changes.
 3. Confirm the PR URL, branch, and live head with `gh pr view`.
-4. Read the accepted work contract and repository review protocol. Require the contract to satisfy the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing).
+4. Read the accepted work contract and the repository facts the shared protocol names. Require the contract to satisfy the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing).
 5. Read prior review and verification history so later rounds do not relitigate settled evidence.
 6. Follow the baseline's automated-fixer safety policy; do not hand review output to an autonomous fixer.
 
