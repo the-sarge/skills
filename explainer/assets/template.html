@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- EXPLAINER: page title -->
+<title>Explainer title</title>
+<!-- EXPLAINER: one-sentence description of what the page teaches -->
+<meta name="description" content="What this page teaches, in one sentence.">
+
+<!-- Math: KaTeX, pinned and integrity-checked. If these fail to load, the raw TeX stays readable. -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/contrib/auto-render.min.js" integrity="sha384-bjyGPfbij8/NDKJhSGZNP/khQVgtHUE5exjm4Ydllo42FwIgYsdLO2lXGmRBf5Mz" crossorigin="anonymous"></script>
+
+<!-- EXPLAINER: optional web fonts. Use pinned @fontsource packages from jsDelivr with an integrity hash, e.g.
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/<family>@<version>/index.css" integrity="sha384-…" crossorigin="anonymous">
+Then name the family first in the --font-* stacks below; the system fonts after it are the fallback. -->
+
+<style>
+/* ===== Theme: the page's visual identity. EXPLAINER: set these for the topic. ===== */
+:root {
+  --bg: #0f1115;
+  --surface: #171a21;
+  --ink: #e8e6e1;
+  --ink-muted: #a3a6ad;
+  --accent: #7cc4ff;
+  --accent-2: #f2b880;
+  --rule: #2a2f3a;
+  --font-display: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-body: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --measure: 68ch;
+  color-scheme: dark;
+}
+
+/* ===== Base ===== */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1.125rem/1.7 var(--font-body);
+  overflow-wrap: break-word;
+}
+main, .hero-inner, footer.sources { width: min(100% - 2.5rem, var(--measure)); margin-inline: auto; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; letter-spacing: -0.01em; }
+h2 { font-size: clamp(1.6rem, 4vw, 2.2rem); margin: 0 0 1rem; }
+h3 { font-size: 1.25rem; margin: 2rem 0 0.5rem; }
+p { margin: 0 0 1.2rem; }
+a { color: var(--accent); }
+code, kbd, pre { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--surface); padding: 0.1em 0.35em; border-radius: 4px; }
+pre { background: var(--surface); padding: 1rem; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.25rem 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* ===== Hero ===== */
+header.hero { padding: clamp(4rem, 14vh, 9rem) 0 clamp(3rem, 8vh, 5rem); border-bottom: 1px solid var(--rule); }
+.hero .kicker { font: 600 0.8rem/1 var(--font-mono); letter-spacing: 0.18em; text-transform: uppercase; color: var(--accent); margin-bottom: 1.5rem; }
+.hero h1 { font-size: clamp(2.4rem, 8vw, 4.75rem); margin: 0 0 1.5rem; }
+.hero .promise { font-size: clamp(1.15rem, 2.4vw, 1.4rem); color: var(--ink-muted); max-width: 46ch; }
+
+/* ===== Chapters ===== */
+section.chapter { padding: 3.5rem 0 1rem; }
+section.chapter + section.chapter { border-top: 1px solid var(--rule); }
+.callout { border-left: 3px solid var(--accent-2); background: var(--surface); padding: 1rem 1.25rem; border-radius: 0 8px 8px 0; margin: 1.5rem 0; }
+.callout > :last-child { margin-bottom: 0; }
+.label-honest { font: 600 0.75rem/1.4 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-2); }
+
+/* ===== Glossary terms and math explanations ===== */
+.term {
+  text-decoration: underline dotted color-mix(in srgb, var(--accent) 55%, transparent);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
+  cursor: help;
+}
+.term:hover, .term[aria-expanded="true"] { color: var(--accent); }
+.math-explain { cursor: help; border-bottom: 1px dotted color-mix(in srgb, var(--accent-2) 60%, transparent); }
+.math-explain:hover, .math-explain[aria-expanded="true"] { background: color-mix(in srgb, var(--accent-2) 12%, transparent); }
+#popover {
+  position: fixed; z-index: 50; max-width: min(24rem, calc(100vw - 1.5rem));
+  background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 10px;
+  padding: 0.9rem 1rem; font-size: 0.95rem; line-height: 1.55;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+}
+#popover[hidden] { display: none; }
+#popover .pop-title { font: 600 0.8rem/1.3 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); margin-bottom: 0.4rem; }
+#popover p:last-child { margin-bottom: 0; }
+
+/* ===== Widgets ===== */
+figure.widget { margin: 2.5rem 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+.widget-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; padding: 1rem 1.25rem 0.5rem; }
+.widget-head .widget-label { font: 600 0.75rem/1 var(--font-mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent); }
+.widget-head .widget-title { font: 600 1.05rem/1.3 var(--font-display); }
+.widget-controls { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; padding: 0.5rem 1.25rem; font-family: var(--font-display); font-size: 0.95rem; }
+.widget-controls label { display: inline-flex; gap: 0.5rem; align-items: center; }
+.widget-controls output { font-family: var(--font-mono); min-width: 4ch; }
+.widget-stage { padding: 1rem 1.25rem; min-height: 8rem; }
+.widget-stage svg, .widget-stage canvas { display: block; width: 100%; height: auto; }
+figcaption.widget-caption { padding: 0.75rem 1.25rem 1rem; border-top: 1px solid var(--rule); color: var(--ink-muted); font-size: 0.95rem; }
+button {
+  font: 600 0.85rem/1 var(--font-display); color: var(--bg); background: var(--accent);
+  border: 0; border-radius: 999px; padding: 0.6rem 1rem; cursor: pointer;
+}
+button.secondary, button[data-reset] { background: transparent; color: var(--ink); border: 1px solid var(--rule); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+input[type="range"] { accent-color: var(--accent); }
+
+/* ===== Sources footer ===== */
+footer.sources { padding: 3rem 0 5rem; border-top: 1px solid var(--rule); margin-top: 3rem; color: var(--ink-muted); font-size: 0.9rem; }
+footer.sources h2 { font-size: 1.1rem; }
+footer.sources ol { padding-left: 1.25rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-inner">
+    <!-- EXPLAINER: kicker (field or framing), title, and the page's promise in one or two sentences -->
+    <div class="kicker">Field / framing</div>
+    <h1>The title that states the surprise</h1>
+    <p class="promise">One or two sentences that promise what the reader will understand by the end.</p>
+  </div>
+</header>
+
+<main>
+  <!-- EXPLAINER: chapters. One <section class="chapter"> per step of the story. -->
+  <section class="chapter" id="opening">
+    <h2>Opening chapter</h2>
+    <p>Body text with a <span class="term" data-term="sample-term">glossary term</span> and inline math \(p \approx (1 - e^{-kn/m})^k\).</p>
+    <p>A formula with an explanation:</p>
+    <p class="math-block"><span class="math-explain" data-explain="sample-formula">\[ P(\text{heads} = h) = \binom{n}{h} 2^{-n} \]</span></p>
+    <div class="callout"><p><span class="label-honest">Simplified</span> An honesty label names what a model leaves out.</p></div>
+  </section>
+
+  <section class="chapter" id="sample-widget">
+    <h2>A sample widget</h2>
+    <p>Each widget teaches one idea and says what to try.</p>
+
+    <!-- EXPLAINER: widget container convention. Keep the structure; replace the contents. -->
+    <figure class="widget" id="w-coins">
+      <header class="widget-head">
+        <span class="widget-label">Interactive 01</span>
+        <span class="widget-title">Coin flips settle toward one half</span>
+      </header>
+      <div class="widget-controls">
+        <button type="button" data-action="flip">Flip 100 coins</button>
+        <button type="button" data-reset>Reset</button>
+        <span>Heads: <output data-out="heads">0</output> / <output data-out="total">0</output></span>
+      </div>
+      <div class="widget-stage">
+        <svg viewBox="0 0 400 40" role="img" aria-label="Proportion of heads">
+          <rect x="0" y="10" width="400" height="20" rx="4" fill="var(--rule)"></rect>
+          <rect data-bar x="0" y="10" width="0" height="20" rx="4" fill="var(--accent)"></rect>
+          <line x1="200" y1="4" x2="200" y2="36" stroke="var(--accent-2)" stroke-width="2"></line>
+        </svg>
+      </div>
+      <figcaption class="widget-caption">Try: flip several times and watch the bar settle near the orange line. Seeded, so a reset replays the same flips.</figcaption>
+    </figure>
+  </section>
+</main>
+
+<footer class="sources">
+  <!-- EXPLAINER: sources the page rests on, and attribution for any data used by widgets -->
+  <h2>Sources</h2>
+  <ol>
+    <li>Source title, author, year. <a href="https://example.org">link</a></li>
+  </ol>
+</footer>
+
+<div id="popover" role="tooltip" hidden></div>
+
+<!-- EXPLAINER: glossary entries keyed by data-term. "body" may contain simple HTML and \( math \). -->
+<script type="application/json" id="glossary">
+{
+  "sample-term": { "title": "Glossary term", "body": "<p>A short, plain definition, with an example if it helps.</p>" }
+}
+</script>
+
+<!-- EXPLAINER: math explanations keyed by data-explain. -->
+<script type="application/json" id="math-explanations">
+{
+  "sample-formula": { "title": "Reading this formula", "body": "<p>Explain each symbol and what the formula says in words.</p>" }
+}
+</script>
+
+<script>
+/* ===== Shared helpers: window.Explainer ===== */
+(function () {
+  "use strict";
+
+  /** Deterministic PRNG (mulberry32). Returns a function producing floats in [0, 1). */
+  function seededRandom(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  function prefersReducedMotion() { return motionQuery.matches; }
+
+  const widgets = new Map();
+  /** Register a widget: init(root) runs once on load; reset(root) runs when its [data-reset] button is pressed. */
+  function registerWidget(id, impl) {
+    widgets.set(id, impl);
+    if (document.readyState !== "loading") startWidget(id);
+  }
+  function startWidget(id) {
+    const root = document.getElementById(id);
+    const impl = widgets.get(id);
+    if (!root || !impl || root.dataset.started) return;
+    root.dataset.started = "1";
+    try {
+      impl.init(root);
+      root.querySelectorAll("[data-reset]").forEach(function (b) {
+        b.addEventListener("click", function () { impl.reset(root); });
+      });
+    } catch (err) {
+      console.error("Widget " + id + " failed to start", err);
+      const note = document.createElement("p");
+      note.className = "widget-caption";
+      note.textContent = "This interactive could not start in this browser.";
+      root.appendChild(note);
+    }
+  }
+  document.addEventListener("DOMContentLoaded", function () { widgets.forEach(function (_, id) { startWidget(id); }); });
+
+  /* ----- Math rendering, with raw TeX left readable if KaTeX is unavailable ----- */
+  const mathOptions = {
+    delimiters: [ { left: "\\[", right: "\\]", display: true }, { left: "\\(", right: "\\)", display: false } ],
+    throwOnError: false
+  };
+  function renderMath(el) {
+    if (typeof window.renderMathInElement === "function") window.renderMathInElement(el, mathOptions);
+  }
+  window.addEventListener("load", function () {
+    if (typeof window.renderMathInElement === "function") renderMath(document.body);
+    else document.documentElement.classList.add("no-katex");
+  });
+
+  /* ----- Glossary and math-explanation popovers ----- */
+  function readJSON(id) {
+    const el = document.getElementById(id);
+    if (!el) return {};
+    try { return JSON.parse(el.textContent); } catch (err) { console.error("Invalid JSON in #" + id, err); return {}; }
+  }
+  const sources = { term: readJSON("glossary"), explain: readJSON("math-explanations") };
+  const pop = document.getElementById("popover");
+  let openTrigger = null;
+  let pinned = false;
+
+  function entryFor(trigger) {
+    if (trigger.dataset.term) return sources.term[trigger.dataset.term];
+    if (trigger.dataset.explain) return sources.explain[trigger.dataset.explain];
+    return null;
+  }
+  function place(trigger) {
+    const r = trigger.getBoundingClientRect();
+    const margin = 12;
+    pop.style.left = "0px"; pop.style.top = "0px";
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    let left = Math.min(Math.max(margin, r.left + r.width / 2 - w / 2), window.innerWidth - w - margin);
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - margin && r.top - h - 8 > margin) top = r.top - h - 8;
+    pop.style.left = left + "px"; pop.style.top = Math.max(margin, top) + "px";
+  }
+  function open(trigger, pin) {
+    const entry = entryFor(trigger);
+    if (!entry) { console.warn("No glossary or explanation entry for", trigger); return; }
+    if (openTrigger && openTrigger !== trigger) close();
+    pop.innerHTML = '<div class="pop-title"></div><div class="pop-body"></div>';
+    pop.querySelector(".pop-title").textContent = entry.title || "";
+    pop.querySelector(".pop-body").innerHTML = entry.body || "";
+    renderMath(pop);
+    pop.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.setAttribute("aria-describedby", "popover");
+    openTrigger = trigger;
+    pinned = pinned || !!pin;
+    place(trigger);
+  }
+  function close() {
+    if (!openTrigger) return;
+    openTrigger.setAttribute("aria-expanded", "false");
+    openTrigger.removeAttribute("aria-describedby");
+    pop.hidden = true;
+    openTrigger = null;
+    pinned = false;
+  }
+
+  document.querySelectorAll(".term, .math-explain").forEach(function (t) {
+    t.setAttribute("tabindex", "0");
+    t.setAttribute("role", "button");
+    t.setAttribute("aria-expanded", "false");
+    t.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (openTrigger === t && pinned) close(); else { close(); open(t, true); }
+    });
+    t.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (openTrigger === t) close(); else open(t, true); }
+    });
+    t.addEventListener("mouseenter", function () { if (!pinned) open(t, false); });
+    t.addEventListener("mouseleave", function () { if (!pinned && openTrigger === t) close(); });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && openTrigger) { const t = openTrigger; close(); t.focus(); }
+  });
+  document.addEventListener("click", function (e) { if (openTrigger && !pop.contains(e.target)) close(); });
+  window.addEventListener("resize", function () { if (openTrigger) place(openTrigger); });
+  window.addEventListener("scroll", function () { if (openTrigger) place(openTrigger); }, { passive: true });
+
+  window.Explainer = { seededRandom: seededRandom, prefersReducedMotion: prefersReducedMotion, registerWidget: registerWidget, renderMath: renderMath };
+})();
+</script>
+
+<!-- EXPLAINER: widget scripts. One registerWidget call per widget, below. -->
+<script>
+Explainer.registerWidget("w-coins", (function () {
+  const SEED = 42;
+  let rand, heads, total, frame;
+  function draw(root) {
+    root.querySelector('[data-out="heads"]').textContent = heads;
+    root.querySelector('[data-out="total"]').textContent = total;
+    const target = total ? (heads / total) * 400 : 0;
+    const bar = root.querySelector("[data-bar]");
+    cancelAnimationFrame(frame);
+    if (Explainer.prefersReducedMotion()) { bar.setAttribute("width", target); return; }
+    const from = Number(bar.getAttribute("width"));
+    const start = performance.now();
+    (function step(now) {
+      const t = Math.min(1, (now - start) / 400);
+      bar.setAttribute("width", from + (target - from) * t);
+      if (t < 1) frame = requestAnimationFrame(step);
+    })(start);
+  }
+  function reset(root) { rand = Explainer.seededRandom(SEED); heads = 0; total = 0; draw(root); }
+  return {
+    init: function (root) {
+      reset(root);
+      root.querySelector('[data-action="flip"]').addEventListener("click", function () {
+        for (let i = 0; i < 100; i++) if (rand() < 0.5) heads++;
+        total += 100;
+        draw(root);
+      });
+    },
+    reset: reset
+  };
+})());
+</script>
+</body>
+</html>
