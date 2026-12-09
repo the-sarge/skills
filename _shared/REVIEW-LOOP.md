@@ -118,9 +118,6 @@ bounded review:
   if there are no fix-now findings:
     report defer/reject findings and apply the low/nit policy
     done
-  if every fix-now finding is docs-only polish:
-    apply the docs-only polish rule
-    done
 
   for each fix-now finding:
     derive the precise invariant, in-contract semantic sibling family, and enforcement owner
@@ -128,6 +125,9 @@ bounded review:
   compare the findings with all prior review and verification evidence
   if a representation mismatch, repeated semantic root, or boundary expansion appears:
     STOP, preserve the branch, and report the evidence
+  if every fix-now finding is docs-only polish:
+    apply the docs-only polish rule
+    done
 
   inner fix loop:
     fix only the accepted in-contract semantic family at its enforcement owner
@@ -163,9 +163,9 @@ This applies to every deferred finding, including ones a verification run still 
 
 ## Exact-head local certification and hosted CI
 
-After the bounded review and terminating evidence plan are complete, run every slice-specific stress command, push the final candidate, and verify the worktree is clean. If the repository exposes `task preflight`, run it and retain its exact head/base receipt; otherwise run and record the repository's documented local equivalents against the exact pushed SHA. Any change to the candidate or its base invalidates that receipt: certify the new head before marking it ready or merging. A change to the PR's own code made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
+After the bounded review and terminating evidence plan are complete, run every slice-specific stress command, push the final candidate, and verify the worktree is clean. If the repository exposes `task preflight`, run it and retain its exact head/base receipt; otherwise run and record the repository's documented local equivalents against the exact pushed SHA. Any change to the candidate or its base invalidates that receipt: certify the new head before marking it ready or merging. A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
 
-Mark the PR ready only when local certification passes and its head is still the live PR head. Under the portfolio CI standard the required workflow runs on `pull_request` and skips drafts, so `gh pr ready` is the request for hosted CI: it starts the required `ci-*` jobs on the exact live head. Wait until the latest `ci` run started after marking the PR ready (or by a later push) on the exact live head has completed with conclusion `success` and every `ci-*` job in it reports `success` rather than `skipped` (`gh run list --workflow ci.yml --commit <head> --json databaseId,createdAt,status,conclusion`, then `gh run view <id> --json jobs`). Confirm the head has not moved (`gh pr view --json headRefOid`), and merge with `gh pr merge --squash --match-head-commit <head>`. A push after ready re-runs CI on the new head; that is expected, and the new head needs its own green checks and, if the PR's own code changed outside the review loop's fix and verify steps, its own review round. If the default branch advances, GitHub blocks the merge until the branch is updated, which re-runs CI. Hosted CI remains authoritative for clean-runner, operating-system, architecture, secret, and service boundaries that local execution cannot reproduce.
+Mark the PR ready only when local certification passes and its head is still the live PR head. Under the portfolio CI standard the required workflow runs on `pull_request` and skips drafts, so `gh pr ready` is the request for hosted CI: it starts the required `ci-*` jobs on the exact live head. Wait until the latest `ci` run started after marking the PR ready (or by a later push) on the exact live head has completed with conclusion `success` and every `ci-*` job in it reports `success` rather than `skipped` (`gh run list --workflow ci.yml --commit <head> --json databaseId,createdAt,status,conclusion`, then `gh run view <id> --json jobs`). Confirm the head has not moved (`gh pr view --json headRefOid`), and merge with `gh pr merge --squash --match-head-commit <head>`. A push after ready re-runs CI on the new head; that is expected, and the new head needs its own green checks and, if the PR's own content changed outside the review loop's fix and verify steps, its own review round. If the default branch advances, GitHub blocks the merge until the branch is updated, which re-runs CI. Hosted CI remains authoritative for clean-runner, operating-system, architecture, secret, and service boundaries that local execution cannot reproduce.
 
 Diagnose failed CI before deciding what happens next. Product tests, static analysis, races, nondeterministic repository tests, and reproducible tool failures return the PR to implementation, review, and recertification. A same-head rerun is allowed only for a demonstrated external infrastructure failure.
 
@@ -175,10 +175,10 @@ Update the branch (rebase or merge, as the repository does) only when you are ab
 
 After updating, decide review once, in this order:
 
-1. If the update needed conflict resolution, or any edit to the PR's own code to work with the new base, run one review of the updated head.
+1. If the update needed conflict resolution, or any edit to the PR's own content to work with the new base, run one review of the updated head.
 2. Otherwise, if the new base changes an interface or contract the PR relies on, or you have another specific reason a reviewer must judge the new base against this PR, record the reason and run one review of the updated head.
 3. Otherwise, run no review. The review and verification evidence carries forward. Touching the same files is not by itself a reason.
 
-Brief a base-update review with the base change, the conflict resolution or recorded reason, and the PR's review history. It sits outside the ordinary review budget and does not restart the initial-plus-replacement sequence: disposition its findings, fix and verify accepted `fix-now` findings at the exact pushed head without another review, and apply stops as usual. If you later find the PR's own code needs an edit to work with the new base, rule 1 applies; any other later edit is a candidate change.
+Brief a base-update review with the base change, the conflict resolution or recorded reason, and the PR's review history. It sits outside the ordinary review budget and does not restart the initial-plus-replacement sequence: disposition its findings, fix and verify accepted `fix-now` findings at the exact pushed head without another review, and apply stops as usual. If, after rule 3 carried the evidence forward, you find the PR's own content needs an edit to work with the new base, rule 1 applies; any other later edit is a candidate change.
 
 In every case, certify the updated head locally and require a successful post-ready `ci` run on it before merging with `--match-head-commit`. Record every base update in the PR's review history: old and new base SHAs, reviewed and updated heads, conflicts (none, or the files), and the review decision with its reason.

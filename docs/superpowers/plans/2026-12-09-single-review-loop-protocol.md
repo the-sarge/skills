@@ -117,7 +117,7 @@ The replacement review is the last ordinary review round.
 
 The rest of that paragraph (later non-critical roots, the recorded critical-safety override) stays. Append: "A [base-update review](#when-the-default-branch-advances) sits outside this budget."
 
-**E5. Pseudocode, lines 110–113.** After the `if there are no fix-now findings:` branch, insert:
+**E5. Pseudocode.** After the precise-root comparison and its `STOP, preserve the branch, and report the evidence` branch (so the family, history and approach-stop checks run first), insert:
 
 ```text
   if every fix-now finding is docs-only polish:
@@ -130,10 +130,10 @@ Lines 131–132 stay ("if this was the initial review: run one fully briefed rep
 **E6. Line 155**, replace "Any candidate change invalidates that receipt and returns the PR to review before recertification, except for the docs-only polish policy above." with:
 
 ```markdown
-Any change to the candidate or its base invalidates that receipt: certify the new head before marking it ready or merging. A change to the PR's own code made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
+Any change to the candidate or its base invalidates that receipt: certify the new head before marking it ready or merging. A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
 ```
 
-**E7. Line 157**, change "and the new head needs its own green checks and, if code changed, its own review round." to "and the new head needs its own green checks and, if the PR's own code changed outside the review loop's fix and verify steps, its own review round."
+**E7. Line 157**, change "and the new head needs its own green checks and, if code changed, its own review round." to "and the new head needs its own green checks and, if the PR's own content changed outside the review loop's fix and verify steps, its own review round."
 
 **E8. Line 159**, delete the last sentence ("If the default branch advances, update the branch and repeat every review, certification, and CI gate required by the repository."), and append this section at the end of the file:
 
@@ -144,11 +144,11 @@ Update the branch (rebase or merge, as the repository does) only when you are ab
 
 After updating, decide review once, in this order:
 
-1. If the update needed conflict resolution, or any edit to the PR's own code to work with the new base, run one review of the updated head.
+1. If the update needed conflict resolution, or any edit to the PR's own content to work with the new base, run one review of the updated head.
 2. Otherwise, if the new base changes an interface or contract the PR relies on, or you have another specific reason a reviewer must judge the new base against this PR, record the reason and run one review of the updated head.
 3. Otherwise, run no review. The review and verification evidence carries forward. Touching the same files is not by itself a reason.
 
-Brief a base-update review with the base change, the conflict resolution or recorded reason, and the PR's review history. It sits outside the ordinary review budget and does not restart the initial-plus-replacement sequence: disposition its findings, fix and verify accepted `fix-now` findings at the exact pushed head without another review, and apply stops as usual. If you later find the PR's own code needs an edit to work with the new base, rule 1 applies; any other later edit is a candidate change.
+Brief a base-update review with the base change, the conflict resolution or recorded reason, and the PR's review history. It sits outside the ordinary review budget and does not restart the initial-plus-replacement sequence: disposition its findings, fix and verify accepted `fix-now` findings at the exact pushed head without another review, and apply stops as usual. If, after rule 3 carried the evidence forward, you find the PR's own content needs an edit to work with the new base, rule 1 applies; any other later edit is a candidate change.
 
 In every case, certify the updated head locally and require a successful post-ready `ci` run on it before merging with `--match-head-commit`. Record every base update in the PR's review history: old and new base SHAs, reviewed and updated heads, conflicts (none, or the files), and the review decision with its reason.
 ```
@@ -183,7 +183,7 @@ Existing headings keep their anchors; the new anchor is `#when-the-default-branc
 | `orchestrate-architecture-program/WORKERS.md` | 22 | "review/merge overlay locations" | "any `Review-loop exception:` entries" |
 | `orchestrate-architecture-program/WORKERS.md` | 25 | end of bullet | append "The shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances) says what workers finish while queued." |
 | `orchestrate-architecture-program/WORKERS.md` | 37 | "Reviewed and certified head, observed base," | "Reviewed and certified heads, any base-update record, observed base," |
-| `orchestrate-architecture-program/FOLLOW-UPS.md` | 41 | "or its composed review/validation/merge protocol when there is no separate documentation route" | "or the shared review-loop protocol with the repository's facts when there is no separate documentation route" |
+| `orchestrate-architecture-program/FOLLOW-UPS.md` | 41 | "…documentation workflow, or its composed review/validation/merge protocol when there is no separate documentation route." | "…documentation workflow when it has one; on either route, review, certification, and merge follow the shared review-loop protocol with the repository's facts." |
 | `README.md` | 29–30 | "Repositories may overlay these with stronger rules of their own. An overlay adds / and explicitly overrides; it does not restate." | "These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`." (one physical line) |
 
 Checked, no edit: `standardize-github-ci` (`SKILL.md`, `references/ci-policy.md`, `references/migration.md`) describes draft, ready and merge without overlays and stays consistent; `ras/SKILL.md` links the shared file only; `orchestrate-architecture-program/SKILL.md:48` ("repeat the checks required by the execution skill") now resolves through the execution skills to the base-update rule; `dev-journal/SKILL.md:148` is journal-specific.
@@ -237,10 +237,10 @@ reject_retired_wording \
 
 # Base updates: one ordered review decision; the updated head is always certified.
 require_loop_rule '### When the default branch advances'
-require_loop_rule "1. If the update needed conflict resolution, or any edit to the PR's own code to work with the new base, run one review of the updated head."
+require_loop_rule "1. If the update needed conflict resolution, or any edit to the PR's own content to work with the new base, run one review of the updated head."
 require_loop_rule '2. Otherwise, if the new base changes an interface or contract the PR relies on,'
 require_loop_rule 'fix and verify accepted `fix-now` findings at the exact pushed head without another review'
-require_loop_rule "A change to the PR's own code made outside the review loop's fix and verify steps also returns it to review first"
+require_loop_rule "A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first"
 require_loop_rule '3. Otherwise, run no review. The review and verification evidence carries forward.'
 require_loop_rule 'certify the updated head locally and require a successful post-ready `ci` run on it'
 require_loop_rule 'Record every base update in the PR'
@@ -272,8 +272,8 @@ What they catch: removal or reversal of each operative clause (not just its head
    - clean base update where `main` touched the same files (wiremux #2528, 2026-12-08) → no review, certify and CI on the updated head, record;
    - clean base update, but the new base changes an interface the PR calls → recorded reason, one review;
    - conflicted update after the ordinary budget is exhausted, review finds a `fix-now` → fix, verify at the pushed head, certify, CI; same case with `stop-for-decision` → stop;
-   - clean update, then a call-site fix to the PR's own code to work with the new base → rule 1, one base-update review;
-   - after the replacement review, an edit to the PR's own code unrelated to the base or any finding → candidate change, back to review;
+   - clean update, then a call-site fix to the PR's own content to work with the new base → rule 1, one base-update review;
+   - after the replacement review, an edit to the PR's own content (a `SKILL.md` command, say) unrelated to the base or any finding → candidate change, back to review;
    - queued worker under merge turns → finishes owed replacement while queued, updates and certifies only on its turn;
    - reproducible product CI failure after a completed replacement → back to implementation and review, as today;
    - tapmux before step 4: `AGENTS.md` bans the `ras-review-loop` skill without a label → shared protocol governs; both routes are the same manual loop.
@@ -371,5 +371,7 @@ Change A and skills-repo CI stay separate later decisions.
 | Do Not Act On (5 items) | Agreed | — |
 
 Code-review preparation pass at `2a729fc` (Standards and Spec reviewers in parallel, fresh contexts). Spec: no findings. Standards, fixed: "protocol" rather than "baseline" on the lines this PR edits; the polish rule applies whatever the finding's severity; `WORKERS.md` and `implement-architecture-slice` point at the shared rule instead of restating it; `review_loop` variable name. Rejected: loosening the guards to short phrases (they deliberately pin operative clauses); pre-existing `planit` restatements and `implement-architecture-slice:92` wording. Deferred: where repository-wide skill tests live (with skills-repo CI, step 9).
+
+Initial RAS review run `20261209T220433-f059ed1735670914bf1b58f2` at `a81a9be`: four Fix First items accepted as `fix-now`. C-005: the review trigger covers the PR's own content in any file type, restoring the old "any candidate change" breadth that E6 had narrowed to code. C-010: the polish exit follows the family, history and approach-stop checks. C-001: the late rule-1 trigger applies only after rule 3 carried evidence forward. C-002: a repository's documentation route still follows the shared loop. Follow-ups deferred for post-merge revalidation: C-003 (`ras-review-loop` wrapper verifies before the polish decision), C-004 (how a retained closure exception would apply), C-011 (scoped re-audit rebasing while queued). One replacement review is owed.
 
 Implementation tabletop (fresh agent reading only `_shared/REVIEW-LOOP.md` and `planit/SKILL.md`, 17 scenarios): 12 unambiguous as intended. Fixed: a code change made inside the loop's fix/verify steps no longer reads as owing another review (E6); an edit the PR's code needs for the new base is rule 1 (E8); an interface change in the new base is a stated rule-2 trigger; an exception quotes or links the rule it replaces (E1). Pre-existing ambiguities left for a follow-up: where CI-failure fixes sit in the review budget, `gh pr merge --squash` versus planit's "repository-required strategy", the inner fix/verify loop's lack of a limit, and pushing a base update to an already-ready PR before recertification.
