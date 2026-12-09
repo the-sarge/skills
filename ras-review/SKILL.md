@@ -90,7 +90,7 @@ A useful prompt composes the shared [review briefing](../_shared/REVIEW-LOOP.md#
 - **What is already settled.** For a later round, list what prior rounds closed,
   with run ids and head SHAs, so a fresh review does not relitigate it.
 
-For a replacement review permitted by the baseline, also state the round number and any declared shape of the change, such as a slice specified as net deletion. A reviewer told that a deletion has grown can weigh findings that reduce surface.
+For a replacement review owed under the shared protocol, also state the round number and any declared shape of the change, such as a slice specified as net deletion. A reviewer told that a deletion has grown can weigh findings that reduce surface.
 
 Derive the prompt from the source document mechanically. Composing it freehand
 from memory of the contract reintroduces the paraphrase problem the file exists

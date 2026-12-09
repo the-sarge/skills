@@ -907,6 +907,61 @@ done
 rg -Fq 'gh pr ready' "$skill_md" || fail 'SKILL.md: must describe marking the PR ready'
 rg -Fq 'short_description: "Audit and apply the draft-gated pull_request CI standard"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
 
+# --- shared review-loop protocol: one protocol, replacement decision, base updates
+# Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or
+# reversing the rule fails here, not only deleting its heading.
+loop="$repo_root/_shared/REVIEW-LOOP.md"
+require_loop_rule() {
+  rg -Fq -- "$1" "$loop" || fail "_shared/REVIEW-LOOP.md: missing operative rule: $1"
+}
+# Fails on any live skill text still carrying retired review-loop wording, and on
+# a failed search (rg exit 2), which must never read as "no matches".
+reject_retired_wording() {
+  local status=0 found
+  found="$(cd "$repo_root" || exit 2
+    rg -n --glob '!docs/**' --glob '!_releases/**' \
+      --glob '!standardize-github-ci/scripts/test-skill.sh' "$@" .)" || status=$?
+  case "$status" in
+    0) fail "skills retain retired review-loop wording:
+$found" ;;
+    1) ;;
+    *) fail "retired review-loop wording sweep failed (exit $status)" ;;
+  esac
+}
+
+# One protocol: repositories supply facts and labelled exceptions, never loop rules.
+require_loop_rule 'It is the only review-loop protocol'
+require_loop_rule 'Review-loop exception:'
+require_loop_rule 'A reference to a repository review-loop or contract-closure file that no longer exists means'
+reject_retired_wording \
+  -e 'stronger repository' -e "repository's review protocol" -e 'repository review protocol' \
+  -e 'repository-specific overlays' -e 'repository-specific `docs/REVIEW-LOOP' \
+  -e 'review/merge overlay' -e 'composing repository overlays' \
+  -e 'composed review/validation/merge protocol' -e 'composed exact-head' \
+  -e 'Repositories may overlay'
+
+# Replacement review: one decision for the whole accepted fix set; polish by effect.
+require_loop_rule 'once, for the whole accepted fix set from the initial review'
+require_loop_rule 'Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review.'
+require_loop_rule 'if every fix-now finding is docs-only polish:'
+require_loop_rule 'A change to a rule, command or instruction is never polish'
+reject_retired_wording \
+  -e 'permit at most one fresh replacement' -e 'run at most one fully briefed replacement' \
+  -e 'permitted by the baseline'
+
+# Base updates: one ordered review decision; the updated head is always certified.
+require_loop_rule '### When the default branch advances'
+require_loop_rule "1. If the update needed conflict resolution, or any edit to the PR's own code to work with the new base, run one review of the updated head."
+require_loop_rule '2. Otherwise, if the new base changes an interface or contract the PR relies on,'
+require_loop_rule 'fix and verify accepted `fix-now` findings at the exact pushed head without another review'
+require_loop_rule "A change to the PR's own code made outside the review loop's fix and verify steps also returns it to review first"
+require_loop_rule '3. Otherwise, run no review. The review and verification evidence carries forward.'
+require_loop_rule 'certify the updated head locally and require a successful post-ready `ci` run on it'
+require_loop_rule 'Record every base update in the PR'
+reject_retired_wording \
+  -e 'repeat every review, certification' -e 'repeat review, local certification' \
+  -e 'repeat every gate required by the repository protocol'
+
 # New test sections belong above this line, under their own `# ---` marker;
 # nothing may follow `completed=1` but the success line.
 completed=1
