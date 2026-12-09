@@ -48,9 +48,11 @@ If numbers changed, rerun the computation check.
 
 ## 4. Fairness (disagreement pages only)
 
-Dispatch [fairness-brief.md](fairness-brief.md) once per position, each to its own fresh subagent. Fix every finding that its cited support substantiates. When two reviewers pull in opposite directions, resolve toward the symmetry checklist in [disagreement.md](disagreement.md) and note the conflict in the report. If fixes were substantial, rerun the fact-check on the changed sections.
+Dispatch [fairness-brief.md](fairness-brief.md) once per position, each to its own fresh subagent. Fix every finding that its cited support substantiates. When two reviewers pull in opposite directions, resolve toward the symmetry checklist in [disagreement.md](disagreement.md) and note the conflict in the report. Record each finding's disposition in `verify/fairness-dispositions.md`.
 
-**Done when:** every substantiated finding is fixed or recorded as a reviewer conflict.
+A reviewer's suggested fix is an advocate's draft, not a checked claim: it can state its position's reading as that position's rule, or generalize one case into a pattern. Keep the old and new text of every rewritten passage, then fact-check the rewrites: dispatch [fact-check-brief.md](fact-check-brief.md) to a fresh subagent with its scope set to those passages and its output set to `verify/fact-check-revisions.md`, and act on the verdicts as in section 3.
+
+**Done when:** every substantiated finding is fixed or recorded as a reviewer conflict, and `verify/fact-check-revisions.md` has no row left contradicted, unsupported, or contested-presented-as-settled.
 
 ## Checking by domain
 
@@ -65,6 +67,6 @@ When verification is done, tell the user:
 
 - the path to `index.html`, and how to open it (serve it over HTTP if math must render without the file-preview limitation);
 - two lines on what the page teaches and how (the mental shift or the cruxes, and the widgets);
-- verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts;
+- verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts, and the revision fact-check counts;
 - named sources that could not be read, and any conflict between a named source and other sources, with how the page presents it;
 - anything that could not be settled, as a list.
