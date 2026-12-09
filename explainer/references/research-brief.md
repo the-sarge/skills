@@ -1,6 +1,6 @@
 # Research brief
 
-The main agent fills in the bracketed fields and gives everything below the line to a research subagent with a fresh context. The subagent's whole output is `sources.md`; the page is built from it and fact-checked against it.
+The main agent fills in the bracketed fields and dispatches a research subagent with a fresh context, either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. The subagent's whole output is `sources.md`; the page is built from it and fact-checked against it.
 
 ---
 

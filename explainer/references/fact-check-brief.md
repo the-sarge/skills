@@ -1,6 +1,6 @@
 # Fact-check brief
 
-The main agent fills in the bracketed fields and gives everything below the line to a subagent with a fresh context, web access, and, in codebase mode, read access to the repository. Give it the page and `sources.md` only, never the plan or the conversation: a checker who knows what the page meant to say reads that intent into it.
+The main agent fills in the bracketed fields and dispatches a subagent with a fresh context, either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. The subagent needs web access and, in codebase mode, read access to the repository. Give it the page and `sources.md` only, never the plan or the conversation: a checker who knows what the page meant to say reads that intent into it.
 
 ---
 

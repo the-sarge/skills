@@ -1,6 +1,6 @@
 # Fairness brief
 
-For disagreement pages only. The main agent dispatches one subagent per position, each with a fresh context and web access, filling in the bracketed fields and giving everything below the line. Each reviewer sees the page and that position's primary sources, not the plan or the conversation.
+For disagreement pages only. The main agent dispatches one subagent per position, each with a fresh context and web access, filling in the bracketed fields and either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. Each reviewer sees the page and that position's primary sources, not the plan or the conversation.
 
 ---
 

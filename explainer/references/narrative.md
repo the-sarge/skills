@@ -51,6 +51,8 @@ An **honesty label** names what a simplification leaves out, or that a point is 
 
 Quote normative or primary figures exactly, with their source: a specification's required failure rates, a central bank's published rate, a treaty's date. Give the formula when it carries the argument, and an explanation of it in the math popover. Round only for readability and say so ("about 0.7%").
 
+Write every factual sentence from `sources.md`, keeping exactly what the source supports. The fact-check most often catches five slips, so check for them as you write: a source's hedge firmed into a fact ("might well be too large" becoming "was too large"); a condition dropped ("when configured" becoming "always"); two studies merged into one; a quotation moved into a context it was not about; and a date taken from a later citation instead of the first publication.
+
 ## The closing
 
 End with whatever of these serves the topic, in an order that ends on a lift:
@@ -65,6 +67,7 @@ End with whatever of these serves the topic, in an order that ends on a lift:
 # <Topic>: plan
 
 **Kind:** mechanism page
+**Checkpoint:** <on, awaiting approval | approved | off>
 **Reader:** <who>. Assumes they know: <list>. Does not assume: <list>.
 **Focus:** <user's focus, or "none given">
 **Mental shift:** <one sentence>

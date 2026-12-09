@@ -33,6 +33,7 @@ Crux maps, two readings, and position spectra show how positions follow from pre
 - **Keyboard operable.** Native `<button>`, `<input type="range">`, and `<select>` controls; visible focus; an `aria-label` on any control without visible text.
 - **Respects reduced motion.** Check `Explainer.prefersReducedMotion()`; when true, jump to end states rather than animating.
 - **Works at phone width.** Scale SVG with `viewBox`; stack controls; keep touch targets at least 40 px.
+- **Uses a well-mixed hash.** When a widget hashes real inputs (words, keys), use a hash with good low-bit mixing, such as FNV-1a followed by MurmurHash3's `fmix32` finalizer, and look at where the worked example's inputs actually land before writing prose around them. Tiny tables expose weak hashes: plain FNV-1a modulo 16 can put every probe on an odd position.
 - **Reads its numbers out.** Show the key values as text (`<output>`), not only as shapes, so the reader and the verify scripts can check them.
 
 ## Building inside the template

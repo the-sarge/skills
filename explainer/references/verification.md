@@ -8,6 +8,9 @@ Every number the page states or a widget produces that can be computed is comput
 
 - Write the scripts in Python 3 with the standard library (or the language the topic's own code uses, in codebase mode). One script per subject, named for what it checks: `verify/worked_example.py`, `verify/widget_simulation.py`.
 - For each widget, copy its pure logic (see [widgets.md](widgets.md)) into a script, run it with the widget's seed and default inputs, and compare its outputs with what the page shows. For simulations, also compare their long-run behavior with the closed form or published result when one exists, and print both.
+- Compare a seeded simulation with theory at the same parameters it ran with (for example, the expected zero fraction e^(−k/c) at the integer k used), with a tolerance justified by the sample size, rather than with a headline approximation that holds only at the ideal optimum.
+- When two quoted figures imply a third (a total and a count imply a per-item size; a size implies a unit), compute it. If it disagrees with a third quoted figure, quote what the source actually measured, or drop the derived figure.
+- Compute each figure with exactly the formula or method the page attributes it to; when a formula has an exact and an approximate form, check the one the page shows.
 - Each script prints each value it checks, the expected value, the source of the expectation, and `OK` or `MISMATCH`.
 - Write `verify/README.md`: one line per script saying what it checks and its result from the latest run.
 
@@ -26,7 +29,9 @@ Serve the page over HTTP (`python3 -m http.server` from the output directory) if
 - At desktop width and at 390 px: no horizontal page scroll, nothing overlaps, popovers stay on screen. Look at a screenshot of each widget at both widths.
 - With reduced motion (emulated, or by overriding `Explainer.prefersReducedMotion` to return true), widgets jump to end states.
 
-**Done when:** every item above holds, or the check is reported unavailable as described.
+Record what was operated and seen in `verify/browser.md`: the console state, each widget's controls and the values read out, both widths, and any fix made.
+
+**Done when:** every item above holds and `verify/browser.md` records it, or the check is reported unavailable as described.
 
 ## 3. Fact-check
 
