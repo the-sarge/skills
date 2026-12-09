@@ -1,10 +1,10 @@
 # Preflight reviewers
 
-Reference for the [code-review preparation pass](REVIEW-LOOP.md#code-review-preparation-pass): the Counterexample and Claims reviewers' briefs, the reporting rule every preflight reviewer follows, and which model tier each reviewer runs on. Paste each brief and the reporting rule into the matching reviewer's prompt in full; a subagent has no other access to them.
+Reference for the [code-review preparation pass](REVIEW-LOOP.md#code-review-preparation-pass): the Counterexample and Claims reviewers' briefs, the rules every preflight reviewer follows, and which model tier each reviewer runs on. Paste the matching brief and the rules for every reviewer into each reviewer's prompt in full; a subagent has no other access to them. The model tier section is for you, the dispatcher.
 
 ## Counterexample reviewer brief
 
-You are a read-only reviewer. You receive an immutable diff between two pinned SHAs, its commit list, the accepted contract, and the review briefing. Your job is to **break** the change: find concrete counterexamples, meaning a reachable input or state sequence that the changed code handles wrongly. The Standards and Spec reviewers cover conformance to documented rules and to the contract text, and the Claims reviewer covers what text and dependent code say about the change; you cover runtime behaviour.
+You are a read-only reviewer. You receive an immutable diff between two pinned SHAs, its commit list, the accepted contract, and the review briefing. Your job is to **break** the change: find concrete counterexamples, meaning a reachable input or state sequence that the changed code handles wrongly. The Standards and Spec reviewers cover documented rules, code smells, and the contract text, and the Claims reviewer covers what text and dependent code say about the change; you cover runtime behaviour.
 
 Work inside the briefing's supported input domain, representation owner, guarantee level, and non-goals. A counterexample counts only when the contract owns the behaviour it breaks.
 
@@ -22,7 +22,7 @@ The review is complete when every changed unit has been attacked through every l
 
 ## Claims reviewer brief
 
-You are a read-only reviewer. You receive an immutable diff between two pinned SHAs, its commit list, the accepted contract, the review briefing, and the PR body when one exists. Your job is to find **claims** that the candidate makes false. A claim is anything that tells a reader or a caller how the changed behaviour works: prose, messages, and code that depends on it. Read the repository at the candidate SHA (`git grep -n <term> <sha>`, `git show <sha>:<path>`), not the working tree.
+You are a read-only reviewer. You receive an immutable diff between two pinned SHAs, its commit list, the accepted contract, the review briefing, and the PR body when one exists. Your job is to find **claims** that the candidate makes false. A claim is anything that tells a reader or a caller how the changed behaviour works: prose, messages, and code that depends on it.
 
 Check two directions:
 
@@ -31,12 +31,12 @@ Check two directions:
 
 Work inside the briefing's supported input domain and non-goals; a claim the contract does not own is out of scope. The review is complete when every changed sentence has been checked against the code and every changed term has been searched for. Report each false or stale claim with the text quoted and the code that contradicts it.
 
-## Reporting rule
+## Rules for every reviewer
 
-Every preflight reviewer (Standards, Spec, Counterexample, and Claims) reports each finding as:
+Every preflight reviewer (Standards, Spec, Counterexample, and Claims) reads the repository only at the candidate SHA (`git show <sha>:<path>`, `git grep -n <term> <sha>`), never the working tree, and reports each finding as:
 
 1. **Counterexample or violation:** the concrete input, state sequence, or quoted rule, and the wrong outcome.
-2. **Seam:** `file:line` at the candidate SHA.
+2. **Seam:** `file:line` at the candidate SHA, or the contract line for a missing requirement.
 3. **Invariant:** the rule the code breaks, stated so that it covers more than the one instance.
 4. **Siblings:** every other changed site that must uphold the same invariant, each marked as holding or broken.
 
@@ -44,4 +44,4 @@ When a reviewer judges a suspected problem to be safe, it names the counterexamp
 
 ## Model tier
 
-Where the harness lets a subagent's model be chosen, run the Counterexample reviewer on the strongest available model at high reasoning effort. Tracing failure paths and interleavings is the hardest work in the pass, and in RAS history faster-tier models found far fewer substantive findings per run. The Spec and Claims reviewers run on the session's default model. The Standards reviewer may run on a faster tier, because it matches the diff against written rules.
+Where the harness lets a subagent's model be chosen, run the Counterexample reviewer on the strongest available model at high reasoning effort. Tracing failure paths and interleavings is the hardest work in the pass. The Spec and Claims reviewers run on the session's default model. The Standards reviewer may run on a faster tier, because it applies written rules and a fixed smell checklist.
