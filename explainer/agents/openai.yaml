@@ -1,0 +1,4 @@
+interface:
+  display_name: "Explainer"
+  short_description: "Build a verified interactive explainer page on any topic"
+  default_prompt: "Use $explainer to research this topic, show me the plan, then build and verify a standalone interactive explainer page."
