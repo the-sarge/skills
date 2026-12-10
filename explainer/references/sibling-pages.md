@@ -4,7 +4,7 @@ Read this when one request asks for more than one page on a topic, such as a mec
 
 ## Intake
 
-Give each sibling its own slug, page kind, and output directory. The other fields apply to the whole set. Source mode and named sources must, since the siblings share one research pass: when the user wants different source rules for different pages, build those pages as separate requests instead.
+Give each sibling its own slug, page kind, and output directory. Reader and focus apply to the whole set unless the user sets them per page. Checkpoint, source mode, and named sources apply to the whole set, the last two because siblings share one research pass: when the user wants different source rules for different pages, build those pages as separate requests instead.
 
 ## Research
 
@@ -26,8 +26,8 @@ Run stage 5 on each sibling, each with its own fact-check and browser check, in 
 
 - Serve the output root (`python3 -m http.server` from `<output-root>`), not one page's directory, so links between siblings resolve, and follow every sibling link during the browser check.
 - A computation script on each page confirms that each inlined copy between the markers is byte-identical to the shared source.
-- A fix to the shared source, or to a claim more than one sibling makes, lands in every sibling in the same pass, and every check it touches reruns on every sibling. On each sibling, reread the captions and prose that describe what the changed model does or what the claim implies, and correct any it no longer matches. A fairness finding on the disagreement sibling that changes shared logic therefore changes the mechanism sibling too.
-- A shared fix after a sibling's section 5 has closed reopens that section for the passages it changed: list them in a new `verify/revision-scope-<n>.md` and dispatch the scoped fact-check with `verify/fact-check-revisions-<n>.md` as its report (n = 2, 3, …), keeping the earlier files. Each report meets section 5's done condition.
+- A fix to the shared source, or to a claim more than one sibling makes, lands in every sibling in the same pass, and every check it touches reruns on every sibling. On each sibling, reread the passages that describe the changed model (as section 1 of `verification.md` directs) or depend on the changed claim, and correct any it no longer matches. A fairness finding on the disagreement sibling that changes shared logic therefore changes the mechanism sibling too.
+- A correction from one sibling's section 5 that changes a shared claim or the shared source lands on every sibling in the same wording, under that section's one-dispatch bound.
 
 ## Report
 
@@ -35,4 +35,4 @@ Give one report covering every sibling: each page's path and its URL under the s
 
 ## Revising
 
-A revision to any sibling, or a request whose pages partly exist, runs as a sibling set: read every sibling's `plan.md`, revise the pages that exist, create any that are missing, and give every plan the full list of siblings. Changes to the shared files, or to a claim more than one sibling makes, reach every sibling as Verify describes. Starting over applies to the whole set: rename every sibling's directory as `SKILL.md` describes, then repoint each archived sibling's `sources.md` symlink at the archived owner, so the archived set stays whole.
+A revision to any sibling, or a request whose pages partly exist, runs as a sibling set: read every sibling's `plan.md`, revise the pages that exist, create any that are missing, and give every plan the full list of siblings. Changes to the shared files, or to a claim more than one sibling makes, reach every sibling as Verify describes. Starting over applies to the pages the user names; the other siblings stay at their paths. Before renaming a page's directory as `SKILL.md` describes, replace its `sources.md` symlink, if it has one, with a copy of the file, so the archive keeps its notes. When the owner is renamed, copy `sources.md` and the shared source into the new directory at the owner's slug, so the remaining siblings' symlinks and build inputs still resolve.

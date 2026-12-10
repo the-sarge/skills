@@ -38,4 +38,4 @@ Write `verify/fairness/[position-slug].md`:
 
 Return a short summary of the most important findings.
 
-**Complete when:** you have read the whole page, every finding has a location, a kind, a suggested fix, and support from your position's sources (for model bias, the code and the sources it names), and the overall judgment is written.
+**Complete when:** you have read the whole page, every finding has a location, a kind, a suggested fix, and support from your position's sources (for model bias, the widget's code and the primary sources of the mechanism it misrepresents), and the overall judgment is written.
