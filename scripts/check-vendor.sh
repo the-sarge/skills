@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check every vendored skill source against its upstream manifest and its
-# recorded local changes. Offline; writes nothing.
+# recorded local changes. Offline; writes nothing in the repository.
 #
 # Usage: scripts/check-vendor.sh [SOURCE ...]
 #
@@ -14,8 +14,13 @@
 # Everything else under vendor/<source>/ is payload.
 set -euo pipefail
 
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE
+
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 vendor_root="$repo_root/vendor"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
@@ -55,11 +60,11 @@ check_source() {
     return
   fi
 
-  # Notices named in source.conf must exist and be non-empty.
+  # Notices named in source.conf must be non-empty regular files, not symlinks.
   local notice
   while IFS= read -r notice; do
-    [ -f "$src_dir/NOTICES/$notice" ] && [ -s "$src_dir/NOTICES/$notice" ] ||
-      fail "vendor/$name: notice NOTICES/$notice is missing, empty, or not a regular file"
+    [ -f "$src_dir/NOTICES/$notice" ] && [ ! -L "$src_dir/NOTICES/$notice" ] && [ -s "$src_dir/NOTICES/$notice" ] ||
+      fail "vendor/$name: notice NOTICES/$notice is missing, empty, a symlink, or not a regular file"
   done < <(awk '$1 == "notice" { print $3 } $1 == "pinned-notice" { print $2 }' "$src_dir/source.conf")
 
   # Rows must name an existing patch and give a reason.
@@ -80,6 +85,39 @@ check_source() {
   if [ -n "$row_problems" ]; then
     while IFS= read -r line; do fail "vendor/$name: $line"; done <<<"$row_problems"
   fi
+
+  # Each patch must touch only its row's path and, reversed in scratch space,
+  # turn the local file back into the upstream bytes (or, for an addition,
+  # into nothing).
+  local rpath rstate rpatch rel pf numstat want got
+  while IFS=$'\t' read -r rpath rstate _ rpatch _; do
+    pf="$src_dir/patches/$rpatch"
+    [ -s "$pf" ] || continue
+    rel="vendor/$name/$rpath"
+    rm -rf "${scratch:?}/vendor"
+    mkdir -p "$scratch/$(dirname "$rel")"
+    if [ "$rstate" != deleted ]; then
+      [ -f "$src_dir/$rpath" ] || continue
+      cp "$src_dir/$rpath" "$scratch/$rel"
+    fi
+    numstat=$(cd "$scratch" && git apply --numstat "$pf" 2>/dev/null) || numstat=
+    if [ "$(printf '%s\n' "$numstat" | cut -f3-)" != "$rel" ]; then
+      fail "vendor/$name: $rpath: patch patches/$rpatch does not touch exactly this path"
+      continue
+    fi
+    if ! (cd "$scratch" && git apply --reverse "$pf") >/dev/null 2>&1; then
+      fail "vendor/$name: $rpath: patch patches/$rpatch does not reverse the local file"
+      continue
+    fi
+    if [ "$rstate" = added ]; then
+      [ ! -e "$scratch/$rel" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not remove the added file"
+    else
+      want=$(P=$rpath awk 'substr($0, 67) == ENVIRON["P"] { print substr($0, 1, 64) }' "$src_dir/upstream.sha256")
+      got=
+      [ ! -f "$scratch/$rel" ] || got=$(sha256 "$scratch/$rel" | cut -c1-64)
+      [ -n "$want" ] && [ "$got" = "$want" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not restore the upstream file"
+    fi
+  done < <(awk -F '\t' 'NR > 1 && NF == 5 && ($2 == "modified" || $2 == "added" || $2 == "deleted")' "$src_dir/local-changes.tsv")
 
   # Payload is regular files only.
   local link

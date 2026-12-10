@@ -3,20 +3,23 @@
 #
 # Usage:
 #   scripts/vendor-refresh.sh SOURCE [--tag TAG]
-#       Refuse unless scripts/check-vendor.sh passes for SOURCE (or SOURCE has
-#       never been imported). Export the pinned (or given) upstream tag cleanly,
+#       Refuse unless vendor/SOURCE has no uncommitted changes (Git is the undo
+#       copy) and scripts/check-vendor.sh passes for it; a first import, with no
+#       commit pinned in source.conf yet, skips the check. Export the pinned (or given) upstream tag cleanly,
 #       build the new payload, upstream.sha256, notices and pin in a temporary
 #       copy, and carry every recorded local change forward with a three-way
 #       merge (git merge-file) of the local file, the old export and the new
-#       export. Publish the copy only when every step succeeded. Prints one line
+#       export. Publish the copy only when every step succeeded; if replacing
+#       the source itself fails, print the Git command that restores it. Prints one line
 #       per prior row: "reapplied" (patch remade against the new export),
 #       "already upstream" (row and patch removed) or "failed" (row kept, file
 #       left as upstream; rewrite or retire it by hand). Exits 1 if any row
 #       failed.
 #
 #   scripts/vendor-refresh.sh --record SOURCE PATH REASON
-#       Record the current state of PATH (repository-relative, inside
-#       vendor/SOURCE/) as a local change: a git-style patch against the clean
+#       Refuse unless every other path in vendor/SOURCE is committed. Record
+#       the current state of PATH (repository-relative, inside vendor/SOURCE/)
+#       as a local change: a git-style patch against the clean
 #       upstream export and its local-changes.tsv row, both replaced only after
 #       the new patch is validated. A path that matches upstream again, or a
 #       recorded addition whose file is gone, has its row and patch removed.
@@ -34,6 +37,23 @@ trap 'rm -rf "${work:-}"' EXIT
 
 die() { printf 'vendor-refresh: %s\n' "$*" >&2; exit 1; }
 
+# Refuse unless vendor/SOURCE has no uncommitted changes, apart from EXCEPT.
+require_committed() {
+  local source=$1 except=${2:-} dirty
+  git --no-optional-locks -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
+    die "$repo_root is not a git work tree; vendor tools need Git as the undo copy"
+  if [ -n "$except" ]; then
+    dirty=$(git --no-optional-locks -C "$repo_root" status --porcelain --untracked-files=all -- "vendor/$source" ":(exclude,literal)$except")
+  else
+    dirty=$(git --no-optional-locks -C "$repo_root" status --porcelain --untracked-files=all -- "vendor/$source")
+  fi
+  [ -z "$dirty" ] || die "commit or discard these changes under vendor/$source first, so Git holds an undo copy:
+$dirty"
+}
+
+# Succeed when FILE is a non-empty regular file, not a symlink.
+good_notice() { [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; }
+
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64
 }
@@ -46,8 +66,8 @@ export_upstream() {
   clone=$(mktemp -d)
   git clone -q --no-checkout "$url" "$clone/repo" || { rm -rf "$clone"; die "cannot clone $url"; }
   commit=$(git -C "$clone/repo" rev-parse --verify -q "$ref^{commit}") || { rm -rf "$clone"; die "no ref $ref in $url"; }
-  mkdir -p "$dest"
-  git -C "$clone/repo" archive "$commit" | tar -x -C "$dest"
+  mkdir -p "$dest" || { rm -rf "$clone"; die "cannot create $dest"; }
+  git -C "$clone/repo" archive "$commit" | tar -x -C "$dest" || { rm -rf "$clone"; die "cannot export $ref from $url"; }
   rm -rf "$clone"
   printf '%s\n' "$commit"
 }
@@ -114,14 +134,15 @@ refresh() {
   nrows=0
   [ ! -f "$src_dir/local-changes.tsv" ] || nrows=$(awk 'NR > 1' "$src_dir/local-changes.tsv" | wc -l | tr -d ' ')
 
-  # Refuse to build on unrecorded or unresolved state.
-  if [ -f "$src_dir/upstream.sha256" ]; then
+  # Refuse to build on uncommitted, unrecorded or unresolved state.
+  require_committed "$source"
+  if [ -n "$(conf_get "$conf" commit)" ]; then
     if ! "$repo_root/scripts/check-vendor.sh" "$source" >/dev/null 2>&1; then
       "$repo_root/scripts/check-vendor.sh" "$source" >&2 || true
       die "vendor/$source fails check-vendor.sh; record or resolve those problems before refreshing"
     fi
   elif [ "$nrows" -gt 0 ]; then
-    die "vendor/$source has local-changes rows but no upstream.sha256"
+    die "vendor/$source has local-changes rows but no pinned commit"
   fi
 
   work=$(mktemp -d)
@@ -165,11 +186,11 @@ refresh() {
   mkdir -p "$cand/NOTICES"
   local upath nname
   while read -r upath nname; do
-    [ -f "$work/export/$upath" ] || die "upstream $ref has no notice $upath"
+    good_notice "$work/export/$upath" || die "upstream $ref has no notice $upath, or it is empty or a symlink"
     cp "$work/export/$upath" "$cand/NOTICES/$nname"
   done < <(awk '$1 == "notice" { print $2, $3 }' "$conf")
   while read -r nname; do
-    [ -f "$cand/NOTICES/$nname" ] && [ -s "$cand/NOTICES/$nname" ] || die "pinned notice NOTICES/$nname is missing"
+    good_notice "$cand/NOTICES/$nname" || die "pinned notice NOTICES/$nname is missing, empty or a symlink"
   done < <(awk '$1 == "pinned-notice" { print $2 }' "$conf")
 
   # Pin the exported tag and commit.
@@ -246,8 +267,9 @@ refresh() {
 
   # Publish.
   rm -rf "$work/root/.git"
-  rm -rf "${src_dir:?}"
-  cp -R "$cand" "$src_dir"
+  local restore="git -C '$repo_root' restore --source=HEAD --staged --worktree -- 'vendor/$source' && git -C '$repo_root' clean -fd -- 'vendor/$source'"
+  rm -rf "${src_dir:?}" || die "could not remove the old vendor/$source; restore it with: $restore"
+  cp -R "$cand" "$src_dir" || die "could not publish vendor/$source; restore it with: $restore"
   cat "$summary"
   echo "vendor-refresh: vendor/$source now at $ref ($commit)"
   return "$failed"
@@ -266,6 +288,7 @@ record() {
   esac
   case "${rel%%/*}" in NOTICES | patches) die "$path is not payload" ;; esac
   [ "${rel#*/}" != "$rel" ] || die "$path is not inside a vendored skill folder"
+  require_committed "$source" "$path"
   [ -f "$rows" ] || printf '%s\n' "$header" >"$rows"
   old_state=$(row_field "$rows" "$rel" 2)
   old_patch=$(row_field "$rows" "$rel" 4)

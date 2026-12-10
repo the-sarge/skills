@@ -59,7 +59,7 @@ skills/
   - each managed name whose entry is missing, a real folder, or a link with any target other than the exact one, including two-hop aliases;
   - each dangling link in a root whose target lies inside this checkout;
   - each managed name also present in `~/.codex/skills`;
-  - a note to inspect `~/.codex/config.toml` by hand when it holds `[[skills.config]]` entries. The script does not parse Codex config: a home-made reader for TOML kept missing forms in review, and the rollout's Codex step inspects it by hand.
+  - a note to inspect `~/.codex/config.toml` by hand when it mentions skills. The script does not parse Codex config: a home-made reader for TOML kept missing forms in review, and the rollout's Codex step inspects it by hand.
 
   It exits non-zero when it reports anything.
 - **`--apply`** creates missing entries. It replaces an existing entry only when that entry is a symlink whose current target string appears for that name in an adopt file (`--adopt FILE`). The adopt file is the reviewed list of expected prior targets: dotfiles links, the snapshot pins and Claude's `../../.agents/skills/<name>` aliases. Real folders and unlisted links are reported and left in place. It removes a link only when that link dangles, its name is not managed, and the adopt file lists that name with its exact current target. Nothing is removed on inference.
@@ -128,7 +128,7 @@ Changes:
   4. App entries (`synced`, a real Rex folder, `.system`) are untouched in every mode.
   5. A dangling link into this checkout is reported. `--apply` removes it only when the adopt file lists its name and exact target; an unlisted one and a dangling link elsewhere are kept.
   6. A duplicate managed name fails before any write.
-  7. Codex: a same-name `~/.codex/skills` entry is reported, and a `config.toml` with `[[skills.config]]` entries produces a note to inspect it by hand.
+  7. Codex: a same-name `~/.codex/skills` entry is reported, and a `config.toml` that mentions skills produces a note to inspect it by hand.
   8. A root reached through a symlink below `$HOME` (folded into dotfiles, or aliased to `~/.codex/skills`) or lying inside a git work tree is reported with its entries' drift and not written. A linked worktree is refused as a persistent source. A source without `_shared` fails before any write.
   9. `_shared` is linked, and a managed skill's `../_shared/` reference resolves through its root.
 - `scripts/test-check-vendor.sh` against a two-version fixture source. Seams:
