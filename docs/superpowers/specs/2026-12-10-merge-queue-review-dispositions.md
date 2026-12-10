@@ -103,3 +103,22 @@ Not acted on (per synthesis): separate Claude/Codex watcher edits (symlinked), d
 | P26 | Audit interfaces preserved; review-loop assertions updated with the text; GridCast validator and workflow in one commit |
 | P27 | Dispositions, probe and qualification results published in-repo on their own branches |
 | P28 | Install test exercises the tracked helper and its `100755` mode |
+
+## Plan round 2: verification `ras verify 20261210T230118-6235a8e26e065d794bd9102c` of plan `6b4f3b4`
+
+41 prior items resolved, 33 still open (partial fixes), 8 new concerns (5 high, 3 medium). All `fix-now`; none rejected. No approach stop: the open items are specificity gaps inside the same tasks, not counterexamples to the approach. Grouped as V-items:
+
+| V# | Items | Fix in the plan |
+| --- | --- | --- |
+| V1 | qualification tree incomplete (×3) | Task 12 copies GridCast's full tree at the PR 5 merge commit; stubs only Taskfile target bodies; expected diagnostic per case |
+| V2 | Phase 0 gaps: entry-node reads, run/merge linkage, masked-failure conclusion, close/draft reasons, controls per event/lane, duplicate/stale-head mutations, rerun across variable flip, integration IDs, credentials (×6) | Task 0 Q3, Q7, Q8, Q10, Q12–Q15 and the `ctl.json` schema |
+| V3 | owner boundary for scratch writes, task refs, fork case, pool windows (×4) | Global Constraints scratch rule; Owner actions table rewritten; 15-minute stuck-run bound; GARM instance readback |
+| V4 | enqueue interruption recovery (×3) | caller-supplied `--op`, intent states `prepared/sending/accepted/failed`, `--resume`, kill-point fixtures, coordinator records op ID |
+| V5 | final reads ordering, hold mapping, missing ready event, result file (×3) | Task 5 enqueue steps 2 and 5; `indeterminate` → 20 with zero mutations; fixtures |
+| V6 | evidence revision binding, policy source, credited attempt, dormant PR 5 proof (×4 + new) | `--attempt` required; group base = first parent; PR base ancestor check; `--policy` override for the dormant proof |
+| V7 | plain-direct proof, adoption signal, minimal reads, policy contract fixtures, normalization (×5) | Task 3 plain/variant split by tree + workflow text; dormant pending policy; Task 2 normalization rules and fixtures |
+| V8 | closing links before admission from every caller (×4) | Task 8 body rule by mode and pre-enqueue `closingIssuesReferences` conversion; trace (e) |
+| V9 | review-loop activation on hosts, exit 2, direct-variant evidence dispositions (×4) | Task 8 host readiness before PR 3 merges; exit 2/missing `mq` stops; evidence 15/20 dispositions |
+| V10 | audit mapping, re-standardization test, portfolio validator contract (×2 + new) | Task 7 audit mapping table, `select-ci-asset.sh`, `workflow_contract_run` in policy |
+| V11 | owner procedure text: F8 wording, rollback write and re-ready ownership, F18 channel (×3 + new) | Task 7 `migration.md` content; design line 91 corrected |
+| V12 | new: wrapper invocation, canary vs activation commit, task ordering, alternate-integration case, inline placeholder tests, later-page live entry/run, receipt keys | direct `go -C … run` validator step; hold-start SHA allows activation + canary; shape before mode and scripts owned by PR 1; Q7 and Task 12 integration case; empty-dir placeholder tests; page fixtures; exact receipt keys with sources |
