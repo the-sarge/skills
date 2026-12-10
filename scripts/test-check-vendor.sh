@@ -45,7 +45,8 @@ printf 'Fixture source.\n' >"$repo/vendor/fix/UPSTREAM.md"
 printf 'path\tstate\tsha256\tpatch\treason\n' >"$repo/vendor/fix/local-changes.tsv"
 v="$repo/vendor/fix"
 check() { "$repo/scripts/check-vendor.sh" 2>&1; }
-snap() { (cd "$v" && find . -print | LC_ALL=C sort && find . -type f -exec cksum {} \; | LC_ALL=C sort); }
+snapdir() { (cd "$1" && find . -print | LC_ALL=C sort && find . -type f -exec cksum {} \; | LC_ALL=C sort); }
+snap() { snapdir "$v"; }
 reverses() { git -C "$repo" apply --reverse --check "$v/patches/$1" 2>/dev/null; }
 refresh() { "$repo/scripts/vendor-refresh.sh" "$@" 2>&1; }
 commit_all() { git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "${1:-step}"; }
@@ -76,7 +77,13 @@ clean_manifest() {
 
 # --- import ---------------------------------------------------------------------
 if refresh fix >/dev/null; then bad "refresh of an uncommitted scaffold succeeded"; fi
+printf '*.ignored\n' >"$repo/.gitignore"
 commit_all scaffold
+printf 'keep me\n' >"$v/sentinel.ignored"
+if out=$(refresh fix); then bad "first import over an ignored file succeeded"; fi
+grep -qF "vendor/fix/sentinel.ignored" <<<"$out" && [ "$(cat "$v/sentinel.ignored")" = "keep me" ] || bad "ignored file not named or not preserved: $out"
+rm "$v/sentinel.ignored"
+ok "first import refuses while an ignored file would be lost"
 refresh fix >/dev/null || bad "initial refresh failed"
 commit_all import
 git -C "$repo" rm -q vendor/fix/upstream.sha256 && commit_all "manifest removed, no rows"
@@ -319,5 +326,69 @@ cmd=$(sed -n 's/.*restore it with: //p' <<<"$out")
 eval "$cmd"
 [ "$(snap)" = "$before" ] || bad "the printed restore command did not bring back the committed source"
 ok "a failed publication prints a Git command that restores the committed source exactly"
+
+# --- malformed rows touch nothing outside scratch ---------------------------------------
+cp "$v/local-changes.tsv" "$t/rows.keep3"
+up30=$(for _ in $(seq 1 30); do printf '../'; done)
+esc="a/${up30}${t#/}/x-escape/f.md"    # reaches / from any scratch depth, then names a folder in $t
+printf '%s\tadded\t-\ta%%2Flocal.md.patch\tbad\n' "$esc" >>"$v/local-changes.tsv"
+if out=$(check); then bad "an escaping row path passed"; fi
+grep -qF "row path must be a file inside a vendored skill folder" <<<"$out" || bad "escaping row path not named: $out"
+[ ! -e "$t/x-escape" ] || bad "check-vendor wrote outside its scratch folder"
+cp "$t/rows.keep3" "$v/local-changes.tsv"
+ok "a row path that leaves the source is rejected before any file operation"
+awk -F '\t' -v OFS='\t' '$1 == "a/local.md" { $4 = "../a/SKILL.md" } { print }' "$t/rows.keep3" >"$v/local-changes.tsv"
+commit_all "bad patch name"
+expect_fail "a patch name with a path fails" "a/local.md: patch name ../a/SKILL.md must be a plain file name"
+before=$(snap)
+if out=$(refresh --record fix vendor/fix/a/local.md "x"); then bad "record over a bad patch name succeeded"; fi
+grep -qF "is not a plain file name" <<<"$out" || bad "bad patch name not named: $out"
+[ "$(snap)" = "$before" ] || bad "record over a bad patch name changed the source"
+cp "$t/rows.keep3" "$v/local-changes.tsv" && commit_all "patch name restored"
+ok "record refuses a stored patch name outside patches/, leaving the row and files intact"
+
+pa=$(awk -F '\t' '$1 == "a/local.md" { print $4 }' "$v/local-changes.tsv")
+printf 'diff --git a/vendor/fix/a/other.md b/vendor/fix/a/local.md\nsimilarity index 100%%\nrename from vendor/fix/a/other.md\nrename to vendor/fix/a/local.md\n' >"$v/patches/$pa"
+if out=$(check); then bad "a renaming patch passed"; fi
+grep -qF "a/local.md: " <<<"$out" && grep -qF "patches/$pa" <<<"$out" || bad "renaming patch not named: $out"
+git -C "$repo" checkout -q -- "vendor/fix/patches/$pa"
+expect_pass "a renaming patch fails and the valid addition passes again"
+
+# --- upstream paths through symlinks ---------------------------------------------------
+git -C "$up" checkout -q -b linkline v2
+git -C "$up" mv skills real
+ln -s real "$up/skills"
+git -C "$up" add -A
+git -C "$up" -c user.name=t -c user.email=t@t commit -qm linked
+git -C "$up" tag vlinked
+before=$(snap)
+if out=$(refresh fix --tag vlinked); then bad "refresh through a symlinked upstream folder succeeded"; fi
+grep -qF "passes through a symlink" <<<"$out" || bad "symlinked ancestor not named: $out"
+[ "$(snap)" = "$before" ] || bad "a refused symlink-ancestor refresh changed the source"
+ok "an upstream skill path through a symlinked folder fails before publishing anything"
+
+# --- printed restore command from a checkout with an apostrophe -----------------------------
+apos="$t/it's repo"
+cp -R "$repo" "$apos"
+av="$apos/vendor/fix"
+before=$(snapdir "$av")
+if out=$(FAIL_DEST=$(cd "$av" && pwd -P) PATH="$t/shim-cp:$PATH" "$apos/scripts/vendor-refresh.sh" fix 2>&1); then bad "injected publication failure succeeded"; fi
+cmd=$(sed -n 's/.*restore it with: //p' <<<"$out")
+eval "$cmd" || bad "the printed restore command failed: $cmd"
+[ "$(snapdir "$av")" = "$before" ] || bad "restore from an apostrophe path did not bring back the source"
+ok "the printed restore command works from a checkout path with an apostrophe"
+
+# --- a blocked addition is a failed row, not an abort --------------------------------------
+mkdir -p "$v/a/sub"
+printf 'sub addition\n' >"$v/a/sub/new.md"
+record vendor/fix/a/sub/new.md "sub addition" || bad "record sub addition failed"
+git -C "$up" checkout -q -b blockline v2
+printf 'upstream file where a folder was\n' >"$up/skills/a/sub"
+git -C "$up" add -A
+git -C "$up" -c user.name=t -c user.email=t@t commit -qm block
+git -C "$up" tag vblock
+if out=$(refresh fix --tag vblock); then bad "refresh with a blocked addition should exit 1"; fi
+grep -qF "failed: a/sub/new.md" <<<"$out" && grep -qF "reapplied: a/local.md" <<<"$out" && grep -qF "now at vblock" <<<"$out" || bad "blocked addition did not yield one outcome per row: $out"
+ok "a recorded addition blocked by an upstream file is a failed row, and the other rows still report"
 
 echo "test-check-vendor: $pass passed"

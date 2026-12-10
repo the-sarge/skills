@@ -67,11 +67,21 @@ check_source() {
       fail "vendor/$name: notice NOTICES/$notice is missing, empty, a symlink, or not a regular file"
   done < <(awk '$1 == "notice" { print $3 } $1 == "pinned-notice" { print $2 }' "$src_dir/source.conf")
 
-  # Rows must name an existing patch and give a reason.
-  local row_problems
-  row_problems=$(awk -F '\t' -v dir="$src_dir" '
+  # Rows must name a payload path, an existing patch and a reason.
+  local skills row_filter row_problems
+  skills=$(awk '$1 == "skill" { n = $2; sub(/.*\//, "", n); printf "%s/", n }' "$src_dir/source.conf")
+  row_filter='
+    function bad_path(p,   first) {
+      if (p ~ /^\// || p !~ /\// || p ~ /(^|\/)\.\.?(\/|$)/ || p ~ /\/\//) return 1
+      first = p; sub(/\/.*/, "", first)
+      return index("/" skills, "/" first "/") == 0
+    }
+    function bad_patch(q) { return q == "" || q == "." || q == ".." || q ~ /\// }'
+  row_problems=$(awk -F '\t' -v dir="$src_dir" -v skills="$skills" "$row_filter"'
     NR == 1 { next }
     NF != 5 { print $1 ": row needs 5 tab-separated fields"; next }
+    bad_path($1) { print $1 ": row path must be a file inside a vendored skill folder"; next }
+    bad_patch($4) { print $1 ": patch name " $4 " must be a plain file name"; next }
     $2 != "modified" && $2 != "added" && $2 != "deleted" { print $1 ": unknown state " $2; next }
     $5 == "" { print $1 ": row has no reason" }
     {
@@ -89,7 +99,7 @@ check_source() {
   # Each patch must touch only its row's path and, reversed in scratch space,
   # turn the local file back into the upstream bytes (or, for an addition,
   # into nothing).
-  local rpath rstate rpatch rel pf numstat want got
+  local rpath rstate rpatch rel pf numstat want got found
   while IFS=$'\t' read -r rpath rstate _ rpatch _; do
     pf="$src_dir/patches/$rpatch"
     [ -s "$pf" ] || continue
@@ -109,15 +119,19 @@ check_source() {
       fail "vendor/$name: $rpath: patch patches/$rpatch does not reverse the local file"
       continue
     fi
+    found=$(cd "$scratch" && if [ -d vendor ]; then find vendor \( -type f -o -type l \) -print | LC_ALL=C sort; fi)
     if [ "$rstate" = added ]; then
-      [ ! -e "$scratch/$rel" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not remove the added file"
+      [ -z "$found" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not leave nothing behind"
+    elif [ "$found" != "$rel" ]; then
+      fail "vendor/$name: $rpath: reversing patches/$rpatch leaves files other than this path"
     else
       want=$(P=$rpath awk 'substr($0, 67) == ENVIRON["P"] { print substr($0, 1, 64) }' "$src_dir/upstream.sha256")
       got=
       [ ! -f "$scratch/$rel" ] || got=$(sha256 "$scratch/$rel" | cut -c1-64)
       [ -n "$want" ] && [ "$got" = "$want" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not restore the upstream file"
     fi
-  done < <(awk -F '\t' 'NR > 1 && NF == 5 && ($2 == "modified" || $2 == "added" || $2 == "deleted")' "$src_dir/local-changes.tsv")
+  done < <(awk -F '\t' -v skills="$skills" "$row_filter"'
+    NR > 1 && NF == 5 && !bad_path($1) && !bad_patch($4) && ($2 == "modified" || $2 == "added" || $2 == "deleted")' "$src_dir/local-changes.tsv")
 
   # Payload is regular files only.
   local link

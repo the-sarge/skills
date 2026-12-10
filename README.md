@@ -42,11 +42,11 @@ git clone https://github.com/the-sarge/skills.git ~/code/github.com/the-sarge/sk
 After every `git pull`, run it again: `--apply` adds new skills, and `--check` (the default) changes nothing and reports drift:
 
 - an entry that is missing, a real folder, or a link to anything other than its exact folder in this checkout, such as an old snapshot or `_releases/`;
-- a skill also present in `~/.codex/skills`, which makes Codex list it twice;
+- a skill also present in `~/.codex/skills` (or `$CODEX_HOME/skills`), which makes Codex list it twice;
 - a dangling link into this checkout, such as one left by a skill that was removed or renamed;
 - a skills root reached through a symlink, such as a folded dotfiles link, or lying inside a git work tree. Both roots must be real folders, and `--apply` never writes into one that is not.
 
-The script does not read Codex's `config.toml`. When that file mentions skills, `--check` prints a note: check by hand that it disables none of the installed skills.
+The script does not read Codex's `config.toml`. When that file mentions skills, `--check` prints a note: check by hand that it disables none of the installed skills. The note does not change the exit status.
 
 `--apply` never replaces a real folder or an existing link to somewhere else. To replace links from an older install, or remove a dangling one, list each name and its current target in an adopt file and pass `--adopt FILE`; nothing is removed otherwise. Install from a durable checkout: the script refuses a linked worktree, because the links would break when the worktree is removed. Skills reference `_shared` as `../_shared/…`, so it is linked beside them; never link `_releases/`.
 
@@ -108,9 +108,9 @@ run time. Do not hardcode an absolute path — it breaks for every other install
 | `upstream.sha256` | the SHA-256 of every file in a clean export of the pinned commit |
 | `local-changes.tsv` and `patches/` | one row and one patch per locally changed file |
 
-`scripts/check-vendor.sh` fails when a file differs from upstream without a row, when a recorded change was lost or edited again, when a patch does not turn the local file back into the upstream bytes or two rows share one, when the payload holds a symlink, or when a notice is missing, empty or not a regular file.
+`scripts/check-vendor.sh` fails when a file differs from upstream without a row, when a recorded change was lost or edited again, when a row's path or patch name is malformed, when a patch does not turn the local file back into exactly the upstream file or two rows share one, when the payload holds a symlink, or when a notice is missing, empty or not a regular file.
 
-Both vendor commands use Git as their undo copy, so they refuse to run while the source has uncommitted changes. To change a vendored skill, edit it, then record the change (this fetches the pinned upstream to write the patch); only the file being recorded may be uncommitted. Commit the edit, row and patch together. Recording a file that matches upstream again, or an added file you have since removed, retires its row and patch:
+Both vendor commands use Git as their undo copy, so they refuse to run while the source has uncommitted or ignored files. To change a vendored skill, edit it, then record the change (this fetches the pinned upstream to write the patch); only the file being recorded may be uncommitted. Commit the edit, row and patch together. Recording a file that matches upstream again, or an added file you have since removed, retires its row and patch:
 
 ```bash
 scripts/vendor-refresh.sh --record mattpocock-skills vendor/mattpocock-skills/tdd/SKILL.md "why this change"

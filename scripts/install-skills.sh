@@ -24,8 +24,9 @@
 # and ~/.claude/skills. No part of a root's path below $HOME may be a symlink,
 # and a root may not lie inside a git work tree; such a root is reported and
 # never written. ~/.codex/skills is not a root; a managed name there is reported
-# because Codex would list it twice. Codex config is not parsed: when it
-# mentions skills, a note asks for inspection by hand.
+# because Codex would list it twice (both ~/.codex and $CODEX_HOME, if set, are
+# inspected). Codex config is not parsed: when it mentions skills, a note asks
+# for inspection by hand. Notes never change the exit status.
 set -euo pipefail
 
 mode=check
@@ -56,7 +57,9 @@ case "$repo_root" in *$'\t'* | *$'\n'*) echo "install-skills: the source path co
 home=${HOME%/}
 roots="$home/.agents/skills
 $home/.claude/skills"
-codex_home=${CODEX_HOME:-$home/.codex}
+codex_homes="$home/.codex"
+[ -z "${CODEX_HOME:-}" ] || [ "${CODEX_HOME%/}" = "$home/.codex" ] || codex_homes="$codex_homes
+${CODEX_HOME%/}"
 
 problems=0
 problem() { printf 'problem: %s\n' "$*"; problems=$((problems + 1)); }
@@ -106,7 +109,11 @@ if [ -n "$expect_ref" ]; then
   want=$(git --no-optional-locks -C "$repo_root" rev-parse --verify -q "$expect_ref^{commit}" || true)
   [ "$want" = "$head" ] || problem "HEAD $head is not $expect_ref (${want:-unknown})"
 fi
-modified=$(cut -f2 "$managed" | sed "s|^$repo_root/||" | xargs git --no-optional-locks -C "$repo_root" status --porcelain -- 2>/dev/null || true)
+if ! modified=$(cut -f2 "$managed" | while IFS= read -r d; do printf ':(literal)%s\0' "${d#"$repo_root"/}"; done |
+  xargs -0 git --no-optional-locks -C "$repo_root" status --porcelain --); then
+  problem "cannot read the source's git status"
+  modified=
+fi
 [ -z "$modified" ] || note "local modifications under managed folders:
 $modified"
 
@@ -140,6 +147,21 @@ check_root() {
   done
 }
 
+# Print where TARGET, a link target read from a link in DIR, would physically
+# be: relative targets resolve from DIR, and the nearest existing ancestor is
+# resolved through any aliases.
+resolved_target() {
+  local p=$2 rest='' phys
+  case "$p" in /*) ;; *) p="$1/$p" ;; esac
+  while [ ! -d "$p" ]; do
+    rest="/${p##*/}$rest"
+    p=${p%/*}
+    [ -n "$p" ] || p=/
+  done
+  phys=$(cd "$p" 2>/dev/null && pwd -P) || return 1
+  printf '%s%s\n' "${phys%/}" "$rest"
+}
+
 adoptable() { # NAME TARGET
   [ -n "$adopt" ] || return 1
   N=$1 T=$2 awk 'BEGIN { want = ENVIRON["N"] "\t" ENVIRON["T"] } !/^#/ && $0 == want { found = 1 } END { exit !found }' "$adopt"
@@ -171,7 +193,7 @@ if [ "$mode" = apply ]; then
     done <"$managed"
     for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do
       [ -L "$entry" ] && [ ! -e "$entry" ] || continue
-      name=$(basename "$entry")
+      name=${entry##*/}
       ! is_managed "$name" || continue
       read_link "$entry" || continue
       if adoptable "$name" "$link_target"; then
@@ -206,24 +228,26 @@ while IFS= read -r root; do
   done <"$managed"
   for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do
     [ -L "$entry" ] && [ ! -e "$entry" ] || continue
-    ! is_managed "$(basename "$entry")" || continue
+    ! is_managed "${entry##*/}" || continue
     read_link "$entry" || continue
-    case "$link_target" in
-      "$repo_root" | "$repo_root"/*)
-        problem "$entry -> $link_target is a dangling link into the skills checkout; remove it, or list it in the adopt file for --apply to remove"
-        ;;
-    esac
+    for t in "$link_target" "$(resolved_target "$root" "$link_target" || true)"; do
+      case "$t" in "$repo_root" | "$repo_root"/*) ;; *) continue ;; esac
+      problem "$entry -> $link_target is a dangling link into the skills checkout; remove it, or list it in the adopt file for --apply to remove"
+      break
+    done
   done
 done <<<"$roots"
 
-while IFS=$'\t' read -r name target; do
-  if [ -e "$codex_home/skills/$name" ] || [ -L "$codex_home/skills/$name" ]; then
-    problem "$codex_home/skills/$name also exists; Codex would list $name twice"
+while IFS= read -r codex_home; do
+  while IFS=$'\t' read -r name target; do
+    if [ -e "$codex_home/skills/$name" ] || [ -L "$codex_home/skills/$name" ]; then
+      problem "$codex_home/skills/$name also exists; Codex would list $name twice"
+    fi
+  done <"$managed"
+  if [ -f "$codex_home/config.toml" ] && grep -q 'skills' "$codex_home/config.toml"; then
+    note "$codex_home/config.toml mentions skills; check by hand that it disables none of the managed skills"
   fi
-done <"$managed"
-if [ -f "$codex_home/config.toml" ] && grep -q 'skills' "$codex_home/config.toml"; then
-  note "$codex_home/config.toml mentions skills; check by hand that it disables none of the managed skills"
-fi
+done <<<"$codex_homes"
 
 if [ "$problems" -gt 0 ]; then
   echo "install-skills: $problems problem(s), $count managed names"

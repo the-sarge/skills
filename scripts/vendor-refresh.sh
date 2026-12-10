@@ -43,12 +43,24 @@ require_committed() {
   git --no-optional-locks -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
     die "$repo_root is not a git work tree; vendor tools need Git as the undo copy"
   if [ -n "$except" ]; then
-    dirty=$(git --no-optional-locks -C "$repo_root" status --porcelain --untracked-files=all -- "vendor/$source" ":(exclude,literal)$except")
+    dirty=$(git --no-optional-locks -C "$repo_root" status --porcelain --untracked-files=all --ignored -- "vendor/$source" ":(exclude,literal)$except")
   else
-    dirty=$(git --no-optional-locks -C "$repo_root" status --porcelain --untracked-files=all -- "vendor/$source")
+    dirty=$(git --no-optional-locks -C "$repo_root" status --porcelain --untracked-files=all --ignored -- "vendor/$source")
   fi
   [ -z "$dirty" ] || die "commit or discard these changes under vendor/$source first, so Git holds an undo copy:
 $dirty"
+}
+
+# Refuse an upstream path that leaves the export or passes through a symlink.
+safe_export_path() {
+  local rel=$1 p=$2 part
+  case "/$rel/" in //* | */../* | */./* | *//*) die "upstream path $rel is not a plain relative path" ;; esac
+  while [ -n "$rel" ]; do
+    part=${rel%%/*}
+    p="$p/$part"
+    [ ! -L "$p" ] || die "upstream path ${1} passes through a symlink"
+    if [ "$part" = "$rel" ]; then rel=; else rel=${rel#*/}; fi
+  done
 }
 
 # Succeed when FILE is a non-empty regular file, not a symlink.
@@ -170,6 +182,7 @@ refresh() {
   while IFS= read -r skill; do
     name=$(basename "$skill")
     case "$name" in NOTICES | patches) die "a vendored skill cannot be named $name" ;; esac
+    safe_export_path "$skill" "$work/export"
     [ -d "$work/export/$skill" ] || die "upstream $ref has no $skill"
     [ ! -e "$work/stage/$name" ] || die "two upstream skills are named $name"
     [ -z "$(find "$work/export/$skill" -type l -print)" ] || die "upstream $skill contains symlinks, which vendored payload does not support"
@@ -186,6 +199,7 @@ refresh() {
   mkdir -p "$cand/NOTICES"
   local upath nname
   while read -r upath nname; do
+    safe_export_path "$upath" "$work/export"
     good_notice "$work/export/$upath" || die "upstream $ref has no notice $upath, or it is empty or a symlink"
     cp "$work/export/$upath" "$cand/NOTICES/$nname"
   done < <(awk '$1 == "notice" { print $2, $3 }' "$conf")
@@ -226,10 +240,8 @@ refresh() {
         fi
         ;;
       added)
-        if [ ! -e "$new" ]; then
-          mkdir -p "$(dirname "$dest")"
-          cp -p "$mine" "$dest"
-          outcome=reapplied
+        if [ ! -e "$new" ] && [ ! -L "$new" ]; then
+          if mkdir -p "$(dirname "$dest")" 2>/dev/null && cp -p "$mine" "$dest" 2>/dev/null; then outcome=reapplied; fi
         elif cmp -s "$mine" "$new"; then
           outcome=upstream
         fi
@@ -267,7 +279,9 @@ refresh() {
 
   # Publish.
   rm -rf "$work/root/.git"
-  local restore="git -C '$repo_root' restore --source=HEAD --staged --worktree -- 'vendor/$source' && git -C '$repo_root' clean -fd -- 'vendor/$source'"
+  local restore
+  restore=$(printf 'git -C %q restore --source=HEAD --staged --worktree -- %q && git -C %q clean -fdx -- %q' \
+    "$repo_root" "vendor/$source" "$repo_root" "vendor/$source")
   rm -rf "${src_dir:?}" || die "could not remove the old vendor/$source; restore it with: $restore"
   cp -R "$cand" "$src_dir" || die "could not publish vendor/$source; restore it with: $restore"
   cat "$summary"
@@ -287,11 +301,13 @@ record() {
     *) die "PATH must be repository-relative and inside vendor/$source/" ;;
   esac
   case "${rel%%/*}" in NOTICES | patches) die "$path is not payload" ;; esac
+  case "/$rel/" in */../* | */./* | *//*) die "$path is not a plain path" ;; esac
   [ "${rel#*/}" != "$rel" ] || die "$path is not inside a vendored skill folder"
   require_committed "$source" "$path"
   [ -f "$rows" ] || printf '%s\n' "$header" >"$rows"
   old_state=$(row_field "$rows" "$rel" 2)
   old_patch=$(row_field "$rows" "$rel" 4)
+  case "$old_patch" in */* | . | ..) die "the recorded patch name '$old_patch' for $path is not a plain file name; fix the row by hand" ;; esac
 
   work=$(mktemp -d)
   export_upstream "$(conf_get "$conf" url)" "$(conf_get "$conf" commit)" "$work/export" >/dev/null

@@ -160,6 +160,26 @@ run --apply --adopt "$t/adopt5.tsv" >/dev/null || true
 [ -L "$A/docs" ] && [ -L "$A/elsewhere" ] || bad "an unlisted dangling link was removed"
 ok "apply removes a dangling link only when the adopt file lists its name and exact target"
 
+fresh_home 5b
+run --apply >/dev/null
+A="$HOME/.agents/skills"
+ln -s "$src" "$t/src-alias"
+ln -s "../../../src/oldskill" "$A/relold"            # relative, resolves into the checkout
+ln -s "$t/src-alias/oldskill" "$A/aliasold"          # absolute through an alias of the checkout
+ln -s "../../../elsewhere/gone" "$A/relelse"         # relative, outside the checkout
+out=$(run) && bad "relative and aliased dangling links should be reported"
+grep -qF "$A/relold -> ../../../src/oldskill is a dangling link into the skills checkout" <<<"$out" &&
+  grep -qF "$A/aliasold -> $t/src-alias/oldskill is a dangling link into the skills checkout" <<<"$out" || bad "relative or aliased link not reported: $out"
+grep -qF "$A/relelse" <<<"$out" && bad "an outside relative link was reported: $out"
+ok "dangling links reaching the checkout through a relative path or an alias are reported"
+rm "$A/relold" "$A/aliasold" "$A/relelse"
+ln -s "$src/oldskill" "$A/oldskill"
+ln -s "$src/oldskill" "$A/oldskill"$'\n'
+printf 'oldskill\t%s\n' "$src/oldskill" >"$t/adopt5b.tsv"
+run --apply --adopt "$t/adopt5b.tsv" >/dev/null || true
+[ ! -L "$A/oldskill" ] && [ -L "$A/oldskill"$'\n' ] || bad "adopt row for a plain name did not act on exactly that name"
+ok "an adopt row removes only the exactly named link, not one whose name adds a trailing newline"
+
 # --- seam 6: duplicate managed names ------------------------------------------------------
 dup="$t/dup"
 git clone -q "$src" "$dup"
@@ -187,6 +207,13 @@ out=$(run) || bad "check failed: $out"
 grep -qF "$HOME/.codex/config.toml mentions skills; check by hand" <<<"$out" || bad "no note for skills config: $out"
 [ "$(cksum <"$HOME/.codex/config.toml")" = "$cfg" ] || bad "config changed"
 ok "Codex config is not parsed: a skills entry produces a note to check by hand, and the file is untouched"
+
+mkdir -p "$t/empty-codex"
+ln -s "$src/beta" "$HOME/.codex/skills/beta"
+out=$(CODEX_HOME="$t/empty-codex" run) && bad "duplicate in ~/.codex hidden by CODEX_HOME"
+grep -qF "$HOME/.codex/skills/beta also exists" <<<"$out" && grep -qF "$HOME/.codex/config.toml mentions skills" <<<"$out" || bad "default Codex folder not inspected with CODEX_HOME set: $out"
+rm "$HOME/.codex/skills/beta"
+ok "the default Codex folder is inspected even when CODEX_HOME points elsewhere"
 
 # --- seam 8: folded root and linked worktree ------------------------------------------------
 fresh_home 8
@@ -288,6 +315,15 @@ ok "a discovery ceiling does not hide a folded root from the write guard"
 out=$(run) || true
 grep -qF "$HOME/.agents is a symlink" <<<"$out" && grep -qF "$HOME/.agents/skills/alpha -> /old/alpha (expected $src/alpha)" <<<"$out" || bad "folded root hid entry drift: $out"
 ok "a folded root still reports each entry's actual and expected target"
+
+# --- a checkout path with punctuation -------------------------------------------------------
+punct="$t/skills [staging]"
+git clone -q "$src" "$punct"
+fresh_home 19
+echo "edit" >>"$punct/alpha/SKILL.md"
+out=$("$punct/scripts/install-skills.sh" 2>&1) || true
+grep -qF "local modifications under managed folders" <<<"$out" && grep -qF " M alpha/SKILL.md" <<<"$out" || bad "edit in a punctuated checkout not noted: $out"
+ok "a content edit is noted from a checkout path with brackets and a space"
 
 # --- expect-ref ----------------------------------------------------------------------------
 fresh_home 10
