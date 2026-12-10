@@ -157,6 +157,10 @@ for n in "$A/oldskill" "$A/docs" "$C/.notes*" "$A/elsewhere" "$A/relelse" "$A/re
   line=$(grep -F -- "$n -> " <<<"$out" || true)
   grep -qF "is a dangling link; remove it" <<<"$line" || bad "check did not report $n: $out"
 done
+ln -s "$t/gone" "$A/alpha"$'\n'"retired"            # one line of its name matches a managed name
+out=$(run) || true
+grep -qF "$A/alpha"$'\n'"retired -> $t/gone is a dangling link" <<<"$out" || bad "a multiline name matching a managed name hid its dangling link: $out"
+rm "$A/alpha"$'\n'"retired"
 ok "check reports every dangling link in a root, whatever it points at and however it is spelled"
 before=$(tree)
 run --apply >/dev/null || true

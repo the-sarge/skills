@@ -119,7 +119,11 @@ fi
 $modified"
 
 # --- helpers --------------------------------------------------------------------
-is_managed() { grep -qxF -- "$1" "$names"; }
+# A name with a newline is never managed: the name list holds one name per line.
+is_managed() {
+  case "$1" in *$'\n'*) return 1 ;; esac
+  grep -qxF -- "$1" "$names"
+}
 
 # Set link_target to ENTRY's symlink target, byte for byte.
 read_link() {
