@@ -15,7 +15,8 @@
 set -euo pipefail
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE \
+  GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 vendor_root="$repo_root/vendor"
@@ -49,6 +50,10 @@ payload_hashes() {
 check_source() {
   local src_dir=$1 name meta
   name=$(basename "$src_dir")
+  if [ -L "$vendor_root" ] || [ -L "$src_dir" ]; then
+    fail "vendor/$name: vendor/ and vendor/$name must be real folders, not symlinks"
+    return
+  fi
   for meta in source.conf upstream.sha256 local-changes.tsv UPSTREAM.md; do
     if [ ! -f "$src_dir/$meta" ]; then
       fail "vendor/$name: missing $meta"
@@ -99,27 +104,28 @@ check_source() {
   # Each patch must touch only its row's path and, reversed in scratch space,
   # turn the local file back into the upstream bytes (or, for an addition,
   # into nothing).
-  local rpath rstate rpatch rel pf numstat want got found
+  local rpath rstate rpatch rel pf numstat want got found row_dir rows=0
   while IFS=$'\t' read -r rpath rstate _ rpatch _; do
     pf="$src_dir/patches/$rpatch"
     [ -s "$pf" ] || continue
     rel="vendor/$name/$rpath"
-    rm -rf "${scratch:?}/vendor"
-    mkdir -p "$scratch/$(dirname "$rel")"
+    rows=$((rows + 1))
+    row_dir="$scratch/row$rows"
+    mkdir -p "$row_dir/$(dirname "$rel")"
     if [ "$rstate" != deleted ]; then
       [ -f "$src_dir/$rpath" ] || continue
-      cp "$src_dir/$rpath" "$scratch/$rel"
+      cp "$src_dir/$rpath" "$row_dir/$rel"
     fi
-    numstat=$(cd "$scratch" && git apply --numstat "$pf" 2>/dev/null) || numstat=
+    numstat=$(cd "$row_dir" && git apply --numstat "$pf" 2>/dev/null) || numstat=
     if [ "$(printf '%s\n' "$numstat" | cut -f3-)" != "$rel" ]; then
       fail "vendor/$name: $rpath: patch patches/$rpatch does not touch exactly this path"
       continue
     fi
-    if ! (cd "$scratch" && git apply --reverse "$pf") >/dev/null 2>&1; then
+    if ! (cd "$row_dir" && git apply --reverse "$pf") >/dev/null 2>&1; then
       fail "vendor/$name: $rpath: patch patches/$rpatch does not reverse the local file"
       continue
     fi
-    found=$(cd "$scratch" && if [ -d vendor ]; then find vendor \( -type f -o -type l \) -print | LC_ALL=C sort; fi)
+    found=$(cd "$row_dir" && find . \( -type f -o -type l \) -print | sed 's|^\./||' | LC_ALL=C sort)
     if [ "$rstate" = added ]; then
       [ -z "$found" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not leave nothing behind"
     elif [ "$found" != "$rel" ]; then
@@ -127,17 +133,17 @@ check_source() {
     else
       want=$(P=$rpath awk 'substr($0, 67) == ENVIRON["P"] { print substr($0, 1, 64) }' "$src_dir/upstream.sha256")
       got=
-      [ ! -f "$scratch/$rel" ] || got=$(sha256 "$scratch/$rel" | cut -c1-64)
+      [ ! -f "$row_dir/$rel" ] || got=$(sha256 "$row_dir/$rel" | cut -c1-64)
       [ -n "$want" ] && [ "$got" = "$want" ] || fail "vendor/$name: $rpath: reversing patches/$rpatch does not restore the upstream file"
     fi
   done < <(awk -F '\t' -v skills="$skills" "$row_filter"'
     NR > 1 && NF == 5 && !bad_path($1) && !bad_patch($4) && ($2 == "modified" || $2 == "added" || $2 == "deleted")' "$src_dir/local-changes.tsv")
 
-  # Payload is regular files only.
+  # A vendored source holds regular files and folders only.
   local link
   while IFS= read -r link; do
-    fail "vendor/$name: ${link#./}: symlinks are not supported in vendored payload"
-  done < <(cd "$src_dir" && find . -type l ! -path './NOTICES/*' ! -path './patches/*' -print | LC_ALL=C sort)
+    fail "vendor/$name: ${link#./}: symlinks are not supported in a vendored source"
+  done < <(cd "$src_dir" && find . -type l -print | LC_ALL=C sort)
 
   # Compare the payload with the manifest and the rows.
   local problems

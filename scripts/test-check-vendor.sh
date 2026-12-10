@@ -352,7 +352,21 @@ printf 'diff --git a/vendor/fix/a/other.md b/vendor/fix/a/local.md\nsimilarity i
 if out=$(check); then bad "a renaming patch passed"; fi
 grep -qF "a/local.md: " <<<"$out" && grep -qF "patches/$pa" <<<"$out" || bad "renaming patch not named: $out"
 git -C "$repo" checkout -q -- "vendor/fix/patches/$pa"
+printf 'diff --git a/elsewhere/x.md b/vendor/fix/a/local.md\nsimilarity index 100%%\nrename from elsewhere/x.md\nrename to vendor/fix/a/local.md\n' >"$v/patches/$pa"
+if out=$(check); then bad "a patch renaming from outside the source passed"; fi
+grep -qF "a/local.md: " <<<"$out" && grep -qF "patches/$pa" <<<"$out" || bad "outside rename not named: $out"
+git -C "$repo" checkout -q -- "vendor/fix/patches/$pa"
 expect_pass "a renaming patch fails and the valid addition passes again"
+
+mkdir -p "$t/away" && cp -R "$v/patches" "$t/away/patches"
+git -C "$repo" rm -q -r vendor/fix/patches && ln -s "$t/away/patches" "$v/patches" && commit_all "patches as a symlink"
+expect_fail "a symlinked patches folder fails" "patches: symlinks are not supported in a vendored source"
+away=$(snapdir "$t/away")
+if out=$(refresh --record fix vendor/fix/a/local.md "x"); then bad "record through a symlinked patches folder succeeded"; fi
+grep -qF "holds symlinks" <<<"$out" || bad "symlinked patches folder not named: $out"
+[ "$(snapdir "$t/away")" = "$away" ] || bad "record wrote through the symlinked patches folder"
+git -C "$repo" rm -q vendor/fix/patches && cp -R "$t/away/patches" "$v/patches" && commit_all "patches restored"
+ok "record refuses a symlinked patches folder and writes nothing through it"
 
 # --- upstream paths through symlinks ---------------------------------------------------
 git -C "$up" checkout -q -b linkline v2
@@ -377,6 +391,16 @@ cmd=$(sed -n 's/.*restore it with: //p' <<<"$out")
 eval "$cmd" || bad "the printed restore command failed: $cmd"
 [ "$(snapdir "$av")" = "$before" ] || bad "restore from an apostrophe path did not bring back the source"
 ok "the printed restore command works from a checkout path with an apostrophe"
+
+# --- an unexpected copy error aborts before publishing ------------------------------------
+printf '#!/bin/sh\ncase "$3" in *"$FAIL_SUFFIX") printf partial >"$3"; echo "cp: injected failure" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cp)" >"$t/shim-cp/cp2"
+mkdir -p "$t/shim-cp2" && mv "$t/shim-cp/cp2" "$t/shim-cp2/cp" && chmod +x "$t/shim-cp2/cp"
+before=$(snap)
+if out=$(FAIL_SUFFIX=/vendor/fix/a/local.md PATH="$t/shim-cp2:$PATH" refresh fix); then bad "refresh with a failing copy succeeded"; fi
+grep -qF "cannot copy a/local.md into the candidate" <<<"$out" || bad "copy failure not named: $out"
+grep -qF "now at" <<<"$out" && bad "refresh published after a copy failure: $out"
+[ "$(snap)" = "$before" ] || bad "a copy failure changed the source"
+ok "an unexpected copy error aborts the refresh before publishing anything"
 
 # --- a blocked addition is a failed row, not an abort --------------------------------------
 mkdir -p "$v/a/sub"

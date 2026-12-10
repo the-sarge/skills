@@ -172,6 +172,14 @@ grep -qF "$A/relold -> ../../../src/oldskill is a dangling link into the skills 
   grep -qF "$A/aliasold -> $t/src-alias/oldskill is a dangling link into the skills checkout" <<<"$out" || bad "relative or aliased link not reported: $out"
 grep -qF "$A/relelse" <<<"$out" && bad "an outside relative link was reported: $out"
 ok "dangling links reaching the checkout through a relative path or an alias are reported"
+ln -s "$src/nothere" "$t/dangle-alias"                 # an alias that itself dangles into the checkout
+ln -s "$t/dangle-alias/x" "$A/viadangle"
+ln -s "../../../dangle-alias/x" "$A/relviadangle"
+out=$(run) && bad "links through a dangling alias should be reported"
+grep -qF "$A/viadangle -> $t/dangle-alias/x is a dangling link into the skills checkout" <<<"$out" &&
+  grep -qF "$A/relviadangle -> ../../../dangle-alias/x is a dangling link into the skills checkout" <<<"$out" || bad "link through a dangling alias not reported: $out"
+rm "$A/viadangle" "$A/relviadangle"
+ok "dangling links reaching the checkout through a dangling alias are reported"
 rm "$A/relold" "$A/aliasold" "$A/relelse"
 ln -s "$src/oldskill" "$A/oldskill"
 ln -s "$src/oldskill" "$A/oldskill"$'\n'
@@ -179,6 +187,11 @@ printf 'oldskill\t%s\n' "$src/oldskill" >"$t/adopt5b.tsv"
 run --apply --adopt "$t/adopt5b.tsv" >/dev/null || true
 [ ! -L "$A/oldskill" ] && [ -L "$A/oldskill"$'\n' ] || bad "adopt row for a plain name did not act on exactly that name"
 ok "an adopt row removes only the exactly named link, not one whose name adds a trailing newline"
+ln -s "$src/oldskill" "$A/old"$'\t'"x"
+printf 'old\tx\t%s\n' "$src/oldskill" >"$t/adopt5c.tsv"
+run --apply --adopt "$t/adopt5c.tsv" >/dev/null || true
+[ -L "$A/old"$'\t'"x" ] || bad "a name containing a tab was adopted from an ambiguous row"
+ok "a link whose name the adopt file cannot represent unambiguously is never removed"
 
 # --- seam 6: duplicate managed names ------------------------------------------------------
 dup="$t/dup"
@@ -323,6 +336,8 @@ fresh_home 19
 echo "edit" >>"$punct/alpha/SKILL.md"
 out=$("$punct/scripts/install-skills.sh" 2>&1) || true
 grep -qF "local modifications under managed folders" <<<"$out" && grep -qF " M alpha/SKILL.md" <<<"$out" || bad "edit in a punctuated checkout not noted: $out"
+out=$(GIT_LITERAL_PATHSPECS=1 "$punct/scripts/install-skills.sh" 2>&1) || true
+grep -qF " M alpha/SKILL.md" <<<"$out" || bad "inherited literal-pathspec mode hid the edit: $out"
 ok "a content edit is noted from a checkout path with brackets and a space"
 
 # --- expect-ref ----------------------------------------------------------------------------

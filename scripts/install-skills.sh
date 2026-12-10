@@ -49,7 +49,8 @@ done
 
 # Inherited Git settings must not steer discovery or status.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE \
+  GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 case "$repo_root" in *$'\t'* | *$'\n'*) echo "install-skills: the source path contains a tab or newline" >&2; exit 2 ;; esac
@@ -147,23 +148,37 @@ check_root() {
   done
 }
 
-# Print where TARGET, a link target read from a link in DIR, would physically
-# be: relative targets resolve from DIR, and the nearest existing ancestor is
-# resolved through any aliases.
+# Print the physical path that TARGET, a link target read from a link in DIR,
+# names: every symlink along the way is followed, dangling or not (at most 40
+# hops), and missing components are kept as written.
 resolved_target() {
-  local p=$2 rest='' phys
-  case "$p" in /*) ;; *) p="$1/$p" ;; esac
-  while [ ! -d "$p" ]; do
-    rest="/${p##*/}$rest"
-    p=${p%/*}
-    [ -n "$p" ] || p=/
+  local path=$2 out='' part hops=0 next
+  case "$path" in /*) ;; *) path="$1/$path" ;; esac
+  path=${path#/}
+  while [ -n "$path" ]; do
+    part=${path%%/*}
+    if [ "$part" = "$path" ]; then path=; else path=${path#*/}; fi
+    case "$part" in
+      '' | .) continue ;;
+      ..) out=${out%/*}; continue ;;
+    esac
+    if [ -L "$out/$part" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || return 1
+      next=$(readlink -n "$out/$part" && printf x) || return 1
+      next=${next%x}
+      case "$next" in /*) out='' ;; esac
+      path="${next#/}${path:+/$path}"
+      continue
+    fi
+    out="$out/$part"
   done
-  phys=$(cd "$p" 2>/dev/null && pwd -P) || return 1
-  printf '%s%s\n' "${phys%/}" "$rest"
+  printf '%s\n' "${out:-/}"
 }
 
 adoptable() { # NAME TARGET
   [ -n "$adopt" ] || return 1
+  case "$1" in *$'\t'* | *$'\n'*) return 1 ;; esac # the adopt file cannot name it unambiguously
   N=$1 T=$2 awk 'BEGIN { want = ENVIRON["N"] "\t" ENVIRON["T"] } !/^#/ && $0 == want { found = 1 } END { exit !found }' "$adopt"
 }
 

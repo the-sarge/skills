@@ -28,7 +28,8 @@
 set -euo pipefail
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE \
+  GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 header=$(printf 'path\tstate\tsha256\tpatch\treason')
@@ -49,6 +50,26 @@ require_committed() {
   fi
   [ -z "$dirty" ] || die "commit or discard these changes under vendor/$source first, so Git holds an undo copy:
 $dirty"
+}
+
+# Refuse a vendored source that is, or holds, a symlink: its files must all be
+# inside the source and in Git's undo copy.
+require_no_symlinks() {
+  local src_dir=$1
+  [ ! -L "$repo_root/vendor" ] && [ ! -L "$src_dir" ] || die "vendor/ and ${src_dir#"$repo_root"/} must be real folders, not symlinks"
+  [ ! -d "$src_dir" ] || [ -z "$(find "$src_dir" -type l -print)" ] || die "${src_dir#"$repo_root"/} holds symlinks, which vendored sources do not support"
+}
+
+# Succeed when an upstream file or symlink sits where DEST's folder would be,
+# inside the candidate CAND.
+blocked_parent() {
+  local cand=$1 d
+  d=$(dirname "$2")
+  while [ "$d" != "$cand" ] && [ "${d#"$cand"/}" != "$d" ]; do
+    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then return 0; fi
+    d=$(dirname "$d")
+  done
+  return 1
 }
 
 # Refuse an upstream path that leaves the export or passes through a symlink.
@@ -147,6 +168,7 @@ refresh() {
   [ ! -f "$src_dir/local-changes.tsv" ] || nrows=$(awk 'NR > 1' "$src_dir/local-changes.tsv" | wc -l | tr -d ' ')
 
   # Refuse to build on uncommitted, unrecorded or unresolved state.
+  require_no_symlinks "$src_dir"
   require_committed "$source"
   if [ -n "$(conf_get "$conf" commit)" ]; then
     if ! "$repo_root/scripts/check-vendor.sh" "$source" >/dev/null 2>&1; then
@@ -241,7 +263,11 @@ refresh() {
         ;;
       added)
         if [ ! -e "$new" ] && [ ! -L "$new" ]; then
-          if mkdir -p "$(dirname "$dest")" 2>/dev/null && cp -p "$mine" "$dest" 2>/dev/null; then outcome=reapplied; fi
+          if ! blocked_parent "$cand" "$dest"; then
+            mkdir -p "$(dirname "$dest")" || die "cannot create the folder for $path in the candidate"
+            cp -p "$mine" "$dest" || die "cannot copy $path into the candidate"
+            outcome=reapplied
+          fi
         elif cmp -s "$mine" "$new"; then
           outcome=upstream
         fi
@@ -303,6 +329,7 @@ record() {
   case "${rel%%/*}" in NOTICES | patches) die "$path is not payload" ;; esac
   case "/$rel/" in */../* | */./* | *//*) die "$path is not a plain path" ;; esac
   [ "${rel#*/}" != "$rel" ] || die "$path is not inside a vendored skill folder"
+  require_no_symlinks "$src_dir"
   require_committed "$source" "$path"
   [ -f "$rows" ] || printf '%s\n' "$header" >"$rows"
   old_state=$(row_field "$rows" "$rel" 2)
