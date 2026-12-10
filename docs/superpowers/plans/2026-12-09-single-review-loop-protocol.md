@@ -54,7 +54,7 @@ How agents get the skills (checked 2026-12-09): `~/.claude/skills`, `~/.agents/s
 | 5 | `GridSwarm/codemux` | Move toolchain fact; drop the restated CI/fresh-review rules; fix the closure pointer | 2 |
 | 6 | `GrainBin/archive-simulator`, `the-sarge/infra`, `GrainBin/offload`, `GridSwarm/wiremux` | Move each file's facts to live guidance, retarget links, then delete or stub | 2; decision 2 for archive-simulator and offload closure rules |
 | 7 | `the-sarge/acgo`, `the-sarge/ai-cli`, `the-sarge/ras`, `SwarmCast/swarmcast` | Pointer-only files: delete with link fixes when next in the repo | 2; no deadline |
-| 8 | `the-sarge/skills` | Change A, rebased on PR 1 (separate plan) | 1; Josh's go-ahead |
+| 8 | `the-sarge/skills` | Change A, rebased on PR 1 (separate plan): **declined** 2026-12-10, see `2026-12-10-change-a-ci-overlap.md`; only its CI-watcher wording fix ships (the-sarge/dotfiles PR #31) | 1; Josh's go-ahead |
 | 9 | `the-sarge/skills` | CI standard via `standardize-github-ci` | Josh's go-ahead (adds a gate) |
 
 Excluded by Josh: `GridCastIO/quicquic-go` and `the-sarge/quic-go-fast`. After PR 1 their files still supply facts; where they state a different loop rule without a label, the shared rule governs. Revisit together later.

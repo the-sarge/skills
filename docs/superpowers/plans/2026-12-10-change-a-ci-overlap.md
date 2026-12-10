@@ -1,6 +1,6 @@
 # Change A, revised: run hosted CI alongside the replacement review?
 
-Status: revised for Josh's decision (single-review-loop plan, step 8). Nothing is implemented. This replaces the Change A half of the 2026-12-09 draft at `/Volumes/worktrees/.dotfiles/review-loop-overlap-d398a6/plans/2026-12-09-review-loop-ci-overlap.md`, which predates #49 and #52. That draft's Change B shipped in #49 in a different form (phases and a three-step review decision instead of a file-overlap test), so it is dropped here.
+Status: **declined** by Josh on 2026-12-10 ("Decline, fix watcher"): Change A is not adopted, and the CI-watcher wording fix below goes ahead as the-sarge/dotfiles PR #31, with his uncommitted "Development journal" section folded in. Revisit only under "What would change this". This replaces the Change A half of the 2026-12-09 draft at `/Volumes/worktrees/.dotfiles/review-loop-overlap-d398a6/plans/2026-12-09-review-loop-ci-overlap.md`, which predates #49 and #52. That draft's Change B shipped in #49 in a different form (phases and a three-step review decision instead of a file-overlap test), so it is dropped here.
 
 Pinned sources: `the-sarge/skills` main `cf778ab`; `the-sarge/dotfiles` main `a04f2c0`; `GridCastIO/gridcast` main `0599c94e6`. Timing data: PRs merged 2026-10-26 to 2026-12-10, at most 40 per repository; RAS runs from this Mac's store (`~/.ras/data/ras.sqlite`). Raw data: `/private/tmp/claude-501/s/936956948055/scratchpad/change-a-data/per_pr.csv` (scratch, not durable).
 
