@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 2, draft for Josh's approval, 2026-12-09. Nothing is implemented or changed on any host yet. Revision 2 resolves the RAS consideration recorded under [Review history](#review-history).
+Status: revision 2, approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"). Revision 2 resolves the RAS consideration recorded under [Review history](#review-history). Each host's rollout still needs Josh's go.
 
 ## Outcome
 
@@ -185,7 +185,7 @@ From a different repository, in a Claude Code cloud environment set up with the 
 
 The trial covers discovery and planning only, with no PR, merge or journal closure.
 
-## Decisions for Josh
+## Decisions for Josh (approved as recommended)
 
 1. **The modified hold files on the Linux host.** Recommendation: discard them during that host's switch. The operator first confirms the host's writer profile and preserves both files.
 2. **`find-skills`.** Its job is installing skills with `npx skills`, which this plan retires, and its pinned revision has a notice gap. Recommendation: drop it.
