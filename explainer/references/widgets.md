@@ -26,6 +26,7 @@ Crux maps, two readings, and position spectra show how positions follow from pre
 ## Rules for every widget
 
 - **Models the real mechanism.** A simulation runs the actual algorithm or formula on the reader's inputs; an animation of the expected result is not a model. Where it simplifies, its caption carries an honesty label naming the simplification.
+- **Runs each rival at its best.** When one model runs several rival mechanisms or positions side by side (competing algorithms, schools' models), each runs as its own adherents would set it up for the scenario shown: the settings they would choose there rather than a default meant for another setting, the optional behaviours its specification permits, and only the information its real system has. Where the model cannot do that, the caption's honesty label names the handicap or the advantage.
 - **One idea.** If a widget needs two captions to explain, it is two widgets.
 - **Says what to try.** The caption gives one or two concrete things to do and what to notice ("Push the yield from 4% to 6% and watch the 30-year bond fall far more than the 2-year").
 - **Has a reset** that returns it to its initial state.
