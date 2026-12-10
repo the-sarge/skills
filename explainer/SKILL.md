@@ -31,7 +31,7 @@ Read the request into these fields, stating any default you apply:
 - **Pages.** One by default. When the user asks for more than one page on the topic ("one of each", a mechanism page and a disagreement page), the pages are **siblings**: follow [references/sibling-pages.md](references/sibling-pages.md) at every stage.
 - **Checkpoint.** On by default. "Just build it", "no plan", or similar turns it off.
 
-Last, list `<output-root>`. If a directory holds a page on this topic (the same slug, or the same subject under another name: "BBRv3" and "BBR congestion control"), the request is a revision: go to [Revising an existing page](#revising-an-existing-page). Otherwise create `<slug>/`. For siblings, decide per page: a requested page that exists is revised and a missing one created, all as one sibling set.
+Last, list `<output-root>`. If a directory holds a page on this topic, of the requested kind when the request names one (the same slug, or the same subject under another name: "BBRv3" and "BBR congestion control"), the request is a revision: go to [Revising an existing page](#revising-an-existing-page). Otherwise create `<slug>/`. For siblings, decide per page: a requested page that exists is revised and a missing one created, all as one sibling set.
 
 When the topic name could mean materially different things ("Task" the runner versus task queues, "CPace" the PAKE versus anything else), ask one question before research.
 
@@ -63,7 +63,7 @@ Copy [assets/template.html](assets/template.html) to `index.html`, then replace 
 
 Run the checks in [references/verification.md](references/verification.md): computation, browser, and an independent fact-check (brief: [references/fact-check-brief.md](references/fact-check-brief.md)). Disagreement pages also get a fairness review for each position (brief: [references/fairness-brief.md](references/fairness-brief.md)). Last, the passages changed after the whole-page fact-check go through one scoped fact-check. Fix what the checks find in the page, then rerun the checks the fix touches, as `verification.md` directs.
 
-**Complete when:** every check passes or, for the browser check only, is reported unavailable as `verification.md` describes; then report to the user as `verification.md` specifies.
+**Complete when:** every check passes or, for the browser check only, is reported unavailable as `verification.md` describes; then open the page in the user's default browser and report to the user, both as `verification.md` specifies.
 
 ## Revising an existing page
 

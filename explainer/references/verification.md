@@ -21,7 +21,7 @@ Every number the page states or a widget produces that can be computed is comput
 
 Open the page with a browser tool. If the harness has none, use a headless browser already installed on the host (for example, Playwright) from a script in `verify/`. If neither is available, skip this check, finish the others, and report the page as **not browser-checked**; installing browser tooling needs the user's approval.
 
-Serve the page over HTTP (`python3 -m http.server` from the output directory) if a file URL cannot load the KaTeX CDN; a file preview without network shows only the offline fallback. Then:
+Open the page from its file. If the browser tool cannot open file URLs, serve the output root with `python3 -m http.server --bind 127.0.0.1` and open the page under it. Math renders only with network access to the KaTeX CDN; without it the page shows the offline fallback. Then:
 
 - The console shows no errors or warnings from the page's own code.
 - All math renders (no raw `\(` remains in the page text once KaTeX has loaded).
@@ -68,9 +68,9 @@ The fact-check covered the page it saw. Every passage written since (corrections
 
 ## Report to the user
 
-When verification is done, tell the user:
+When verification is done, open `index.html` in the user's default browser (`open` on macOS, `xdg-open` on Linux, `start "" <path>` on Windows), then tell the user:
 
-- the path to `index.html`, and how to open it (serve it over HTTP if math must render without the file-preview limitation);
+- the path to `index.html`, and whether it opened (if not, why);
 - two lines on what the page teaches and how (the mental shift or the cruxes, and the widgets);
 - verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts, and the changed-text fact-check counts (or that no visible text changed after the fact-check);
 - named sources that could not be read, and any conflict between a named source and other sources, with how the page presents it;
