@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"). Each host's rollout still needs Josh's go.
+Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). Each host's rollout still needs Josh's go.
 
 ## Outcome
 
@@ -57,7 +57,7 @@ skills/
 - **Destination validation.** No part of a root's path below `$HOME` may be a symlink, and the root must lie outside every git work tree. One rule catches a root folded into dotfiles and any alias into another folder such as `~/.codex/skills`, whatever its spelling. `--check` reports such a root and still inspects its entries; `--apply` refuses to write into it. After rollout both roots are real folders.
 - **`--check`** (default) writes nothing. It reports:
   - each managed name whose entry is missing, a real folder, or a link with any target other than the exact one, including two-hop aliases;
-  - each dangling link in a root whose target lies inside this checkout;
+  - each dangling link in a root, whatever it points at. A dangling link in a skills root is broken wherever it points, so the script does not work out whether a missing target lies inside this checkout: deciding that meant resolving every spelling of a path, and review kept finding new ones.
   - each managed name also present in `~/.codex/skills` (and in `$CODEX_HOME/skills` when that is set elsewhere);
   - a note to inspect `~/.codex/config.toml` by hand when it mentions skills. The script does not parse Codex config: a home-made reader for TOML kept missing forms in review, and the rollout's Codex step inspects it by hand.
 
@@ -127,7 +127,7 @@ Changes:
   2. Wrong entries are reported by `--check` with no writes: an outside snapshot pin, a link to the in-checkout hold, a link to the wrong live skill, a two-hop alias, a folder missing `SKILL.md`.
   3. Authority: `--apply` replaces an adopt-listed link. It leaves in place, with a report: a same-name real folder holding a sentinel file, a foreign symlink, an unlisted manually created checkout link, and a user-repointed installer link. Before-and-after trees prove it.
   4. App entries (`synced`, a real Rex folder, `.system`) are untouched in every mode.
-  5. A dangling link into this checkout is reported. `--apply` removes it only when the adopt file lists its name and exact target; an unlisted one and a dangling link elsewhere are kept.
+  5. Every dangling link in a root is reported, whatever it points at. `--apply` removes one only when the adopt file lists its name and exact target; unlisted ones are kept.
   6. A duplicate managed name fails before any write.
   7. Codex: a same-name `~/.codex/skills` entry is reported, and a `config.toml` that mentions skills produces a note to inspect it by hand.
   8. A root reached through a symlink below `$HOME` (folded into dotfiles, or aliased to `~/.codex/skills`) or lying inside a git work tree is reported with its entries' drift and not written. A linked worktree is refused as a persistent source. A source without `_shared` fails before any write.
@@ -143,7 +143,7 @@ Review contract:
 - **Preserve:** every existing skill's content and relative links.
 - **Non-goals:** changing any host, dotfiles, dev-journal or Codex config; a CI workflow (skills-repo CI is its own planned item); editing vendored skill text.
 - **Blast radius:** additive files. Nothing links them until a host runs the script.
-- **Guarantee level:** `--check` detects every managed name whose entry is not the exact link, every root reached through a symlink or inside a work tree, and every dangling link into this checkout. It does not read Codex config. Vendor refresh and record rely on Git for undo and refuse to start without it. Agent discovery is verified per host in the rollout, not by tests.
+- **Guarantee level:** `--check` detects every managed name whose entry is not the exact link, every root reached through a symlink or inside a work tree, and every dangling link in a root. It does not read Codex config. Vendor refresh and record rely on Git for undo and refuse to start without it. Agent discovery is verified per host in the rollout, not by tests.
 - **Review budget:** the shared review loop's default.
 
 ### PR 2 (dotfiles): stop carrying skills
@@ -233,3 +233,4 @@ The trial covers discovery and planning only, with no PR, merge or journal closu
 - RAS review of PR #54, round 1 (`20261210T004850-4336b9386af5345e73c7268d` at `e1324ef`): 16 clusters, all accepted `fix-now` (part of C-001 rejected: hidden folders stay unmanaged) and fixed at `3596bee`, `40669a5` and `c95a7fa`.
 - RAS replacement review, round 2 (`20261210T011410-a3aa95cd026ca74600905303` at `c95a7fa`): 13 clusters. Seven showed round-1 fixes were incomplete at the same rule and owner: Codex config reading (a home-made TOML reader, which the shared loop treats as a design stop), keeping out of `~/.codex/skills`, vendor refresh safety, and stale-link removal. The loop stopped without fixing. Revision 3 narrows each part as above, and the rest are folded in: `_shared` required, notices and patches validated, download failures caught. Deferred: Git settings such as line-ending conversion altering an export (C-001, low). The revised contract gets a fresh bounded review.
 - Fresh review under revision 3 (`20261210T014948-5870fa61aa2e0367b1c0ba6d` at `8afeff6`): 14 clusters accepted `fix-now` and fixed with regressions (relative and aliased dangling links, both Codex folders, exact adopt names, punctuated checkout paths, ignored files, symlinked upstream ancestors, row-path and patch-name validation, reversal leaving exactly the upstream file, blocked additions as failed rows, safely quoted restore command, and the rollout check order). The Codex note stays advisory, as the narrowing intended; the plan text now says so. Deferred: an upstream tag that drops a configured skill's `SKILL.md` (C-012), which needs a policy decision.
+- Verification of that review (at `9bd5a87`, then `f1f68f7`) resolved 15 clusters. The dangling-link report then failed twice at the same rule, through a dangling alias and through a differently cased spelling, which is the shared loop's repeated-root stop. Josh chose to report every dangling link in a root ("Yes, report all"), which removes the path resolver; with that answer he also confirmed the Codex note stays advisory. The same verification found that check-vendor reused scratch folders across sources, fixed with a fresh folder per row.

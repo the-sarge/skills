@@ -43,7 +43,7 @@ After every `git pull`, run it again: `--apply` adds new skills, and `--check` (
 
 - an entry that is missing, a real folder, or a link to anything other than its exact folder in this checkout, such as an old snapshot or `_releases/`;
 - a skill also present in `~/.codex/skills` (or `$CODEX_HOME/skills`), which makes Codex list it twice;
-- a dangling link into this checkout, such as one left by a skill that was removed or renamed;
+- a dangling link, whatever it points at, such as one left by a skill that was removed or renamed;
 - a skills root reached through a symlink, such as a folded dotfiles link, or lying inside a git work tree. Both roots must be real folders, and `--apply` never writes into one that is not.
 
 The script does not read Codex's `config.toml`. When that file mentions skills, `--check` prints a note: check by hand that it disables none of the installed skills. The note does not change the exit status.

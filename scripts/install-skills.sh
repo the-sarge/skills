@@ -148,34 +148,6 @@ check_root() {
   done
 }
 
-# Print the physical path that TARGET, a link target read from a link in DIR,
-# names: every symlink along the way is followed, dangling or not (at most 40
-# hops), and missing components are kept as written.
-resolved_target() {
-  local path=$2 out='' part hops=0 next
-  case "$path" in /*) ;; *) path="$1/$path" ;; esac
-  path=${path#/}
-  while [ -n "$path" ]; do
-    part=${path%%/*}
-    if [ "$part" = "$path" ]; then path=; else path=${path#*/}; fi
-    case "$part" in
-      '' | .) continue ;;
-      ..) out=${out%/*}; continue ;;
-    esac
-    if [ -L "$out/$part" ]; then
-      hops=$((hops + 1))
-      [ "$hops" -le 40 ] || return 1
-      next=$(readlink -n "$out/$part" && printf x) || return 1
-      next=${next%x}
-      case "$next" in /*) out='' ;; esac
-      path="${next#/}${path:+/$path}"
-      continue
-    fi
-    out="$out/$part"
-  done
-  printf '%s\n' "${out:-/}"
-}
-
 adoptable() { # NAME TARGET
   [ -n "$adopt" ] || return 1
   case "$1" in *$'\t'* | *$'\n'*) return 1 ;; esac # the adopt file cannot name it unambiguously
@@ -245,11 +217,7 @@ while IFS= read -r root; do
     [ -L "$entry" ] && [ ! -e "$entry" ] || continue
     ! is_managed "${entry##*/}" || continue
     read_link "$entry" || continue
-    for t in "$link_target" "$(resolved_target "$root" "$link_target" || true)"; do
-      case "$t" in "$repo_root" | "$repo_root"/*) ;; *) continue ;; esac
-      problem "$entry -> $link_target is a dangling link into the skills checkout; remove it, or list it in the adopt file for --apply to remove"
-      break
-    done
+    problem "$entry -> $link_target is a dangling link; remove it, or list it in the adopt file for --apply to remove"
   done
 done <<<"$roots"
 

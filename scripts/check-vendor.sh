@@ -104,13 +104,12 @@ check_source() {
   # Each patch must touch only its row's path and, reversed in scratch space,
   # turn the local file back into the upstream bytes (or, for an addition,
   # into nothing).
-  local rpath rstate rpatch rel pf numstat want got found row_dir rows=0
+  local rpath rstate rpatch rel pf numstat want got found row_dir
   while IFS=$'\t' read -r rpath rstate _ rpatch _; do
     pf="$src_dir/patches/$rpatch"
     [ -s "$pf" ] || continue
     rel="vendor/$name/$rpath"
-    rows=$((rows + 1))
-    row_dir="$scratch/row$rows"
+    row_dir=$(mktemp -d "$scratch/row.XXXXXX")
     mkdir -p "$row_dir/$(dirname "$rel")"
     if [ "$rstate" != deleted ]; then
       [ -f "$src_dir/$rpath" ] || continue

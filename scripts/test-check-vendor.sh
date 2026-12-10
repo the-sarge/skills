@@ -243,6 +243,12 @@ git -C "$up" show v1:skills/a/notes.md | sed 's/^notes line 5$/notes line 5 (els
 expect_fail "a patch that reverses to other bytes fails" "a/notes.md: reversing patches/$pn does not restore the upstream file"
 git -C "$repo" checkout -q -- "vendor/fix/patches/$pn"
 expect_pass "every recorded patch reverses to the upstream bytes"
+cp -R "$v" "$repo/vendor/fix2"
+for f in "$repo/vendor/fix2/patches"/*; do sed 's|vendor/fix/|vendor/fix2/|g' "$f" >"$t/p2" && cp "$t/p2" "$f"; done
+out=$("$repo/scripts/check-vendor.sh" 2>&1) || bad "two valid sources with recorded changes fail together: $out"
+grep -qF "ok (2 source(s))" <<<"$out" || bad "two sources not both checked: $out"
+rm -r "$repo/vendor/fix2"
+ok "two sources with recorded changes pass when checked in one call"
 
 # --- seam 11: refresh across two versions -------------------------------------------
 # v2: notes change elsewhere (reapplies), b's wording lands upstream (already

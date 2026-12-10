@@ -137,50 +137,37 @@ run >/dev/null
 [ "$(tree | grep -E 'synced|rex|\.system|DS_Store')" = "$before" ] || bad "app entries changed"
 ok "app entries are untouched in every mode"
 
-# --- seam 5: dangling links into the checkout ---------------------------------------------
+# --- seam 5: dangling links -----------------------------------------------------------------
 fresh_home 5
 run --apply >/dev/null
 A="$HOME/.agents/skills" C="$HOME/.claude/skills"
-ln -s "$src/oldskill" "$A/oldskill"            # a retired skill's link
-ln -s "$src/docs/gone" "$A/docs"               # a bookmark named like a reserved folder
-ln -s "$src/notes*" "$C/.notes*"               # hidden, with a wildcard in its name
-ln -s "$t/gone" "$A/elsewhere"                 # dangling, but not into the checkout
-out=$(run) && bad "dangling links into the checkout should be reported"
-for p in "$A/oldskill -> $src/oldskill is a dangling link into the skills checkout" "$A/docs -> $src/docs/gone" "$C/.notes* -> $src/notes*"; do
-  grep -qF -- "$p" <<<"$out" || bad "check did not report '$p': $out"
+ln -s "$src" "$t/src-alias"
+ln -s "$src/nothere" "$t/dangle-alias"
+ln -s "$src/oldskill" "$A/oldskill"                  # a retired skill's link
+ln -s "$src/docs/gone" "$A/docs"                     # a bookmark named like a reserved folder
+ln -s "$src/notes*" "$C/.notes*"                     # hidden, with a wildcard in its name
+ln -s "$t/gone" "$A/elsewhere"                       # outside the checkout
+ln -s "../../../elsewhere/gone" "$A/relelse"         # relative, outside the checkout
+ln -s "../../../src/oldskill" "$A/relold"            # relative, into the checkout
+ln -s "$t/src-alias/oldskill" "$A/aliasold"          # through an alias of the checkout
+ln -s "$t/dangle-alias/x" "$A/viadangle"             # through an alias that itself dangles
+ln -s "$(dirname "$src")/SRC/oldskill" "$A/caseold"  # a differently cased spelling
+out=$(run) && bad "dangling links should be reported"
+for n in "$A/oldskill" "$A/docs" "$C/.notes*" "$A/elsewhere" "$A/relelse" "$A/relold" "$A/aliasold" "$A/viadangle" "$A/caseold"; do
+  line=$(grep -F -- "$n -> " <<<"$out" || true)
+  grep -qF "is a dangling link; remove it" <<<"$line" || bad "check did not report $n: $out"
 done
-grep -qF "$A/elsewhere" <<<"$out" && bad "a dangling link outside the checkout was reported: $out"
-ok "check reports every dangling link into the checkout, including reserved, hidden and wildcard names"
+ok "check reports every dangling link in a root, whatever it points at and however it is spelled"
 before=$(tree)
 run --apply >/dev/null || true
 [ "$(tree)" = "$before" ] || bad "apply without an adopt file removed a link"
-printf 'oldskill\t%s\n.notes*\t%s\n' "$src/oldskill" "$src/notes*" >"$t/adopt5.tsv"
+printf 'oldskill\t%s\n.notes*\t%s\nelsewhere\t%s\n' "$src/oldskill" "$src/notes*" "$t/gone" >"$t/adopt5.tsv"
 run --apply --adopt "$t/adopt5.tsv" >/dev/null || true
-[ ! -L "$A/oldskill" ] && [ ! -L "$C/.notes*" ] || bad "adopt-listed dangling links not removed"
-[ -L "$A/docs" ] && [ -L "$A/elsewhere" ] || bad "an unlisted dangling link was removed"
+[ ! -L "$A/oldskill" ] && [ ! -L "$C/.notes*" ] && [ ! -L "$A/elsewhere" ] || bad "adopt-listed dangling links not removed"
+[ -L "$A/docs" ] && [ -L "$A/relold" ] && [ -L "$A/caseold" ] || bad "an unlisted dangling link was removed"
 ok "apply removes a dangling link only when the adopt file lists its name and exact target"
+rm "$A/docs" "$C/.notes*" "$A/relelse" "$A/relold" "$A/aliasold" "$A/viadangle" "$A/caseold" 2>/dev/null || true
 
-fresh_home 5b
-run --apply >/dev/null
-A="$HOME/.agents/skills"
-ln -s "$src" "$t/src-alias"
-ln -s "../../../src/oldskill" "$A/relold"            # relative, resolves into the checkout
-ln -s "$t/src-alias/oldskill" "$A/aliasold"          # absolute through an alias of the checkout
-ln -s "../../../elsewhere/gone" "$A/relelse"         # relative, outside the checkout
-out=$(run) && bad "relative and aliased dangling links should be reported"
-grep -qF "$A/relold -> ../../../src/oldskill is a dangling link into the skills checkout" <<<"$out" &&
-  grep -qF "$A/aliasold -> $t/src-alias/oldskill is a dangling link into the skills checkout" <<<"$out" || bad "relative or aliased link not reported: $out"
-grep -qF "$A/relelse" <<<"$out" && bad "an outside relative link was reported: $out"
-ok "dangling links reaching the checkout through a relative path or an alias are reported"
-ln -s "$src/nothere" "$t/dangle-alias"                 # an alias that itself dangles into the checkout
-ln -s "$t/dangle-alias/x" "$A/viadangle"
-ln -s "../../../dangle-alias/x" "$A/relviadangle"
-out=$(run) && bad "links through a dangling alias should be reported"
-grep -qF "$A/viadangle -> $t/dangle-alias/x is a dangling link into the skills checkout" <<<"$out" &&
-  grep -qF "$A/relviadangle -> ../../../dangle-alias/x is a dangling link into the skills checkout" <<<"$out" || bad "link through a dangling alias not reported: $out"
-rm "$A/viadangle" "$A/relviadangle"
-ok "dangling links reaching the checkout through a dangling alias are reported"
-rm "$A/relold" "$A/aliasold" "$A/relelse"
 ln -s "$src/oldskill" "$A/oldskill"
 ln -s "$src/oldskill" "$A/oldskill"$'\n'
 printf 'oldskill\t%s\n' "$src/oldskill" >"$t/adopt5b.tsv"
