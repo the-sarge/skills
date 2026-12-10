@@ -131,7 +131,7 @@ refresh --record fix vendor/fix/a/SKILL.md "local alpha" >/dev/null || bad "re-r
 # --- seam 11: refresh across two versions -------------------------------------------
 # v2: notes change elsewhere (reapplies), b's wording lands upstream (already
 # upstream), a's line changes upstream too (fails).
-for i in $(seq 1 30); do if [ "$i" = 15 ]; then echo "notes line 15 (v2)"; else echo "notes line $i"; fi; done >"$up/skills/a/notes.md"
+{ echo "v2 header 1"; echo "v2 header 2"; for i in $(seq 1 30); do if [ "$i" = 15 ]; then echo "notes line 15 (v2)"; else echo "notes line $i"; fi; done; } >"$up/skills/a/notes.md"
 printf -- '---\nname: b\n---\nBravo skill, improved.\n' >"$up/skills/b/SKILL.md"
 printf -- '---\nname: a\n---\nAlpha skill, v2.\n' >"$up/skills/a/SKILL.md"
 git -C "$up" add -A
@@ -155,5 +155,8 @@ refresh --record fix vendor/fix/a/SKILL.md "retired after v2" >/dev/null || bad 
 expect_pass "check passes after the failed row is retired"
 grep -q 'notes line 15 (v2)' "$v/a/notes.md" && grep -q 'notes line 2 (local)' "$v/a/notes.md" || bad "notes lost a change"
 ok "reapplied file carries both upstream and local changes"
+expected=$(diff -u --label a/vendor/fix/a/notes.md --label b/vendor/fix/a/notes.md <(git -C "$up" show v2:skills/a/notes.md) "$v/a/notes.md" || true)
+[ "$(cat "$v/patches/a__notes.md.patch")" = "$expected" ] || bad "reapplied patch was not remade against the v2 export"
+ok "a reapplied patch is remade against the new clean export"
 
 echo "test-check-vendor: $pass passed"

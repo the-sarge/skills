@@ -88,7 +88,7 @@ Vendored skills may be edited. Upstream notices stay with them.
   - a notice in `NOTICES/` is missing.
 
   It runs with the repository's tests now and joins skills-repo CI when that lands.
-- **`scripts/vendor-refresh.sh SOURCE TAG`** exports the exact upstream commit cleanly with `git archive` and regenerates `upstream.sha256` from that export. It replaces the payload and applies each patch with `git apply --3way`. It then prints one line per prior row: reapplied, already upstream, or failed. A failed patch is rewritten or retired by hand. The refresh PR records every prior row's outcome, and `check-vendor.sh` must pass.
+- **`scripts/vendor-refresh.sh SOURCE --tag TAG`** exports the exact upstream commit cleanly with `git archive` and regenerates `upstream.sha256` from that export. It replaces the payload and carries each recorded change forward with a three-way merge (`git merge-file`) of the local file, the old export and the new export, then remakes the change's patch against the new export. (`git apply --3way` was dropped because it stages into the index, and plain `git apply` fails whenever upstream shifts a hunk's position.) `--record` writes a change's patch and row. It then prints one line per prior row: reapplied, already upstream, or failed. A failed patch is rewritten or retired by hand. The refresh PR records every prior row's outcome, and `check-vendor.sh` must pass.
 - **A rewrite becomes an own skill.** It moves to a top-level folder under a new name, keeps the applicable notices in its own `LICENSE` (as `code-simplification/LICENSE` already does), and credits the source.
 
 ### Cloud sessions
@@ -105,6 +105,8 @@ The README's cloud recipe, for Claude Code cloud environments:
 1. A setup script clones `https://github.com/the-sarge/skills.git` to a stable path outside the consumer repository.
 2. It checks out a pinned ref idempotently.
 3. It runs `install-skills.sh --apply`, then `--check --expect-ref REF`.
+
+The machine-readable source definition lives in `source.conf` beside `UPSTREAM.md`.
 
 The recipe also documents how to refresh a cached environment to a new ref, as established by the trial.
 
@@ -214,3 +216,14 @@ The trial covers discovery and planning only, with no PR, merge or journal closu
   - 12: phase prerequisites
 
   Its "Do Not Act On" items were not acted on. Revision 1 was never pushed and was replaced in the local commit, so no host names reach the public history.
+- The code-review preparation pass on PR #54 (Standards and Spec axes) led to eight fixes:
+  - help output
+  - a pinned cloud recipe with `--expect-ref`
+  - a seam 3 tree comparison
+  - patches remade on reapply
+  - the three-way merge above
+  - root paths derived from one list
+  - trailing-slash former links
+  - a guard for metadata-named skills
+
+  Rejected: an empty tracked `patches/` (git cannot track it), allowing `--check` from a linked worktree, and small duplication smells.

@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     --adopt) adopt=${2:?--adopt needs a file}; shift ;;
     --expect-ref) expect_ref=${2:?--expect-ref needs a ref}; shift ;;
     --source-override) source_override=1 ;;
-    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "install-skills: unknown argument $1" >&2; exit 2 ;;
   esac
   shift
@@ -111,7 +111,9 @@ adoptable() { # NAME TARGET
 
 # A former managed location of this checkout: <repo>/<x> or <repo>/vendor/<s>/<x>.
 former_managed() {
-  case "$1" in
+  local t=$1
+  while [ "${t%/}" != "$t" ]; do t=${t%/}; done
+  case "$t" in
     "$repo_root"/vendor/*/*/*) return 1 ;;
     "$repo_root"/vendor/*/*) return 0 ;;
     "$repo_root"/*/*) return 1 ;;
@@ -168,11 +170,7 @@ while IFS= read -r root; do
     entry="$root/$name"
     if [ -L "$entry" ]; then
       current=$(readlink "$entry")
-      if [ "$current" != "$target" ]; then
-        problem "$entry -> $current (expected $target)"
-      elif [ "$name" != _shared ] && [ ! -f "$entry/SKILL.md" ]; then
-        problem "$entry has no SKILL.md"
-      fi
+      [ "$current" = "$target" ] || problem "$entry -> $current (expected $target)"
     elif [ -e "$entry" ]; then
       problem "$entry is a real folder or file, not a link to $target"
     else
@@ -224,7 +222,9 @@ if [ -f "$config" ]; then
     [ -n "$target" ] || continue
     phys=$dir
     [ -d "$dir" ] && phys=$(cd "$dir" && pwd -P)
-    if [ "$phys" = "$target" ] || [ "$dir" = "$HOME/.agents/skills/$name" ] || [ "$dir" = "$HOME/.claude/skills/$name" ]; then
+    in_root=0
+    while IFS= read -r root; do [ "$dir" != "$root/$name" ] || in_root=1; done <<<"$roots"
+    if [ "$phys" = "$target" ] || [ "$in_root" -eq 1 ]; then
       problem "Codex disables $value in $config"
     fi
   done <<<"$disables"
@@ -234,4 +234,4 @@ if [ "$problems" -gt 0 ]; then
   echo "install-skills: $problems problem(s), $count managed names"
   exit 1
 fi
-echo "install-skills: ok ($count managed names in 2 roots)"
+echo "install-skills: ok ($count managed names in $(wc -l <<<"$roots" | tr -d ' ') roots)"

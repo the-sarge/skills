@@ -114,22 +114,22 @@ To change a vendored skill, edit it, then record the change (this fetches the pi
 scripts/vendor-refresh.sh --record mattpocock-skills vendor/mattpocock-skills/tdd/SKILL.md "why this change"
 ```
 
-To refresh a source to a new tag, run `scripts/vendor-refresh.sh mattpocock-skills --tag vX.Y.Z` in one PR. It replaces the payload from a clean export, regenerates `upstream.sha256`, and reports each recorded change as reapplied, already upstream (row removed) or failed. A failed row is rewritten or retired by hand, and the PR body lists every row's outcome.
+To refresh a source to a new tag, run `scripts/vendor-refresh.sh mattpocock-skills --tag vX.Y.Z` in one PR. It replaces the payload from a clean export, regenerates `upstream.sha256`, carries each recorded change forward with a three-way merge against the old and new exports, and reports it as reapplied (patch remade), already upstream (row removed) or failed. A failed row is rewritten or retired by hand, and the PR body lists every row's outcome.
 
 A skill rewritten beyond small changes moves to a top-level folder under a new name, keeps the notices covering what it retains in its own `LICENSE` (as `code-simplification/LICENSE` does), and credits its source.
 
 ## Running in the cloud
 
-A cloud session's setup script installs skills the same way, from a stable path outside the repository being worked on:
+A cloud session's setup script installs skills the same way, from a stable path outside the repository being worked on, pinned to a tag or commit so every session loads the same skills:
 
 ```bash
-SKILLS_REF=main   # or a tag or commit
+SKILLS_REF=${SKILLS_REF:?set SKILLS_REF to a tag or commit of the-sarge/skills}
 src="$HOME/skills-src"
 [ -d "$src/.git" ] || git clone --quiet https://github.com/the-sarge/skills.git "$src"
-git -C "$src" fetch --quiet origin
-git -C "$src" checkout --quiet --detach "origin/$SKILLS_REF" 2>/dev/null || git -C "$src" checkout --quiet --detach "$SKILLS_REF"
+git -C "$src" fetch --quiet --tags origin
+git -C "$src" checkout --quiet --detach "$SKILLS_REF"
 "$src/scripts/install-skills.sh" --apply
-"$src/scripts/install-skills.sh" --check
+"$src/scripts/install-skills.sh" --check --expect-ref "$SKILLS_REF"
 ```
 
 How to refresh a cached cloud environment to a new ref is not yet established; the first cloud trial records it here.

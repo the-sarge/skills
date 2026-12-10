@@ -107,7 +107,11 @@ ln -s "$src/beta/" "$C/beta"
 ln -s "$t/mygamma" "$A/gamma"
 adopt="$t/adopt.tsv"
 printf '# reviewed prior targets\nalpha\t%s\n' "$t/snapshot/alpha" >"$adopt"
+before=$(tree)
 out=$(run --apply --adopt "$adopt") && bad "apply should still report conflicts"
+# Only alpha's link and the newly created links may differ; every prior entry but alpha is identical.
+changed=$(diff <(echo "$before") <(tree) | grep '^<' || true)
+[ "$changed" = "< ./.agents/skills/alpha -> $t/snapshot/alpha" ] || bad "apply changed more than the adopted link: $changed"
 [ "$(readlink "$A/alpha")" = "$src/alpha" ] || bad "adopt-listed link not replaced"
 [ "$(cat "$C/alpha/keep.txt")" = sentinel ] || bad "real folder disturbed"
 [ "$(readlink "$A/beta")" = "$t/foreign" ] || bad "foreign link replaced"
@@ -136,12 +140,13 @@ fresh_home 5
 run --apply >/dev/null
 ln -s "$src/oldskill" "$HOME/.agents/skills/oldskill"
 ln -s "$src/vendor/v/oldvendor" "$HOME/.claude/skills/oldvendor"
+ln -s "$src/oldtrail/" "$HOME/.agents/skills/oldtrail"
 ln -s "$t/gone" "$HOME/.agents/skills/elsewhere"
 expect_problem "check reports a dangling link to a former skill" "$HOME/.agents/skills/oldskill -> $src/oldskill is a dangling link"
 out=$(run) || true
 grep -qF elsewhere <<<"$out" && bad "dangling link elsewhere reported"
 run --apply >/dev/null
-[ ! -L "$HOME/.agents/skills/oldskill" ] && [ ! -L "$HOME/.claude/skills/oldvendor" ] || bad "retired links not removed"
+[ ! -L "$HOME/.agents/skills/oldskill" ] && [ ! -L "$HOME/.claude/skills/oldvendor" ] && [ ! -L "$HOME/.agents/skills/oldtrail" ] || bad "retired links not removed"
 [ -L "$HOME/.agents/skills/elsewhere" ] || bad "dangling link elsewhere removed"
 ok "apply removes retired skill links and keeps other dangling links"
 
