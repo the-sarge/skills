@@ -1,6 +1,6 @@
 # Plan: one review-loop protocol, a firm replacement-review rule, and Josh's base-update rule
 
-Status: approved by Josh on 2026-12-09 (revision 2, after `ras consider` run `20261209T211939-f199641d8adfbc976f06abc2`; dispositions under "Review history"), with the recommended answer to each open decision: the docs-only polish boundary as defined; archive-simulator's and offload's stricter contract-closure rules retired; GridCast's cancelled-run paragraph retired.
+Status: approved by Josh on 2026-12-09 (revision 2, after `ras consider` run `20261209T211939-f199641d8adfbc976f06abc2`; dispositions under "Review history"), with the recommended answer to each open decision: the docs-only polish boundary as defined; archive-simulator's and offload's stricter contract-closure rules retired; GridCast's cancelled-run paragraph retired. Steps 1–7 are complete (2026-12-10; see [Rollout record](#rollout-record)); step 8 was declined and step 9 awaits Josh's go-ahead.
 
 Pinned sources: `the-sarge/skills` at `b4f9c31f4acde534ba9100d7b5275da6bf43318b` (origin/main); `GridCastIO/gridcast` `docs/REVIEW-LOOP.md` at `fad65b7b212b`; `GrainBin/archive-simulator` at `6b10438b`; `the-sarge/infra` at `9459afe0`; `GrainBin/offload` at `f0ec0689`; `SwarmCast/tapmux` at `cc3f67a`. Supersedes the skills-repo half of the Change A/B plan at `/Volumes/worktrees/.dotfiles/review-loop-overlap-d398a6/plans/2026-12-09-review-loop-ci-overlap.md` (uncommitted); Change A stays in that plan, sequenced after this one.
 
@@ -53,7 +53,7 @@ How agents get the skills (checked 2026-12-09): `~/.claude/skills`, `~/.agents/s
 | 4 | `SwarmCast/tapmux` | Replace the `AGENTS.md` ban on the review-loop skill; delete `docs/REVIEW-LOOP.md` | 2 |
 | 5 | `GridSwarm/codemux` | Move toolchain fact; drop the restated CI/fresh-review rules; fix the closure pointer | 2 |
 | 6 | `GrainBin/archive-simulator`, `the-sarge/infra`, `GrainBin/offload`, `GridSwarm/wiremux` | Move each file's facts to live guidance, retarget links, then delete or stub | 2; decision 2 for archive-simulator and offload closure rules |
-| 7 | `the-sarge/acgo`, `the-sarge/ai-cli`, `the-sarge/ras`, `SwarmCast/swarmcast` | Pointer-only files: delete with link fixes when next in the repo | 2; no deadline |
+| 7 | `the-sarge/acgo`, `the-sarge/ai-cli`, `the-sarge/ras`, `SwarmCast/swarmcast` | Pointer-only files: delete with link fixes when next in the repo (run early, 2026-12-10) | 2; no deadline |
 | 8 | `the-sarge/skills` | Change A, rebased on PR 1 (separate plan): **declined** 2026-12-10, see `2026-12-10-change-a-ci-overlap.md`; only its CI-watcher wording fix ships (the-sarge/dotfiles PR #31) | 1; Josh's go-ahead |
 | 9 | `the-sarge/skills` | CI standard via `standardize-github-ci` | Josh's go-ahead (adds a gate) |
 
@@ -320,6 +320,47 @@ These files hold real facts and must move before anything is deleted:
 `the-sarge/acgo` (`README.md:114` links it), `the-sarge/ai-cli`, `the-sarge/ras`, `SwarmCast/swarmcast` (`CONTRIBUTING.md:14` restates the merge path): delete with link fixes when next in the repo.
 
 Historical plans and ADRs keep their links: stubs where a docs checker needs the path, and E1's last sentence for any that dangle.
+
+### Rollout record
+
+Every cleanup ran the full loop: preparation pass, RAS review, local exact-head certification, then post-ready CI and a squash of the exact head. All of them are journaled, and their follow-ups are in OmniFocus.
+
+- **Step 3, GridCast (2026-12-10, GridCastIO/gridcast #2699, `0599c94e6`):**
+  - combined with the merge-time ADR's PR 2;
+  - validation facts are in `docs/LOCAL-VALIDATION.md`, and both old files are pointer stubs;
+  - not carried over: the Legacy rebaseline procedure, which has no shared equivalent.
+- **Step 4, tapmux (2026-12-10, SwarmCast/tapmux #755, `2a5961d`):**
+  - also folded in the restated certification rules in `docs/runbooks/ci.md`;
+  - `docs/REVIEW-LOOP.md` stays a stub, because 21 ADRs link it and the link checker checks changed files.
+- **Step 5, codemux (2026-12-10, GridSwarm/codemux #652, `e940a29`):**
+  - both files are stubs, because the docs gate checks link targets.
+- **Step 6, archive-simulator (2026-12-10, GrainBin/archive-simulator #1004, `ac63a55`):**
+  - the bound certification command moved to README `## Validation`;
+  - both files are stubs;
+  - decision 2 retired the look-alike rows, "pending until observed" and the two-shape census, keeping their examples as reference;
+  - the closure "Recording" convention (where the matrix lives) is a repository fact, so the stub keeps it.
+- **Step 6, wiremux (2026-12-10, GridSwarm/wiremux #2592, `59aebc4`):**
+  - the PR-body and closing-directive rules moved to a new `CONTRIBUTING.md`, and `docs/REVIEW-LOOP.md` is a stub;
+  - Josh chose to rewrite `docs/CI.md` "Review and exact-head merge" as facts, which retires "after the user authorizes Ready";
+  - certification is `task check`: Josh asked for the portfolio standard, which is `task preflight` where present, otherwise the documented local equivalent;
+  - the last review round found two roots in new text, and Josh chose "Fix, verify only".
+- **Step 6, offload (2026-12-10, GrainBin/offload #787, `1fb2932`):**
+  - the journal rule moved word for word to `CONTRIBUTING.md`, and the merge path became a pointer plus facts;
+  - certification is the existing documented command lists, because `task check` would add `workflow-check`, which docs-only CI skips;
+  - decision 2 retired "not triggered" records and mutation-verified covered rows, and the recording convention stays in the stub;
+  - the last round found one root, and Josh again chose "Fix, verify only".
+- **Step 6, infra (2026-12-10, the-sarge/infra #794, `99b46ee`):**
+  - `docs/REVIEW-LOOP.md` was deleted, because the docs check is whitespace-only;
+  - eight runbooks and two `scripts/wiremux-impairment` notes now link the shared protocol;
+  - the first certification failed on a flaky `garm:service:test`, which passed 5 of 5 isolated reruns; it was rerun at the same head and passed.
+- **Step 7, run early with Josh's approval on 2026-12-10, because the acgo and ras overlays still invited repository loop rules:**
+  - SwarmCast/swarmcast #394 (`5067e03`);
+  - the-sarge/acgo #789 (`c79b614`): a stub, because its checker link-checks every tracked Markdown file;
+  - the-sarge/ras #1433 (`7336369`);
+  - the-sarge/ai-cli #866 (`b463b27`);
+  - ras and ai-cli `docs/ci.md` also dropped a restated "repeat review, certification and CI after every base update" rule, which contradicted the shared base-update rules.
+- **Sweeps:** the sweep after step 6 found no overlay in any of the 19 uncloned repositories, and the re-sweep of every local clone after step 7 found only the intended stubs. quicquic-go and quic-go-fast are excluded by Josh's decision and keep their overlays.
+- **Shared-protocol gap found during rollout:** "Diagnose failed CI" (`_shared/REVIEW-LOOP.md:169`) covers hosted CI only, not a failed local certification. Tracked in OmniFocus.
 
 ## Risks
 
