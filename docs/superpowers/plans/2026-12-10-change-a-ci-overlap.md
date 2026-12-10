@@ -36,7 +36,7 @@ GridCast PRs may run hosted CI or certify only while they hold the cross-orchest
 The two options the GridCast session asked about:
 
 | Option | What happens | Saving | Cost |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Merge-turn repositories keep the sequential order | Today's rule: the replacement review runs while queued; certification and CI start on the turn | None beyond today's queue overlap | None |
 | Overlap only inside the merge turn | A PR that gets its turn before its replacement review ends marks ready and runs CI while the review finishes | The review time still left when the turn arrives: 0 when the queue wait covers the review, at most about 11–15 minutes when the queue is empty | On the share of replacement reviews that find fixes (59% in dev-journal's data, counting low-severity items; GridCast's rate is unknown), a wasted ~40-minute run on the single runner while the token is held, then a fix, recertification and a second full run in the same turn |
 
@@ -47,7 +47,7 @@ The second option trades a saving that only appears when nobody is waiting for a
 The overlap saves at most min(replacement-review time, CI time) on a PR that gets a replacement review, and only when that review finds nothing to fix. If it finds fixes, CI has to run again on the fixed head anyway. Replacement reviews measured here take a median 9.7–11.4 minutes; the draft's 11–15 minutes came from GridCast.
 
 | Repository | Median CI (min, measured) | PRs with a replacement review (measured) | Saving per such PR (inferred) |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | GridCastIO/gridcast | 39.9 for code PRs; 4–8 for docs-only | No RAS data on this Mac | 0 with a busy queue; at most ~11–15 with an empty one |
 | the-sarge/dev-journal | 4.6 | 41 of 68 (60%) | Measured: 5.0 on 6 of 15 PRs; the other 9 changed after the review |
 | GrainBin/offload | 1.6 | 9 of 26 (35%) | Measured: 3.8 on 1 of 5 PRs |
