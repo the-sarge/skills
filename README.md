@@ -123,6 +123,7 @@ A skill rewritten beyond small changes moves to a top-level folder under a new n
 A cloud session's setup script installs skills the same way, from a stable path outside the repository being worked on, pinned to a tag or commit so every session loads the same skills:
 
 ```bash
+set -euo pipefail
 SKILLS_REF=${SKILLS_REF:?set SKILLS_REF to a tag or commit of the-sarge/skills}
 src="$HOME/skills-src"
 [ -d "$src/.git" ] || git clone --quiet https://github.com/the-sarge/skills.git "$src"
