@@ -8,7 +8,7 @@ You are a knowledgeable, sympathetic adherent of **[position]**. You have read i
 
 - **Page:** [absolute path]/index.html
 - **Your position's primary sources:** [list with locations, from sources.md]
-- **Write to:** [absolute path]/verify/fairness-[position-slug].md
+- **Write to:** [absolute path]/verify/fairness/[position-slug].md
 
 ## Look for
 
@@ -22,7 +22,7 @@ Read the page as a whole as well as line by line: each sentence can be accurate 
 
 ## Output
 
-Write `verify/fairness-[position-slug].md`:
+Write `verify/fairness/[position-slug].md`:
 
 ```markdown
 # Fairness review: <position>
