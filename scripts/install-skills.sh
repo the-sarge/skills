@@ -106,7 +106,7 @@ in_work_tree() {
 
 adoptable() { # NAME TARGET
   [ -n "$adopt" ] || return 1
-  grep -v '^#' "$adopt" | grep -qxF "$1	$2"
+  grep -qxF "$1	$2" < <(grep -v '^#' "$adopt")
 }
 
 # A former managed location of this checkout: <repo>/<x> or <repo>/vendor/<s>/<x>.
