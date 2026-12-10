@@ -35,7 +35,7 @@ Record what was operated and seen in `verify/browser.md`: the console state, eac
 
 ## 3. Fact-check
 
-Fill in [fact-check-brief.md](fact-check-brief.md) and dispatch it to a subagent with a fresh context. When it returns, act on `verify/fact-check.md`:
+Fill in [fact-check-brief.md](fact-check-brief.md) with the whole page as its scope and `verify/fact-check.md` as its report, and dispatch it to a subagent with a fresh context. When it returns, act on `verify/fact-check.md`:
 
 - **contradicted**: correct the page from the better source, and fix `sources.md` if the error started there. If the claim rests on a user-named source, present both sources' accounts with an honesty label instead, and list the conflict in the report.
 - **unsupported**: find support and add it to `sources.md`, or remove the claim.
@@ -50,9 +50,9 @@ If numbers changed, rerun the computation check.
 
 Dispatch [fairness-brief.md](fairness-brief.md) once per position, each to its own fresh subagent. Fix every finding that its cited support substantiates. When two reviewers pull in opposite directions, resolve toward the symmetry checklist in [disagreement.md](disagreement.md) and note the conflict in the report. Record each finding's disposition in `verify/fairness-dispositions.md`.
 
-A reviewer's suggested fix is an advocate's draft, not a checked claim: it can state its position's reading as that position's rule, or generalize one case into a pattern. Keep the old and new text of every rewritten passage, then fact-check the rewrites: dispatch [fact-check-brief.md](fact-check-brief.md) to a fresh subagent with its scope set to those passages and its output set to `verify/fact-check-revisions.md`, and act on the verdicts as in section 3.
+A reviewer's suggested fix is an advocate's draft, not a checked claim: it can state its position's reading as that position's rule, or generalize one case into a pattern. So fact-check the rewrites. List every passage rewritten in response to a fairness finding, with its page location and current text, in `verify/fairness-rewrites.md`. Dispatch [fact-check-brief.md](fact-check-brief.md) to a fresh subagent with that list as its scope and `verify/fact-check-revisions.md` as its report. Act on each adverse verdict as in section 3, and record what you did against each such row at the end of the report. One scoped dispatch closes the check; rerun the computation check if numbers changed. When no passage was rewritten, skip the dispatch and say so in the report to the user.
 
-**Done when:** every substantiated finding is fixed or recorded as a reviewer conflict, and `verify/fact-check-revisions.md` has no row left contradicted, unsupported, or contested-presented-as-settled.
+**Done when:** every substantiated finding is fixed or recorded as a reviewer conflict, and every contradicted, unsupported, or contested-presented-as-settled row in `verify/fact-check-revisions.md` has its action recorded, or no passage was rewritten.
 
 ## Checking by domain
 
@@ -67,6 +67,6 @@ When verification is done, tell the user:
 
 - the path to `index.html`, and how to open it (serve it over HTTP if math must render without the file-preview limitation);
 - two lines on what the page teaches and how (the mental shift or the cruxes, and the widgets);
-- verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts, and the revision fact-check counts;
+- verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts, and the revision fact-check counts (or that no passage was rewritten);
 - named sources that could not be read, and any conflict between a named source and other sources, with how the page presents it;
 - anything that could not be settled, as a list.
