@@ -58,7 +58,8 @@ check_source() {
   # Notices named in source.conf must exist and be non-empty.
   local notice
   while IFS= read -r notice; do
-    [ -s "$src_dir/NOTICES/$notice" ] || fail "vendor/$name: notice NOTICES/$notice is missing or empty"
+    [ -f "$src_dir/NOTICES/$notice" ] && [ -s "$src_dir/NOTICES/$notice" ] ||
+      fail "vendor/$name: notice NOTICES/$notice is missing, empty, or not a regular file"
   done < <(awk '$1 == "notice" { print $3 } $1 == "pinned-notice" { print $2 }' "$src_dir/source.conf")
 
   # Rows must name an existing patch and give a reason.
@@ -74,10 +75,17 @@ check_source() {
       close(patch)
     }
     seen[$1]++ == 1 { print $1 ": more than one row" }
+    pseen[$4]++ == 1 { print $1 ": patch patches/" $4 " is shared with another row" }
   ' "$src_dir/local-changes.tsv")
   if [ -n "$row_problems" ]; then
     while IFS= read -r line; do fail "vendor/$name: $line"; done <<<"$row_problems"
   fi
+
+  # Payload is regular files only.
+  local link
+  while IFS= read -r link; do
+    fail "vendor/$name: ${link#./}: symlinks are not supported in vendored payload"
+  done < <(cd "$src_dir" && find . -type l ! -path './NOTICES/*' ! -path './patches/*' -print | LC_ALL=C sort)
 
   # Compare the payload with the manifest and the rows.
   local problems

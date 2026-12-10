@@ -3,24 +3,29 @@
 #
 # Usage:
 #   scripts/vendor-refresh.sh SOURCE [--tag TAG]
-#       Export the pinned (or given) upstream tag cleanly, replace the payload,
-#       regenerate upstream.sha256 from the clean export, copy upstream notices,
-#       and carry every recorded local change forward with a three-way merge
-#       (git merge-file) of the local file, the old export and the new export.
-#       Prints one line per prior row: "reapplied" (patch remade against the new
-#       export), "already upstream" (row and patch removed) or "failed" (row
-#       kept, file left as upstream; rewrite or retire it by hand). Exits 1 if
-#       any row failed.
+#       Refuse unless scripts/check-vendor.sh passes for SOURCE (or SOURCE has
+#       never been imported). Export the pinned (or given) upstream tag cleanly,
+#       build the new payload, upstream.sha256, notices and pin in a temporary
+#       copy, and carry every recorded local change forward with a three-way
+#       merge (git merge-file) of the local file, the old export and the new
+#       export. Publish the copy only when every step succeeded. Prints one line
+#       per prior row: "reapplied" (patch remade against the new export),
+#       "already upstream" (row and patch removed) or "failed" (row kept, file
+#       left as upstream; rewrite or retire it by hand). Exits 1 if any row
+#       failed.
 #
 #   scripts/vendor-refresh.sh --record SOURCE PATH REASON
 #       Record the current state of PATH (repository-relative, inside
-#       vendor/SOURCE/) as a local change: writes patches/<name>.patch against
-#       the clean upstream export and its local-changes.tsv row. A path that
-#       matches upstream again has its row and patch removed.
+#       vendor/SOURCE/) as a local change: a git-style patch against the clean
+#       upstream export and its local-changes.tsv row, both replaced only after
+#       the new patch is validated. A path that matches upstream again, or a
+#       recorded addition whose file is gone, has its row and patch removed.
 #
 # Both modes need network access to the upstream URL in source.conf.
-# Run scripts/check-vendor.sh afterwards.
 set -euo pipefail
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 header=$(printf 'path\tstate\tsha256\tpatch\treason')
@@ -47,7 +52,8 @@ export_upstream() {
   printf '%s\n' "$commit"
 }
 
-patch_name() { printf '%s.patch\n' "$(printf '%s' "$1" | sed 's|/|__|g')"; }
+# Collision-free patch file name for a source-relative path.
+patch_name() { printf '%s.patch\n' "$(printf '%s' "$1" | sed 's/%/%25/g; s|/|%2F|g')"; }
 
 # Print the upstream path (skill path plus rest) for a source-relative REL.
 upstream_path() {
@@ -58,55 +64,86 @@ upstream_path() {
   printf '%s/%s\n' "$skill" "${rel#*/}"
 }
 
-# Write PATCH for repository-relative PATH as a diff from UPFILE (the clean
-# upstream file) to the working file, then check that it reverses cleanly.
-write_patch() {
-  local path=$1 upfile=$2 state=$3 patch=$4
-  local from=$upfile from_label="a/$path" to="$repo_root/$path" to_label="b/$path"
-  [ "$state" = added ] && from=/dev/null && from_label=/dev/null
-  [ "$state" = deleted ] && to=/dev/null && to_label=/dev/null
-  mkdir -p "$(dirname "$patch")"
-  diff -u --label "$from_label" --label "$to_label" "$from" "$to" >"$patch" || [ $? -eq 1 ] || die "diff failed for $path"
-  git -C "$repo_root" apply --reverse --check "$patch" || die "the patch for $path does not reverse cleanly"
+# Write OUT: a git-style patch taking UPFILE (the clean upstream file) to
+# ROOT/PATH, where PATH is repository-relative and ROOT is laid out like the
+# repository. Validate that it reverses cleanly in ROOT.
+make_patch() {
+  local root=$1 path=$2 upfile=$3 state=$4 out=$5 mode rc=0
+  local cur="$root/$path" from=$3 from_label="a/$2" to="$root/$2" to_label="b/$2"
+  {
+    printf 'diff --git a/%s b/%s\n' "$path" "$path"
+    case "$state" in
+      added)
+        mode=100644
+        [ ! -x "$cur" ] || mode=100755
+        printf 'new file mode %s\n' "$mode"
+        ;;
+      deleted)
+        mode=100644
+        [ ! -x "$upfile" ] || mode=100755
+        printf 'deleted file mode %s\n' "$mode"
+        ;;
+    esac
+  } >"$out"
+  [ "$state" != added ] || { from=/dev/null; from_label=/dev/null; }
+  [ "$state" != deleted ] || { to=/dev/null; to_label=/dev/null; }
+  diff -u --label "$from_label" --label "$to_label" "$from" "$to" >>"$out" || rc=$?
+  [ "$rc" -le 1 ] || die "cannot diff $path (binary files are not supported)"
+  (cd "$root" && git apply --reverse --check "$out") 2>/dev/null || die "the patch for $path does not reverse cleanly"
 }
 
-# Rewrite local-changes.tsv without the row for PATH.
+# Rewrite ROWS without the row for PATH.
 drop_row() {
   local rows=$1 path=$2 tmp
   tmp=$(mktemp)
-  awk -F '\t' -v p="$path" 'NR == 1 || $1 != p' "$rows" >"$tmp"
+  P=$path awk -F '\t' 'NR == 1 || $1 != ENVIRON["P"]' "$rows" >"$tmp"
   mv "$tmp" "$rows"
 }
 
+# Print FIELD (2 state, 4 patch) of the row for PATH, if any.
+row_field() { P=$2 awk -F '\t' -v f="$3" 'NR > 1 && $1 == ENVIRON["P"] { print $f; exit }' "$1"; }
+
 refresh() {
   local source=$1 tag_override=$2
-  local src_dir="$repo_root/vendor/$source" conf rows url ref commit
+  local src_dir="$repo_root/vendor/$source" conf url ref commit old_commit nrows
   conf="$src_dir/source.conf"
-  rows="$src_dir/local-changes.tsv"
   [ -f "$conf" ] || die "vendor/$source/source.conf not found"
   url=$(conf_get "$conf" url)
   ref=${tag_override:-$(conf_get "$conf" tag)}
   [ -n "$url" ] && [ -n "$ref" ] || die "source.conf needs url and tag"
-  [ -f "$rows" ] || printf '%s\n' "$header" >"$rows"
+  nrows=0
+  [ ! -f "$src_dir/local-changes.tsv" ] || nrows=$(awk 'NR > 1' "$src_dir/local-changes.tsv" | wc -l | tr -d ' ')
+
+  # Refuse to build on unrecorded or unresolved state.
+  if [ -f "$src_dir/upstream.sha256" ]; then
+    if ! "$repo_root/scripts/check-vendor.sh" "$source" >/dev/null 2>&1; then
+      "$repo_root/scripts/check-vendor.sh" "$source" >&2 || true
+      die "vendor/$source fails check-vendor.sh; record or resolve those problems before refreshing"
+    fi
+  elif [ "$nrows" -gt 0 ]; then
+    die "vendor/$source has local-changes rows but no upstream.sha256"
+  fi
 
   work=$(mktemp -d)
   commit=$(export_upstream "$url" "$ref" "$work/export")
-
-  # Keep what the recorded changes need: the old clean export and the local files.
-  local old_commit path state hash pname reason
   old_commit=$(conf_get "$conf" commit)
-  if [ "$(awk 'NR > 1' "$rows" | wc -l)" -gt 0 ]; then
+  if [ "$nrows" -gt 0 ]; then
     [ -n "$old_commit" ] || die "local changes are recorded but source.conf pins no commit"
     export_upstream "$url" "$old_commit" "$work/old" >/dev/null
-    while IFS=$'\t' read -r path state hash pname reason; do
-      [ "$state" = deleted ] && continue
-      [ -f "$src_dir/$path" ] || die "recorded file vendor/$source/$path is missing; run check-vendor.sh"
-      mkdir -p "$work/local/$(dirname "$path")"
-      cp "$src_dir/$path" "$work/local/$path"
-    done < <(awk 'NR > 1' "$rows")
   fi
 
-  # Stage the new payload from the clean export.
+  # Build the candidate source in its own repository-shaped root.
+  git init -q "$work/root"
+  local cand="$work/root/vendor/$source" meta
+  mkdir -p "$cand"
+  for meta in source.conf UPSTREAM.md local-changes.tsv; do
+    [ ! -f "$src_dir/$meta" ] || cp "$src_dir/$meta" "$cand/$meta"
+  done
+  [ -f "$cand/local-changes.tsv" ] || printf '%s\n' "$header" >"$cand/local-changes.tsv"
+  [ ! -d "$src_dir/NOTICES" ] || cp -R "$src_dir/NOTICES" "$cand/NOTICES"
+  [ ! -d "$src_dir/patches" ] || cp -R "$src_dir/patches" "$cand/patches"
+
+  # Stage the clean payload and its manifest.
   mkdir -p "$work/stage"
   local skill name
   while IFS= read -r skill; do
@@ -114,32 +151,26 @@ refresh() {
     case "$name" in NOTICES | patches) die "a vendored skill cannot be named $name" ;; esac
     [ -d "$work/export/$skill" ] || die "upstream $ref has no $skill"
     [ ! -e "$work/stage/$name" ] || die "two upstream skills are named $name"
+    [ -z "$(find "$work/export/$skill" -type l -print)" ] || die "upstream $skill contains symlinks, which vendored payload does not support"
     cp -R "$work/export/$skill" "$work/stage/$name"
   done < <(awk '$1 == "skill" { print $2 }' "$conf")
-
-  # Remove the old payload: every top-level folder except the metadata folders.
-  local entry
-  for entry in "$src_dir"/*/; do
-    entry=$(basename "$entry")
-    case "$entry" in NOTICES | patches) continue ;; esac
-    rm -rf "${src_dir:?}/$entry"
-  done
-  cp -R "$work/stage/." "$src_dir/"
-
-  # Manifest from the clean stage, never from the edited payload.
   (
     cd "$work/stage"
     find . -type f ! -name '.DS_Store' -print | sed 's|^\./||' | LC_ALL=C sort |
       while IFS= read -r f; do printf '%s  %s\n' "$(sha256_of "$f")" "$f"; done
-  ) >"$src_dir/upstream.sha256"
+  ) >"$cand/upstream.sha256"
+  cp -R "$work/stage/." "$cand/"
 
-  # Upstream notices.
-  mkdir -p "$src_dir/NOTICES"
+  # Notices: upstream ones from the export, pinned ones must already be present.
+  mkdir -p "$cand/NOTICES"
   local upath nname
   while read -r upath nname; do
     [ -f "$work/export/$upath" ] || die "upstream $ref has no notice $upath"
-    cp "$work/export/$upath" "$src_dir/NOTICES/$nname"
+    cp "$work/export/$upath" "$cand/NOTICES/$nname"
   done < <(awk '$1 == "notice" { print $2, $3 }' "$conf")
+  while read -r nname; do
+    [ -f "$cand/NOTICES/$nname" ] && [ -s "$cand/NOTICES/$nname" ] || die "pinned notice NOTICES/$nname is missing"
+  done < <(awk '$1 == "pinned-notice" { print $2 }' "$conf")
 
   # Pin the exported tag and commit.
   local tmp
@@ -150,23 +181,25 @@ refresh() {
     { print }
     END { if (!seen) print "commit " c }
   ' "$conf" >"$tmp"
-  mv "$tmp" "$conf"
+  mv "$tmp" "$cand/source.conf"
 
   # Carry recorded local changes forward.
-  local failed=0 up new base mine dest patch newhash outcome
+  local rows="$cand/local-changes.tsv" failed=0 path state hash pname reason
+  local up new base mine dest outcome newhash
+  local summary="$work/summary"
+  : >"$summary"
   while IFS=$'\t' read -r path state hash pname reason; do
     up=$(upstream_path "$conf" "$path")
     new="$work/export/$up"
     base="$work/old/$up"
-    mine="$work/local/$path"
-    dest="$src_dir/$path"
-    patch="$src_dir/patches/$pname"
+    mine="$src_dir/$path"
+    dest="$cand/$path"
     outcome=failed
     case "$state" in
       modified)
         if [ -f "$new" ] && [ -f "$base" ]; then
           cp "$mine" "$work/merged"
-          if git merge-file -q "$work/merged" "$base" "$new"; then
+          if git -C "$work" merge-file -q "$work/merged" "$base" "$new"; then
             if cmp -s "$work/merged" "$new"; then outcome=upstream; else cp "$work/merged" "$dest"; outcome=reapplied; fi
           fi
         fi
@@ -174,7 +207,7 @@ refresh() {
       added)
         if [ ! -e "$new" ]; then
           mkdir -p "$(dirname "$dest")"
-          cp "$mine" "$dest"
+          cp -p "$mine" "$dest"
           outcome=reapplied
         elif cmp -s "$mine" "$new"; then
           outcome=upstream
@@ -192,31 +225,37 @@ refresh() {
     case "$outcome" in
       upstream)
         drop_row "$rows" "$path"
-        rm -f "$patch"
-        echo "already upstream: $path (row and patch removed)"
+        rm -f "$cand/patches/$pname"
+        echo "already upstream: $path (row and patch removed)" >>"$summary"
         ;;
       reapplied)
-        write_patch "vendor/$source/$path" "$new" "$state" "$patch"
+        make_patch "$work/root" "vendor/$source/$path" "$new" "$state" "$work/patch.new"
+        mv "$work/patch.new" "$cand/patches/$pname"
         if [ "$state" = deleted ]; then newhash=-; else newhash=$(sha256_of "$dest"); fi
         tmp=$(mktemp)
-        awk -F '\t' -v OFS='\t' -v p="$path" -v h="$newhash" 'NR > 1 && $1 == p { $3 = h } { print }' "$rows" >"$tmp"
+        P=$path awk -F '\t' -v OFS='\t' -v h="$newhash" 'NR > 1 && $1 == ENVIRON["P"] { $3 = h } { print }' "$rows" >"$tmp"
         mv "$tmp" "$rows"
-        echo "reapplied: $path"
+        echo "reapplied: $path" >>"$summary"
         ;;
       *)
-        echo "failed: $path (upstream changed it too; rewrite or retire this row by hand)"
+        echo "failed: $path (upstream changed it too; rewrite or retire this row by hand)" >>"$summary"
         failed=1
         ;;
     esac
-  done < <(awk 'NR > 1' "$rows")
+  done < <(awk 'NR > 1' "$src_dir/local-changes.tsv" 2>/dev/null)
 
+  # Publish.
+  rm -rf "$work/root/.git"
+  rm -rf "${src_dir:?}"
+  cp -R "$cand" "$src_dir"
+  cat "$summary"
   echo "vendor-refresh: vendor/$source now at $ref ($commit)"
   return "$failed"
 }
 
 record() {
   local source=$1 path=$2 reason=$3
-  local src_dir="$repo_root/vendor/$source" conf rows rel up state pname patch
+  local src_dir="$repo_root/vendor/$source" conf rows rel up state pname old_patch old_state
   conf="$src_dir/source.conf"
   rows="$src_dir/local-changes.tsv"
   [ -f "$conf" ] || die "vendor/$source/source.conf not found"
@@ -227,37 +266,47 @@ record() {
   esac
   case "${rel%%/*}" in NOTICES | patches) die "$path is not payload" ;; esac
   [ "${rel#*/}" != "$rel" ] || die "$path is not inside a vendored skill folder"
-  up=$(upstream_path "$conf" "$rel")
   [ -f "$rows" ] || printf '%s\n' "$header" >"$rows"
+  old_state=$(row_field "$rows" "$rel" 2)
+  old_patch=$(row_field "$rows" "$rel" 4)
 
   work=$(mktemp -d)
   export_upstream "$(conf_get "$conf" url)" "$(conf_get "$conf" commit)" "$work/export" >/dev/null
-  up="$work/export/$up"
+  up="$work/export/$(upstream_path "$conf" "$rel")"
 
   local local_file="$repo_root/$path"
+  [ ! -L "$local_file" ] || die "$path is a symlink, which vendored payload does not support"
   if [ -f "$local_file" ] && [ -f "$up" ]; then
     state=modified
   elif [ -f "$local_file" ]; then
     state=added
   elif [ -f "$up" ]; then
     state=deleted
+  elif [ "$old_state" = added ]; then
+    drop_row "$rows" "$rel"
+    [ -z "$old_patch" ] || rm -f "$src_dir/patches/$old_patch"
+    echo "vendor-refresh: retired the recorded addition $path (row and patch removed)"
+    return 0
   else
     die "$path exists neither locally nor upstream"
   fi
-  pname=$(patch_name "$rel")
-  patch="$src_dir/patches/$pname"
-  drop_row "$rows" "$rel"
-  rm -f "$patch"
 
   if [ "$state" = modified ] && cmp -s "$local_file" "$up"; then
+    drop_row "$rows" "$rel"
+    [ -z "$old_patch" ] || rm -f "$src_dir/patches/$old_patch"
     echo "vendor-refresh: $path matches upstream; its row and patch are removed"
     return 0
   fi
 
-  write_patch "$path" "$up" "$state" "$patch"
-
+  # Build and validate the new patch before touching the existing record.
+  make_patch "$repo_root" "$path" "$up" "$state" "$work/candidate.patch"
+  pname=$(patch_name "$rel")
   local hash=-
   [ "$state" = deleted ] || hash=$(sha256_of "$local_file")
+  mkdir -p "$src_dir/patches"
+  drop_row "$rows" "$rel"
+  [ -z "$old_patch" ] || rm -f "$src_dir/patches/$old_patch"
+  mv "$work/candidate.patch" "$src_dir/patches/$pname"
   printf '%s\t%s\t%s\t%s\t%s\n' "$rel" "$state" "$hash" "$pname" "$reason" >>"$rows"
   echo "vendor-refresh: recorded $state $path as patches/$pname"
 }
