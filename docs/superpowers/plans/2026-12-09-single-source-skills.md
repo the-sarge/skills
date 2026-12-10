@@ -14,7 +14,7 @@ Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four 
 
 ## Facts this plan relies on
 
-- `the-sarge/skills` and dotfiles are both public. Host names, per-host state and rollout records stay in the operator's private notes (the OmniFocus project note for this work), and this plan refers to hosts only by role.
+- `the-sarge/skills` and dotfiles are both public. Host names, per-host state and detailed rollout records (inventories, adopt lists, configuration history, backups) stay in the operator's private notes (the OmniFocus project note for this work). This plan refers to hosts only by role and records only brief role-level outcomes and lessons.
 - The 28 third-party skills come from dotfiles' `.skill-lock.json`: 27 from `mattpocock/skills` and `find-skills` from `vercel-labs/skills`. All 27 `mattpocock/skills` copies are byte-identical to upstream tag `v1.3.2`. No name collides with a skill in this repository, and none links into a sibling skill by relative path.
 - Notices: `mattpocock/skills` is MIT, copyright Matt Pocock. Its `pr` skill credits and adapts HumanLayer's `show-me` skill, which carries HumanLayer's MIT notice. The `vercel-labs/skills` revision matching the installed `find-skills` has no root license file; a later commit adds one with different skill bytes.
 - Each agent root holds entries this plan must not touch: the Claude app's `synced` folder and a Rex stub in `~/.claude/skills`; a second Rex stub in `~/.agents/skills`; Codex's `.system`, `codex-primary-runtime` and `warm-up` in `~/.codex/skills`.
@@ -154,7 +154,7 @@ Opened only after every host has migrated or has an approved disposition. Conten
 
 ### Rehearsal, before the first host
 
-Rehearse the whole switch and its rollback in two temporary homes against a scratch dotfiles clone. Each home starts with a folded `~/.agents`, ordinary dotfiles skills, an absolute snapshot pin, a real Rex folder, a `.DS_Store` in the skills folder, and a `.DS_Store` both in the `agents` package root and in the home itself, and one serves skills from real dotfiles copies. Switch one home and leave the other unmigrated. Then:
+Rehearse the whole switch and its rollback in two temporary homes against a scratch dotfiles clone. Each home starts with a folded `~/.agents`, ordinary dotfiles skills, an absolute snapshot pin, a real Rex folder, a `.DS_Store` in the skills folder, and independent regular `.DS_Store` files in the `agents` package root and in the home itself (seed the folded `~/.agents` with `stow --ignore='\.DS_Store' agents`, since a plain `stow` would link the package's file into the home and hide the conflict), and one serves skills from real dotfiles copies. Switch one home and leave the other unmigrated. Then:
 
 - Verify the unmigrated home still serves its full catalog.
 - Verify the migrated roots are independent of dotfiles.
