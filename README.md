@@ -14,6 +14,8 @@ plus any scripts, assets, or agent configs it needs.
   agents/           # optional per-agent configuration
 _shared/            # protocol documents several skills compose
 _releases/          # reviewed installation states that are not installed
+vendor/<source>/    # third-party skills, pinned and checked (see Vendored skills)
+scripts/            # install-skills.sh and the vendor tools, with their tests
 ```
 
 `_shared/` is not a skill. It holds protocol documents that skills reference as
@@ -30,30 +32,27 @@ These are the only review-loop and contract-closure protocols. Repositories supp
 
 ## Installing
 
-Skills are discovered from a skills directory — commonly `~/.claude/skills`.
-Symlink the ones you want, or the whole tree:
+This repository is the only source of skills for every agent. `scripts/install-skills.sh` links each skill, the vendored ones and `_shared` into `~/.agents/skills` (read by Codex and Gemini CLI, and by Antigravity through aliases) and `~/.claude/skills`:
 
 ```bash
-git clone git@github.com:the-sarge/skills.git ~/code/github.com/the-sarge/skills
-
-# individual skills
-ln -s ~/code/github.com/the-sarge/skills/planit ~/.claude/skills/planit
-
-# or everything, including _shared but not _releases
-for d in ~/code/github.com/the-sarge/skills/*/; do
-  [ "$(basename "$d")" = _releases ] && continue
-  ln -s "$d" ~/.claude/skills/"$(basename "$d")"
-done
+git clone https://github.com/the-sarge/skills.git ~/code/github.com/the-sarge/skills
+~/code/github.com/the-sarge/skills/scripts/install-skills.sh --apply
 ```
 
-Link `_shared` too, and link `dev-journal` wherever `append-dev-journal` is linked: the wrapper refers to it as `../dev-journal/`. Skills that reference `../_shared/…` resolve it relative to
-their own location in the skills directory, so a missing `_shared` leaves those
-links broken with no error — the referencing skill simply proceeds without the
-protocol it was supposed to compose.
+After every `git pull`, run it again: `--apply` adds new skills, and `--check` (the default) changes nothing and reports drift:
+
+- an entry that is missing, a real folder, or a link to anything other than its exact folder in this checkout, such as an old snapshot or `_releases/`;
+- a skill also present in `~/.codex/skills` (or `$CODEX_HOME/skills`), which makes Codex list it twice;
+- a dangling link, whatever it points at, such as one left by a skill that was removed or renamed;
+- a skills root reached through a symlink, such as a folded dotfiles link, or lying inside a git work tree. Both roots must be real folders, and `--apply` never writes into one that is not.
+
+The script does not read Codex's `config.toml`. When that file mentions skills, `--check` prints a note: check by hand that it disables none of the installed skills. The note does not change the exit status.
+
+`--apply` never replaces a real folder or an existing link to somewhere else. To replace links from an older install, or remove a dangling one, list each name and its current target in an adopt file and pass `--adopt FILE`; nothing is removed otherwise. Install from a durable checkout: the script refuses a linked worktree, because the links would break when the worktree is removed. Skills reference `_shared` as `../_shared/…`, so it is linked beside them; never link `_releases/`.
 
 ## Releases
 
-`_releases/` holds reviewed installation states that ship beside, not in place of, the live skills. Installation never links `_releases/` (the install loop above skips it), so merging or pulling one leaves every installed skill unchanged. Each `_releases/<state>/<skill>/` directory is a complete, self-contained skill that keeps its live skill's name; installing one is an explicit link or copy change by whoever owns that transition.
+`_releases/` holds reviewed installation states that ship beside, not in place of, the live skills. Installation never links `_releases/`, so merging or pulling one leaves every installed skill unchanged. Each `_releases/<state>/<skill>/` directory is a complete, self-contained skill that keeps its live skill's name; installing one is an explicit link or copy change by whoever owns that transition.
 
 | State | Contents |
 | --- | --- |
@@ -88,7 +87,7 @@ programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.
 `dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `standardize-github-ci`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy and local tool access.
 
-`orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and a separately installed `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
+`orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and the vendored `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
@@ -96,3 +95,65 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 Skills invoke their own helpers as `<skill-base-dir>/scripts/<name>`, resolved at
 run time. Do not hardcode an absolute path — it breaks for every other install.
+
+## Vendored skills
+
+`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd`, `pr` and `writing-for-agents`. They install like any other skill. Each vendored source keeps:
+
+| File | Holds |
+| --- | --- |
+| `source.conf` | upstream URL, tag, commit, the upstream path of each skill, and notices |
+| `UPSTREAM.md` | provenance and credits |
+| `NOTICES/` | every license notice that covers the payload |
+| `upstream.sha256` | the SHA-256 of every file in a clean export of the pinned commit |
+| `local-changes.tsv` and `patches/` | one row and one patch per locally changed file |
+
+`scripts/check-vendor.sh` fails when a file differs from upstream without a row, when a recorded change was lost or edited again, when a row's path or patch name is malformed, when a patch does not turn the local file back into exactly the upstream file or two rows share one, when the payload holds a symlink, or when a notice is missing, empty or not a regular file.
+
+Both vendor commands use Git as their undo copy, so they refuse to run while the source has uncommitted or ignored files. To change a vendored skill, edit it, then record the change (this fetches the pinned upstream to write the patch); only the file being recorded may be uncommitted. Commit the edit, row and patch together. Recording a file that matches upstream again, or an added file you have since removed, retires its row and patch:
+
+```bash
+scripts/vendor-refresh.sh --record mattpocock-skills vendor/mattpocock-skills/tdd/SKILL.md "why this change"
+```
+
+To refresh a source to a new tag, run `scripts/vendor-refresh.sh mattpocock-skills --tag vX.Y.Z` in one PR. It refuses to start unless the source is committed and `check-vendor.sh` passes for it, builds the new copy in a temporary folder, and replaces the source only when every step succeeded. If the replacement itself fails, it prints the Git command that restores the committed source. It replaces the payload from a clean export, regenerates `upstream.sha256`, carries each recorded change forward with a three-way merge against the old and new exports, and reports it as reapplied (patch remade), already upstream (row removed) or failed. A failed row is rewritten or retired by hand, and the PR body lists every row's outcome.
+
+A skill rewritten beyond small changes moves to a top-level folder under a new name, keeps the notices covering what it retains in its own `LICENSE` (as `code-simplification/LICENSE` does), and credits its source.
+
+## Running in the cloud
+
+A cloud session's setup script installs skills the same way, from a stable path outside the repository being worked on, pinned to a tag or commit so every session loads the same skills:
+
+```bash
+set -euo pipefail
+SKILLS_REF=${SKILLS_REF:?set SKILLS_REF to a tag or commit of the-sarge/skills}
+src="$HOME/skills-src"
+[ -d "$src/.git" ] || git clone --quiet https://github.com/the-sarge/skills.git "$src"
+git -C "$src" fetch --quiet --tags origin
+git -C "$src" checkout --quiet --detach "$SKILLS_REF"
+"$src/scripts/install-skills.sh" --apply
+"$src/scripts/install-skills.sh" --check --expect-ref "$SKILLS_REF"
+```
+
+How to refresh a cached cloud environment to a new ref is not yet established; the first cloud trial records it here.
+
+What a skill can do there depends on the workflow phase:
+
+| Phase | Needs | Examples |
+| --- | --- | --- |
+| Planning, reading, read-only review | this repository only | most skills, the vendored skills, `planit`'s planning stage |
+| Pull requests, RAS review, merge | authenticated GitHub with REST access, and the `ras` CLI | `planit` after planning, `loop-review`, `loop-review-merge`, the `ras-*` skills, `implement-architecture-slice` |
+| Journal closure | a `dev-journal` writer profile | `dev-journal`, `append-dev-journal`, the journal step of `planit` and `implement-architecture-slice` |
+| Local Mac apps | macOS with the app installed | `omnifocus-cli`, `devonthink-cli`, `omnioutliner-cli` |
+
+Claude's hosted GitHub proxy rejects GraphQL-backed `gh pr` commands. Without a writer profile, a journal account can only be left journal-pending, which is safe only where its retained inputs and named resume owner outlive the environment.
+
+## Tests
+
+```bash
+scripts/test-install-skills.sh
+scripts/test-check-vendor.sh
+scripts/check-vendor.sh
+```
+
+The tests use temporary homes and fixture repositories and need no network. Run them on macOS (bash 3.2) and Linux.
