@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). Each host's rollout still needs Josh's go. Host 1, the host with the live checkout, was switched on 2026-12-10 at `9cf1b94` and passed steps 1–8 (see [Rollout record](#rollout-record)).
+Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). All four hosts were switched on 2026-12-10 and passed (see [Rollout record](#rollout-record)); PR 2 and the cloud trial still need Josh's go.
 
 ## Outcome
 
@@ -182,6 +182,9 @@ Order: the host with the live checkout first, then the copy-served host, then th
 ### Rollout record
 
 - **Host 1, the live-checkout host (2026-12-10, `9cf1b94`):** steps 1–7 passed. Step 8 passed for Claude, Codex and Antigravity CLI sessions, the Antigravity App (confirmed by the operator), the wrapper's relative reference and the journal repository lookup. Lesson: a Finder `.DS_Store` in the `agents` package root blocked stow in both directions until ignored; the commands above now include the ignore. Details are in the operator's private notes.
+- **Host 2, the copy-served host (2026-12-10, `23012b5`):** steps 1–7 passed. Step 8 passed on structural checks (every client folder serves the required skills from the checkout, the wrapper's relative reference resolves, the journal repository lookup succeeds) and a fresh Codex session; Josh waived per-host fresh-session tests. Lesson: unstowing `agents` also removes a dangling `~/.tmux` link owned by another package; recreate it as it was.
+- **Host 3, the host with modified hold files (2026-12-10, `23012b5`):** Josh chose to discard the hold files; both were preserved first and the fast-forward was rehearsed in a scratch clone. This host had never been stowed, so step 4 became moving its real managed copies into the backup before installing; both Antigravity aliases were created. One unmanaged skill installed outside dotfiles and this repository was left in place. Step 8 passed on the structural checks.
+- **Host 4, the previously unreachable host (2026-12-10, `23012b5`):** steps 1–7 passed; it has no Antigravity CLI. Step 8 passed on the structural checks. Codex cannot run there and stays off it by Josh's decision.
 
 ### Cloud trial
 
