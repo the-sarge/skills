@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). Each host's rollout still needs Josh's go.
+Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). Each host's rollout still needs Josh's go. Host 1, the host with the live checkout, was switched on 2026-12-10 at `9cf1b94`; its step 8 Antigravity App check is pending (see [Rollout record](#rollout-record)).
 
 ## Outcome
 
@@ -14,7 +14,7 @@ Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four 
 
 ## Facts this plan relies on
 
-- `the-sarge/skills` and dotfiles are both public. Host names, per-host state and rollout records stay in the operator's private notes (the OmniFocus project note for this work), and this plan refers to hosts only by role.
+- `the-sarge/skills` and dotfiles are both public. Host names, per-host state and detailed rollout records (inventories, adopt lists, configuration history, backups) stay in the operator's private notes (the OmniFocus project note for this work). This plan refers to hosts only by role and records only brief role-level outcomes and lessons.
 - The 28 third-party skills come from dotfiles' `.skill-lock.json`: 27 from `mattpocock/skills` and `find-skills` from `vercel-labs/skills`. All 27 `mattpocock/skills` copies are byte-identical to upstream tag `v1.3.2`. No name collides with a skill in this repository, and none links into a sibling skill by relative path.
 - Notices: `mattpocock/skills` is MIT, copyright Matt Pocock. Its `pr` skill credits and adapts HumanLayer's `show-me` skill, which carries HumanLayer's MIT notice. The `vercel-labs/skills` revision matching the installed `find-skills` has no root license file; a later commit adds one with different skill bytes.
 - Each agent root holds entries this plan must not touch: the Claude app's `synced` folder and a Rex stub in `~/.claude/skills`; a second Rex stub in `~/.agents/skills`; Codex's `.system`, `codex-primary-runtime` and `warm-up` in `~/.codex/skills`.
@@ -70,7 +70,7 @@ skills/
 Dotfiles keeps its skill payload until every host has migrated or has an approved disposition, so a routine pull never withdraws a host's skills mid-migration. Then one dotfiles PR:
 
 - removes `agents/.agents/skills/` and `agents/.agents/.skill-lock.json`;
-- changes the bootstrap to stow `agents` with `--no-folding`, so `~/.agents` stays a real folder;
+- changes the bootstrap to stow `agents` with `--no-folding` and `--ignore='\.DS_Store'`, so `~/.agents` stays a real folder and Finder metadata never blocks a stow;
 - replaces the README's skills section with a pointer to this repository's script.
 
 `npx skills` is no longer used to install anything.
@@ -148,13 +148,13 @@ Review contract:
 
 ### PR 2 (dotfiles): stop carrying skills
 
-Opened only after every host has migrated or has an approved disposition. Contents as under [Dotfiles](#dotfiles). Acceptance: the documented fresh-home bootstrap on a temporary home produces a real `~/.agents` folder holding the `AGENTS.md` link and no skills, and running the installer afterwards writes nothing into dotfiles.
+Opened only after every host has migrated or has an approved disposition. Contents as under [Dotfiles](#dotfiles). Acceptance: the documented fresh-home bootstrap on a temporary home, with a regular `.DS_Store` in both the `agents` package root and the home, produces a real `~/.agents` folder holding the `AGENTS.md` link and no skills, leaves the home's `.DS_Store` unchanged, and running the installer afterwards writes nothing into dotfiles.
 
 ## Rollout (operator steps; each host needs Josh's go)
 
 ### Rehearsal, before the first host
 
-Rehearse the whole switch and its rollback in two temporary homes against a scratch dotfiles clone. Each home starts with a folded `~/.agents`, ordinary dotfiles skills, an absolute snapshot pin, a real Rex folder and a `.DS_Store`, and one serves skills from real dotfiles copies. Switch one home and leave the other unmigrated. Then:
+Rehearse the whole switch and its rollback in two temporary homes against a scratch dotfiles clone. Each home starts with a folded `~/.agents`, ordinary dotfiles skills, an absolute snapshot pin, a real Rex folder, a `.DS_Store` in the skills folder, and independent regular `.DS_Store` files in the `agents` package root and in the home itself (seed the folded `~/.agents` with `stow --ignore='\.DS_Store' agents`, since a plain `stow` would link the package's file into the home and hide the conflict), and one serves skills from real dotfiles copies. Switch one home and leave the other unmigrated. Then:
 
 - Verify the unmigrated home still serves its full catalog.
 - Verify the migrated roots are independent of dotfiles.
@@ -170,14 +170,18 @@ Rehearse the whole switch and its rollback in two temporary homes against a scra
    - a byte copy of `~/.codex/config.toml`.
 2. **Journal preflight.** The operator runs `dev-journal profile show --profile "$PROFILE"` and records the role. `diff -rq` each active `dev-journal` and `append-dev-journal` payload against the incoming checkout revision; any behavioural difference goes to the operator before the switch. On the host with modified hold files, the operator decides their disposition and preserves both files before any fast-forward; the fast-forward is rehearsed in a scratch clone first.
 3. **Pull** the serving checkout to the approved ref.
-4. **Unfold `~/.agents`.** Run `stow -D agents`, then `stow --no-folding --ignore='skills' --ignore='skill-lock\.json' agents`, dry-run with `-n -v` first. Copy the Rex stub's contents into the new `~/.agents/skills/rex`.
+4. **Unfold `~/.agents`.** Run `stow -D --ignore='\.DS_Store' agents`, then `stow --no-folding --ignore='skills' --ignore='skill-lock\.json' --ignore='\.DS_Store' agents`, dry-run with `-n -v` first. The `.DS_Store` ignore is required: Finder leaves one in the package root, and stow refuses to place it over an existing `~/.DS_Store`. Copy the Rex stub's contents into the new `~/.agents/skills/rex`.
 5. **Install.** `install-skills.sh --apply --adopt <reviewed list for this host>`. Its follow-up check may still report only the Codex duplicates recorded in the inventory; any other problem stops the rollout.
 6. **Codex.** Remove the snapshot links and the stray `redesign-pipeline` link from `~/.codex/skills`. Re-enable the disables recorded in `discovery.json`. Then `install-skills.sh --check --expect-ref REF` must pass, and the operator confirms by hand that `config.toml` disables no managed skill.
 7. **Antigravity.** Repoint the CLI-specific alias to `~/.agents/skills`. Confirm the configuration alias resolves there too.
-8. **Verify in fresh sessions** of Claude, Codex, Antigravity CLI (and the App where used) and Gemini CLI where installed. Each must load from the checkout at `REF`: one ordinary skill, `implement-architecture-slice`, `dev-journal`, `append-dev-journal` and one vendored skill. The wrapper's relative reference must resolve. The operator runs `dev-journal agent --profile "$PROFILE" repository resolve --remote <skills remote>` read-only and records the selected repository.
-9. **Rollback** on any failure: remove the new `~/.agents` folder, restow `agents` folded, and restore the Claude, Codex and Antigravity entries and `config.toml` from the inventory. Pointing back at the known snapshot is valid temporary recovery. Keep `~/.local/share/dev-journal/skill-releases/` until every host has passed step 8.
+8. **Verify in fresh sessions** of Claude, Codex and Antigravity CLI (and the App where used). Gemini CLI is not verified: Josh accepted it as unsupported on 2026-12-10, because Google no longer supports that client on his account tier. Each must load from the checkout at `REF`: one ordinary skill, `implement-architecture-slice`, `dev-journal`, `append-dev-journal` and one vendored skill the model can invoke, such as `tdd` (a skill marked `disable-model-invocation: true`, such as `ask-matt`, never appears in a session's own list). The wrapper's relative reference must resolve. The operator runs `dev-journal agent --profile "$PROFILE" repository resolve --remote <skills remote>` read-only and records the selected repository.
+9. **Rollback** on any failure: remove the new `~/.agents` folder, restow `agents` folded with `stow --ignore='\.DS_Store' agents`, and restore the Claude, Codex and Antigravity entries and `config.toml` from the inventory. Pointing back at the known snapshot is valid temporary recovery. Keep `~/.local/share/dev-journal/skill-releases/` until every host has passed step 8.
 
 Order: the host with the live checkout first, then the copy-served host, then the host with modified hold files after its disposition, then the unreachable host. PR 2 waits for all four, or for Josh's recorded disposition of any host left behind.
+
+### Rollout record
+
+- **Host 1, the live-checkout host (2026-12-10, `9cf1b94`):** steps 1–7 passed. Step 8 passed for Claude, Codex and Antigravity CLI sessions, the wrapper's relative reference and the journal repository lookup; the Antigravity App is pending an operator check. Gemini CLI could not authenticate and is accepted as unsupported (Josh, 2026-12-10); its local skill discovery listed the skills. Lesson: a Finder `.DS_Store` in the `agents` package root blocked stow in both directions until ignored; the commands above now include the ignore. Details are in the operator's private notes.
 
 ### Cloud trial
 
