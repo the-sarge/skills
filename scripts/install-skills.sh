@@ -43,7 +43,13 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$adopt" ] || [ -f "$adopt" ] || { echo "install-skills: adopt file $adopt not found" >&2; exit 2; }
 
+
+# Inherited Git settings must not steer discovery, status, or the work-tree probe.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_NAMESPACE
+
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
+case "$repo_root" in *$'\t'* | *$'\n'*) echo "install-skills: the source path contains a tab or newline" >&2; exit 2 ;; esac
 roots="$HOME/.agents/skills
 $HOME/.claude/skills"
 codex_home=${CODEX_HOME:-$HOME/.codex}
@@ -51,6 +57,7 @@ codex_home=${CODEX_HOME:-$HOME/.codex}
 problems=0
 problem() { printf 'problem: %s\n' "$*"; problems=$((problems + 1)); }
 note() { printf 'note: %s\n' "$*"; }
+git_ro() { git --no-optional-locks -C "$repo_root" "$@"; }
 
 # --- source -------------------------------------------------------------------
 git_dir=$(cd "$repo_root" && cd "$(git rev-parse --git-dir)" && pwd -P)
@@ -59,22 +66,29 @@ if [ "$git_dir" != "$common_dir" ] && [ "$source_override" -eq 0 ]; then
   echo "install-skills: $repo_root is a linked worktree; install from the durable checkout (or pass --source-override for a test home)" >&2
   exit 2
 fi
-head=$(git -C "$repo_root" rev-parse HEAD)
+head=$(git_ro rev-parse HEAD)
 echo "source: $repo_root"
 echo "HEAD: $head"
 
 # --- managed names --------------------------------------------------------------
-managed=$(mktemp)
-trap 'rm -f "$managed"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+managed="$work/managed"
+names="$work/names"
 {
   printf '_shared\t%s\n' "$repo_root/_shared"
   for d in "$repo_root"/*/ "$repo_root"/vendor/*/*/; do
-    [ -f "$d/SKILL.md" ] || continue
     d=${d%/}
+    case "$d" in
+      "$repo_root/_releases" | "$repo_root/docs" | "$repo_root/scripts" | "$repo_root/vendor") continue ;;
+      "$repo_root"/vendor/*/NOTICES | "$repo_root"/vendor/*/patches) continue ;;
+    esac
+    [ -f "$d/SKILL.md" ] || continue
     printf '%s\t%s\n' "$(basename "$d")" "$d"
   done
 } | LC_ALL=C sort >"$managed"
-dups=$(cut -f1 "$managed" | uniq -d)
+cut -f1 "$managed" >"$names"
+dups=$(uniq -d "$names")
 if [ -n "$dups" ]; then
   echo "install-skills: more than one managed folder named: $(echo $dups)" >&2
   exit 2
@@ -82,63 +96,104 @@ fi
 count=$(wc -l <"$managed" | tr -d ' ')
 
 if [ -n "$expect_ref" ]; then
-  want=$(git -C "$repo_root" rev-parse --verify -q "$expect_ref^{commit}" || true)
+  want=$(git_ro rev-parse --verify -q "$expect_ref^{commit}" || true)
   [ "$want" = "$head" ] || problem "HEAD $head is not $expect_ref (${want:-unknown})"
 fi
-modified=$(cut -f2 "$managed" | sed "s|^$repo_root/||" | xargs git -C "$repo_root" status --porcelain -- 2>/dev/null || true)
+modified=$(cut -f2 "$managed" | sed "s|^$repo_root/||" | xargs git --no-optional-locks -C "$repo_root" status --porcelain -- 2>/dev/null || true)
 [ -z "$modified" ] || note "local modifications under managed folders:
 $modified"
 
 # --- helpers --------------------------------------------------------------------
-# Print the physical path of the nearest existing ancestor of PATH (or PATH).
-physical() {
-  local p=$1
-  while [ ! -d "$p" ]; do p=$(dirname "$p"); done
-  (cd "$p" && pwd -P)
+is_managed() { grep -qxF -- "$1" "$names"; }
+
+# Set link_target to ENTRY's symlink target, byte for byte.
+read_link() {
+  local t
+  t=$(readlink -n "$1" && printf x) || { link_target=; return 1; }
+  link_target=${t%x}
 }
 
-# Succeed when PATH's physical location is inside a git work tree.
-in_work_tree() {
-  local phys
-  phys=$(physical "$1")
-  git -C "$phys" rev-parse --show-toplevel >/dev/null 2>&1
+# Print where PATH physically is, or would be once created. Fails when a
+# component is a dangling link or cannot be entered.
+dest_phys() {
+  local p=$1 rest='' phys
+  while [ ! -d "$p" ]; do
+    [ ! -L "$p" ] || return 1
+    rest="/$(basename "$p")$rest"
+    p=$(dirname "$p")
+  done
+  phys=$(cd "$p" 2>/dev/null && pwd -P) || return 1
+  printf '%s%s\n' "${phys%/}" "$rest"
+}
+
+# Print the work tree containing physical PATH, found by walking up for .git.
+work_tree_of() {
+  local p=$1
+  while :; do
+    if [ -e "$p/.git" ]; then printf '%s\n' "$p"; return 0; fi
+    [ "$p" != / ] && [ -n "$p" ] || return 1
+    p=$(dirname "$p")
+  done
+}
+
+codex_phys=$(dest_phys "$codex_home/skills" || true)
+
+# Set root_bad to the reason writes into ROOT are unsafe, or empty.
+check_root() {
+  local root=$1 phys wt
+  root_bad=
+  if ! phys=$(dest_phys "$root"); then root_bad="its physical location cannot be determined"; return; fi
+  if wt=$(work_tree_of "$phys"); then root_bad="it is inside the git work tree $wt ($phys); unfold it before installing"; return; fi
+  if [ -n "$codex_phys" ]; then
+    case "$phys/" in "$codex_phys"/*) root_bad="it resolves into the Codex skills folder ($phys)"; return ;; esac
+    case "$codex_phys/" in "$phys"/*) root_bad="it contains the Codex skills folder ($codex_phys)"; return ;; esac
+  fi
 }
 
 adoptable() { # NAME TARGET
   [ -n "$adopt" ] || return 1
-  grep -qxF "$1	$2" < <(grep -v '^#' "$adopt")
+  N=$1 T=$2 awk 'BEGIN { want = ENVIRON["N"] "\t" ENVIRON["T"] } !/^#/ && $0 == want { found = 1 } END { exit !found }' "$adopt"
 }
 
-# A former managed location of this checkout: <repo>/<x> or <repo>/vendor/<s>/<x>.
-former_managed() {
-  local t=$1
+# Succeed when ENTRY is a dangling link to a folder of this checkout that once
+# held a skill of the same name (shown by Git history) and holds none now.
+retired_link() {
+  local entry=$1 name t rel
+  [ -L "$entry" ] && [ ! -e "$entry" ] || return 1
+  name=$(basename "$entry")
+  ! is_managed "$name" || return 1
+  read_link "$entry" || return 1
+  t=$link_target
   while [ "${t%/}" != "$t" ]; do t=${t%/}; done
   case "$t" in
-    "$repo_root"/vendor/*/*/*) return 1 ;;
-    "$repo_root"/vendor/*/*) return 0 ;;
-    "$repo_root"/*/*) return 1 ;;
-    "$repo_root"/*) return 0 ;;
+    "$repo_root/$name") rel=$name ;;
+    "$repo_root"/vendor/*/"$name")
+      rel=${t#"$repo_root"/}
+      case "$rel" in vendor/*/*/*) return 1 ;; esac
+      ;;
+    *) return 1 ;;
   esac
-  return 1
+  [ -n "$(git_ro log -1 --format=%H -- "$rel/SKILL.md" 2>/dev/null)" ]
 }
 
 # --- apply ----------------------------------------------------------------------
 if [ "$mode" = apply ]; then
   while IFS= read -r root; do
-    if in_work_tree "$root"; then
-      echo "apply: skipped $root: it is inside a git work tree"
+    check_root "$root"
+    if [ -n "$root_bad" ]; then
+      echo "apply: skipped $root: $root_bad"
       continue
     fi
     mkdir -p "$root"
     while IFS=$'\t' read -r name target; do
       entry="$root/$name"
       if [ -L "$entry" ]; then
-        current=$(readlink "$entry")
-        [ "$current" != "$target" ] || continue
-        if adoptable "$name" "$current"; then
+        read_link "$entry" || continue
+        [ "$link_target" != "$target" ] || continue
+        if adoptable "$name" "$link_target"; then
           rm "$entry"
           ln -s "$target" "$entry"
-          echo "apply: replaced $entry (was -> $current)"
+          echo "apply: replaced $entry (was -> $link_target)"
         fi
       elif [ ! -e "$entry" ]; then
         ln -s "$target" "$entry"
@@ -146,11 +201,9 @@ if [ "$mode" = apply ]; then
       fi
     done <"$managed"
     for entry in "$root"/* "$root"/.[!.]*; do
-      [ -L "$entry" ] && [ ! -e "$entry" ] || continue
-      current=$(readlink "$entry")
-      if former_managed "$current" && ! grep -q "^$(basename "$entry")	" "$managed"; then
+      if retired_link "$entry"; then
         rm "$entry"
-        echo "apply: removed dangling $entry (was -> $current)"
+        echo "apply: removed dangling $entry (was -> $link_target)"
       fi
     done
   done <<<"$roots"
@@ -158,10 +211,8 @@ fi
 
 # --- check ----------------------------------------------------------------------
 while IFS= read -r root; do
-  if in_work_tree "$root"; then
-    problem "$root is inside a git work tree ($(physical "$root")); unfold it before installing"
-    continue
-  fi
+  check_root "$root"
+  [ -z "$root_bad" ] || problem "$root: $root_bad"
   if [ ! -d "$root" ]; then
     problem "$root does not exist"
     continue
@@ -169,8 +220,11 @@ while IFS= read -r root; do
   while IFS=$'\t' read -r name target; do
     entry="$root/$name"
     if [ -L "$entry" ]; then
-      current=$(readlink "$entry")
-      [ "$current" = "$target" ] || problem "$entry -> $current (expected $target)"
+      if ! read_link "$entry"; then
+        problem "$entry cannot be read"
+      elif [ "$link_target" != "$target" ]; then
+        problem "$entry -> $link_target (expected $target)"
+      fi
     elif [ -e "$entry" ]; then
       problem "$entry is a real folder or file, not a link to $target"
     else
@@ -178,10 +232,8 @@ while IFS= read -r root; do
     fi
   done <"$managed"
   for entry in "$root"/* "$root"/.[!.]*; do
-    [ -L "$entry" ] && [ ! -e "$entry" ] || continue
-    current=$(readlink "$entry")
-    if former_managed "$current" && ! grep -q "^$(basename "$entry")	" "$managed"; then
-      problem "$entry -> $current is a dangling link to a former skill"
+    if retired_link "$entry"; then
+      problem "$entry -> $link_target is a dangling link to a retired skill"
     fi
   done
 done <<<"$roots"
@@ -192,42 +244,88 @@ while IFS=$'\t' read -r name target; do
   fi
 done <"$managed"
 
-# Codex disables: the last [[skills.config]] entry for a path or name wins.
+# Codex disables. Supported subset of TOML: [[skills.config]] tables whose path
+# and name are single-line basic strings without escapes or literal strings, and
+# whose enabled is true or false; comments anywhere. Anything else that could
+# configure skills is reported for inspection by hand. The last entry for a path
+# or name wins.
 config="$codex_home/config.toml"
 if [ -f "$config" ]; then
-  disables=$(awk '
+  results=$(awk '
+    function strip(s,   i, c, q, out) {
+      q = ""; out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "") { if (c == "#") break; if (c == "\"" || c == "\047") q = c }
+        else if (c == q) q = ""
+        out = out c
+      }
+      sub(/^[ \t]+/, "", out); sub(/[ \t]+$/, "", out)
+      return out
+    }
+    function strval(v) {
+      if (v ~ /^"[^"\\]*"$/ || v ~ /^\047[^\047]*\047$/) return substr(v, 2, length(v) - 2)
+      bad = 1
+      return ""
+    }
+    function record(k) { val[k] = enabled; if (!(k in seen)) { seen[k] = 1; keys[++n] = k } }
     function flush() {
-      if (inblock && key != "") { val[key] = enabled; if (!(key in order)) { order[key] = ++n; keys[n] = key } }
-      inblock = 0; key = ""; enabled = "true"
+      if (inblock) { if (path != "") record("path\t" path); if (name != "") record("name\t" name) }
+      inblock = 0; path = ""; name = ""; enabled = "true"
     }
-    /^[[:space:]]*\[\[skills\.config\]\][[:space:]]*$/ { flush(); inblock = 1; next }
-    /^[[:space:]]*\[/ { flush(); next }
-    inblock && /^[[:space:]]*(path|name)[[:space:]]*=/ {
-      line = $0; sub(/^[^=]*=[[:space:]]*/, "", line); gsub(/^"|"[[:space:]]*$/, "", line)
-      kind = ($0 ~ /^[[:space:]]*path/) ? "path" : "name"
-      key = kind "\t" line
+    function unsupported() { print "unsupported\t" NR }
+    BEGIN { enabled = "true" }
+    {
+      line = strip($0)
+      if (line == "") next
+      if (line ~ /^\[\[[ \t]*skills[ \t]*\.[ \t]*config[ \t]*\]\]$/) { flush(); inblock = 1; table = ""; next }
+      if (line ~ /^\[/) {
+        flush()
+        table = line; gsub(/[ \t]/, "", table)
+        if (table ~ /skills/ && table != "[skills]") unsupported()
+        next
+      }
+      if (inblock) {
+        if (line ~ /"""|\047\047\047/) { unsupported(); next }
+        if (line ~ /^(path|name|enabled)[ \t]*=/) {
+          k = line; sub(/[ \t]*=.*/, "", k)
+          v = line; sub(/^[^=]*=[ \t]*/, "", v)
+          bad = 0
+          if (k == "enabled") { if (v == "true" || v == "false") enabled = v; else bad = 1 }
+          else if (k == "path") path = strval(v)
+          else name = strval(v)
+          if (bad) unsupported()
+        }
+        next
+      }
+      if (table == "[skills]" && line ~ /^config[ \t]*=/) unsupported()
+      if (table == "" && line ~ /^skills[ \t]*(\.|=)/) unsupported()
     }
-    inblock && /^[[:space:]]*enabled[[:space:]]*=/ { enabled = ($0 ~ /false/) ? "false" : "true" }
     END { flush(); for (i = 1; i <= n; i++) if (val[keys[i]] == "false") print keys[i] }
   ' "$config")
   while IFS=$'\t' read -r kind value; do
-    [ -n "$kind" ] || continue
-    if [ "$kind" = name ]; then
-      grep -q "^$value	" "$managed" && problem "Codex disables skill name $value in $config"
-      continue
-    fi
-    dir=$(dirname "$value")
-    name=$(basename "$dir")
-    target=$(awk -F '\t' -v n="$name" '$1 == n { print $2 }' "$managed")
-    [ -n "$target" ] || continue
-    phys=$dir
-    [ -d "$dir" ] && phys=$(cd "$dir" && pwd -P)
-    in_root=0
-    while IFS= read -r root; do [ "$dir" != "$root/$name" ] || in_root=1; done <<<"$roots"
-    if [ "$phys" = "$target" ] || [ "$in_root" -eq 1 ]; then
-      problem "Codex disables $value in $config"
-    fi
-  done <<<"$disables"
+    case "$kind" in
+      unsupported)
+        problem "$config line $value configures skills in a form this check does not read; inspect it by hand"
+        ;;
+      name)
+        ! is_managed "$value" || problem "Codex disables skill name $value in $config"
+        ;;
+      path)
+        dir=$(dirname "$value")
+        name=$(basename "$dir")
+        target=$(N=$name awk -F '\t' '$1 == ENVIRON["N"] { print $2 }' "$managed")
+        [ -n "$target" ] || continue
+        phys=$dir
+        [ ! -d "$dir" ] || phys=$(cd "$dir" && pwd -P)
+        in_root=0
+        while IFS= read -r root; do [ "$dir" != "$root/$name" ] || in_root=1; done <<<"$roots"
+        if [ "$phys" = "$target" ] || [ "$in_root" -eq 1 ]; then
+          problem "Codex disables $value in $config"
+        fi
+        ;;
+    esac
+  done <<<"$results"
 fi
 
 if [ "$problems" -gt 0 ]; then
