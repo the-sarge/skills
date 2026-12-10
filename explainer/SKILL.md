@@ -60,7 +60,7 @@ Copy [assets/template.html](assets/template.html) to `index.html`, then replace 
 
 ## 5. Verify
 
-Run the checks in [references/verification.md](references/verification.md): computation, browser, and an independent fact-check (brief: [references/fact-check-brief.md](references/fact-check-brief.md)). Disagreement pages also get a fairness review for each position (brief: [references/fairness-brief.md](references/fairness-brief.md)), then a fact-check of every passage rewritten in response. Fix what the checks find in the page, then rerun the checks the fix touches, as `verification.md` directs.
+Run the checks in [references/verification.md](references/verification.md): computation, browser, and an independent fact-check (brief: [references/fact-check-brief.md](references/fact-check-brief.md)). Disagreement pages also get a fairness review for each position (brief: [references/fairness-brief.md](references/fairness-brief.md)), then a fact-check of every passage added or rewritten in response. Fix what the checks find in the page, then rerun the checks the fix touches, as `verification.md` directs.
 
 **Complete when:** every check passes or, for the browser check only, is reported unavailable as `verification.md` describes; then report to the user as `verification.md` specifies.
 

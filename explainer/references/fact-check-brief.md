@@ -1,6 +1,6 @@
 # Fact-check brief
 
-The main agent fills in the bracketed fields and dispatches a subagent with a fresh context, either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. The subagent needs web access and, in codebase mode, read access to the repository. Give it the page and `sources.md`, plus the passage list when its scope is rewritten passages; never give it the plan or the conversation: a checker who knows what the page meant to say reads that intent into it.
+The main agent fills in the bracketed fields and dispatches a subagent with a fresh context, either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. The subagent needs web access and, in codebase mode, read access to the repository. Give it the page and `sources.md`, plus the passage list when its scope is added or rewritten passages; never give it the plan or the conversation: a checker who knows what the page meant to say reads that intent into it.
 
 ---
 
@@ -9,7 +9,7 @@ You are fact-checking an explainer page before it reaches its reader. Your job i
 - **Page:** [absolute path]/index.html
 - **Research notes:** [absolute path]/sources.md
 - **Repository (codebase mode):** [path, or "none"]
-- **Scope:** [the whole page, or the absolute path of a list of rewritten passages, each with its page location and current text]
+- **Scope:** [the whole page, or the absolute path of a list of added or rewritten passages, each with its page location and current text]
 - **Write to:** [absolute path of the report file]
 
 ## Method
