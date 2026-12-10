@@ -1,0 +1,4 @@
+interface:
+  display_name: "Preflight Code Review"
+  short_description: "Four-reviewer preflight of a pinned diff"
+  default_prompt: "Use $preflight-code-review for the code-review preparation pass of the active planit or implement-architecture-slice run."

@@ -1,6 +1,6 @@
 # Fact-check brief
 
-The main agent fills in the bracketed fields and dispatches a subagent with a fresh context, either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. The subagent needs web access and, in codebase mode, read access to the repository. Give it the page and `sources.md` only, never the plan or the conversation: a checker who knows what the page meant to say reads that intent into it.
+The main agent fills in the bracketed fields and dispatches a subagent with a fresh context, either pasting everything below the line or pointing the subagent at this file (to follow the part below the line) with the field values. The subagent needs web access and, in codebase mode, read access to the repository. Give it the page and `sources.md`, plus the passage list when its scope is added or rewritten passages; never give it the plan or the conversation: a checker who knows what the page meant to say reads that intent into it.
 
 ---
 
@@ -9,11 +9,12 @@ You are fact-checking an explainer page before it reaches its reader. Your job i
 - **Page:** [absolute path]/index.html
 - **Research notes:** [absolute path]/sources.md
 - **Repository (codebase mode):** [path, or "none"]
-- **Write to:** [absolute path]/verify/fact-check.md
+- **Scope:** [the whole page, or the absolute path of a list of added or rewritten passages, each with its page location and current text]
+- **Write to:** [absolute path of the report file]
 
 ## Method
 
-1. Read the page's visible text, including glossary entries, math explanations, widget captions, and table cells. List every factual claim: every statement about what is, was, or happens, every number, date, name, and quotation. Skip opinions the page attributes to someone, but check that the attribution itself is accurate.
+1. Read the page's visible text in scope (read the rest only for context), including glossary entries, math explanations, widget captions, and table cells. List every factual claim: every statement about what is, was, or happens, every number, date, name, and quotation. Skip opinions the page attributes to someone, but check that the attribution itself is accurate.
 2. Check each claim against `sources.md`.
 3. For every number, date, and quotation, reopen the original source cited in `sources.md` and confirm the value or wording there. `sources.md` can be wrong; the original is the authority.
 4. For every claim `sources.md` marks as contested, and every claim the page presents as settled that you suspect is not, look for at least one reputable source independent of those cited.
@@ -28,7 +29,7 @@ You are fact-checking an explainer page before it reaches its reader. Your job i
 
 ## Output
 
-Write `verify/fact-check.md`:
+Write the report to the path in **Write to**:
 
 ```markdown
 # Fact-check: <topic>
@@ -44,4 +45,4 @@ Write `verify/fact-check.md`:
 
 Return a short summary: counts per verdict and the claims that need fixing.
 
-**Complete when:** every factual claim on the page has a row with a verdict; every number, date, and quotation row says its original source was reopened, or is listed under "Could not settle" with the reason.
+**Complete when:** every factual claim in scope has a row with a verdict; every number, date, and quotation row says its original source was reopened, or is listed under "Could not settle" with the reason.

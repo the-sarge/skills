@@ -8,6 +8,7 @@ Every number the page states or a widget produces that can be computed is comput
 
 - Write the scripts in Python 3 with the standard library (or the language the topic's own code uses, in codebase mode). One script per subject, named for what it checks: `verify/worked_example.py`, `verify/widget_simulation.py`.
 - For each widget, copy its pure logic (see [widgets.md](widgets.md)) into a script, run it with the widget's seed and default inputs, and compare its outputs with what the page shows. For simulations, also compare their long-run behavior with the closed form or published result when one exists, and print both.
+- When a fix changes a widget's logic, reread every caption and passage that describes what the widget does, on every page that runs it, and correct those it no longer matches.
 - Compare a seeded simulation with theory at the same parameters it ran with (for example, the expected zero fraction e^(−k/c) at the integer k used), with a tolerance justified by the sample size, rather than with a headline approximation that holds only at the ideal optimum.
 - When two quoted figures imply a third (a total and a count imply a per-item size; a size implies a unit), compute it. If it disagrees with a third quoted figure, quote what the source actually measured, or drop the derived figure.
 - Compute each figure with exactly the formula or method the page attributes it to; when a formula has an exact and an approximate form, check the one the page shows.
@@ -20,7 +21,7 @@ Every number the page states or a widget produces that can be computed is comput
 
 Open the page with a browser tool. If the harness has none, use a headless browser already installed on the host (for example, Playwright) from a script in `verify/`. If neither is available, skip this check, finish the others, and report the page as **not browser-checked**; installing browser tooling needs the user's approval.
 
-Serve the page over HTTP (`python3 -m http.server` from the output directory) if a file URL cannot load the KaTeX CDN; a file preview without network shows only the offline fallback. Then:
+Open the page from its file. If the browser tool cannot open file URLs, or a file URL cannot load the KaTeX CDN while the host has network access, serve the output root with `python3 -m http.server --bind 127.0.0.1` and open the page under it. If math still does not load (the host has no network access, or its browser cannot reach the CDN), the math item passes when the offline fallback is readable; record that limitation in `verify/browser.md`. Then:
 
 - The console shows no errors or warnings from the page's own code.
 - All math renders (no raw `\(` remains in the page text once KaTeX has loaded).
@@ -35,7 +36,7 @@ Record what was operated and seen in `verify/browser.md`: the console state, eac
 
 ## 3. Fact-check
 
-Fill in [fact-check-brief.md](fact-check-brief.md) and dispatch it to a subagent with a fresh context. When it returns, act on `verify/fact-check.md`:
+Copy `index.html` to `verify/fact-check-baseline.html`: the page as the checker saw it, which section 5 compares against. Fill in [fact-check-brief.md](fact-check-brief.md) with the whole page as its scope and `verify/fact-check.md` as its report, and dispatch it to a subagent with a fresh context. When it returns, act on `verify/fact-check.md`:
 
 - **contradicted**: correct the page from the better source, and fix `sources.md` if the error started there. If the claim rests on a user-named source, present both sources' accounts with an honesty label instead, and list the conflict in the report.
 - **unsupported**: find support and add it to `sources.md`, or remove the claim.
@@ -48,9 +49,15 @@ If numbers changed, rerun the computation check.
 
 ## 4. Fairness (disagreement pages only)
 
-Dispatch [fairness-brief.md](fairness-brief.md) once per position, each to its own fresh subagent. Fix every finding that its cited support substantiates. When two reviewers pull in opposite directions, resolve toward the symmetry checklist in [disagreement.md](disagreement.md) and note the conflict in the report. If fixes were substantial, rerun the fact-check on the changed sections.
+Dispatch [fairness-brief.md](fairness-brief.md) once per position, each to its own fresh subagent. Fix every finding that its cited support substantiates. When two reviewers pull in opposite directions, resolve toward the symmetry checklist in [disagreement.md](disagreement.md) and note the conflict in the report. Record each finding's disposition in `verify/fairness-dispositions.md`. A reviewer's suggested fix is an advocate's draft, not a checked claim: it can state its position's reading as that position's rule, or generalize one case into a pattern, so section 5 checks it.
 
 **Done when:** every substantiated finding is fixed or recorded as a reviewer conflict.
+
+## 5. Changed text
+
+The fact-check covered the page it saw. Every passage written since (corrections from the fact-check itself, fairness rewrites, caption disclosures, fixes from the browser check) is unchecked text, so check it. Compare the page's visible text (prose, headings, captions, glossary entries, math explanations, table cells, widget labels, and text a widget shows only after interaction) with `verify/fact-check-baseline.html`, and list every passage added or rewritten, with its page location and current text, in `verify/revision-scope.md`. Dispatch [fact-check-brief.md](fact-check-brief.md) to a fresh subagent with that list as its scope and `verify/fact-check-revisions.md` as its report. Act on its report as in section 3, and record at the end of the report what you did for each contradicted, unsupported, or contested-presented-as-settled row and each Could not settle item. One scoped dispatch closes the check, so the corrections it prompts are the one text no later check reads; rerun the computation check if numbers changed. When no visible text changed, skip the dispatch and say so in the report to the user.
+
+**Done when:** `verify/revision-scope.md` lists every passage whose visible text changed since the baseline, and every contradicted, unsupported, or contested-presented-as-settled row and every Could not settle item in `verify/fact-check-revisions.md` has its action recorded; or no visible text changed and the report to the user says so.
 
 ## Checking by domain
 
@@ -61,10 +68,10 @@ Dispatch [fairness-brief.md](fairness-brief.md) once per position, each to its o
 
 ## Report to the user
 
-When verification is done, tell the user:
+When verification is done, open `index.html` in the user's default browser (`open` on macOS, `xdg-open` on Linux, `start "" <path>` on Windows), then tell the user:
 
-- the path to `index.html`, and how to open it (serve it over HTTP if math must render without the file-preview limitation);
+- the path to `index.html`, and whether it opened (if not, why);
 - two lines on what the page teaches and how (the mental shift or the cruxes, and the widgets);
-- verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts;
+- verification results: computation scripts and their status, browser check (or "not browser-checked" and why), fact-check counts, fairness findings fixed and any reviewer conflicts, and the changed-text fact-check counts (or that no visible text changed after the fact-check);
 - named sources that could not be read, and any conflict between a named source and other sources, with how the page presents it;
 - anything that could not be settled, as a list.
