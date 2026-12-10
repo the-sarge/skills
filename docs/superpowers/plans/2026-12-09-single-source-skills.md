@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). Each host's rollout still needs Josh's go. Host 1, the host with the live checkout, was rolled out on 2026-12-10 at `9cf1b94` (see [Rollout record](#rollout-record)).
+Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). Each host's rollout still needs Josh's go. Host 1, the host with the live checkout, was switched on 2026-12-10 at `9cf1b94`; part of its step 8 awaits an operator disposition (see [Rollout record](#rollout-record)).
 
 ## Outcome
 
@@ -148,7 +148,7 @@ Review contract:
 
 ### PR 2 (dotfiles): stop carrying skills
 
-Opened only after every host has migrated or has an approved disposition. Contents as under [Dotfiles](#dotfiles). Acceptance: the documented fresh-home bootstrap on a temporary home produces a real `~/.agents` folder holding the `AGENTS.md` link and no skills, and running the installer afterwards writes nothing into dotfiles.
+Opened only after every host has migrated or has an approved disposition. Contents as under [Dotfiles](#dotfiles). Acceptance: the documented fresh-home bootstrap on a temporary home, with a regular `.DS_Store` in both the `agents` package root and the home, produces a real `~/.agents` folder holding the `AGENTS.md` link and no skills, leaves the home's `.DS_Store` unchanged, and running the installer afterwards writes nothing into dotfiles.
 
 ## Rollout (operator steps; each host needs Josh's go)
 
@@ -170,18 +170,18 @@ Rehearse the whole switch and its rollback in two temporary homes against a scra
    - a byte copy of `~/.codex/config.toml`.
 2. **Journal preflight.** The operator runs `dev-journal profile show --profile "$PROFILE"` and records the role. `diff -rq` each active `dev-journal` and `append-dev-journal` payload against the incoming checkout revision; any behavioural difference goes to the operator before the switch. On the host with modified hold files, the operator decides their disposition and preserves both files before any fast-forward; the fast-forward is rehearsed in a scratch clone first.
 3. **Pull** the serving checkout to the approved ref.
-4. **Unfold `~/.agents`.** Run `stow -D agents`, then `stow --no-folding --ignore='skills' --ignore='skill-lock\.json' --ignore='\.DS_Store' agents`, dry-run with `-n -v` first. The `.DS_Store` ignore is required: Finder leaves one in the package root, and stow refuses to place it over an existing `~/.DS_Store`. Copy the Rex stub's contents into the new `~/.agents/skills/rex`.
+4. **Unfold `~/.agents`.** Run `stow -D --ignore='\.DS_Store' agents`, then `stow --no-folding --ignore='skills' --ignore='skill-lock\.json' --ignore='\.DS_Store' agents`, dry-run with `-n -v` first. The `.DS_Store` ignore is required: Finder leaves one in the package root, and stow refuses to place it over an existing `~/.DS_Store`. Copy the Rex stub's contents into the new `~/.agents/skills/rex`.
 5. **Install.** `install-skills.sh --apply --adopt <reviewed list for this host>`. Its follow-up check may still report only the Codex duplicates recorded in the inventory; any other problem stops the rollout.
 6. **Codex.** Remove the snapshot links and the stray `redesign-pipeline` link from `~/.codex/skills`. Re-enable the disables recorded in `discovery.json`. Then `install-skills.sh --check --expect-ref REF` must pass, and the operator confirms by hand that `config.toml` disables no managed skill.
 7. **Antigravity.** Repoint the CLI-specific alias to `~/.agents/skills`. Confirm the configuration alias resolves there too.
-8. **Verify in fresh sessions** of Claude, Codex, Antigravity CLI (and the App where used) and Gemini CLI where installed. Each must load from the checkout at `REF`: one ordinary skill, `implement-architecture-slice`, `dev-journal`, `append-dev-journal` and one vendored skill the model can invoke (a skill marked `disable-model-invocation: true`, such as `ask-matt`, never appears in a session's own list). The wrapper's relative reference must resolve. The operator runs `dev-journal agent --profile "$PROFILE" repository resolve --remote <skills remote>` read-only and records the selected repository.
+8. **Verify in fresh sessions** of Claude, Codex, Antigravity CLI (and the App where used) and Gemini CLI where installed. Each must load from the checkout at `REF`: one ordinary skill, `implement-architecture-slice`, `dev-journal`, `append-dev-journal` and one vendored skill the model can invoke, such as `tdd` (a skill marked `disable-model-invocation: true`, such as `ask-matt`, never appears in a session's own list). The wrapper's relative reference must resolve. The operator runs `dev-journal agent --profile "$PROFILE" repository resolve --remote <skills remote>` read-only and records the selected repository.
 9. **Rollback** on any failure: remove the new `~/.agents` folder, restow `agents` folded with `stow --ignore='\.DS_Store' agents`, and restore the Claude, Codex and Antigravity entries and `config.toml` from the inventory. Pointing back at the known snapshot is valid temporary recovery. Keep `~/.local/share/dev-journal/skill-releases/` until every host has passed step 8.
 
 Order: the host with the live checkout first, then the copy-served host, then the host with modified hold files after its disposition, then the unreachable host. PR 2 waits for all four, or for Josh's recorded disposition of any host left behind.
 
 ### Rollout record
 
-- **Host 1, the live-checkout host (2026-12-10, `9cf1b94`):** passed steps 1–8. The stow dry run in step 4 failed on a Finder `.DS_Store` in the `agents` package root, which the rehearsal homes did not have; `~/.agents` was absent for about a minute until the unfold was rerun with `--ignore='\.DS_Store'`, which this plan now includes. The adopt list had 59 Claude rows (54 links through `~/.agents/skills`, a relative link into the checkout, three snapshot pins and `find-skills`). Step 6 re-enabled the `append-dev-journal` and `implement-architecture-slice` entries that `config.toml` had disabled by checkout path. Fresh Claude, Codex and Antigravity CLI sessions listed the required skills once each; headless Gemini CLI could not authenticate on this account, and its local `gemini skills list` found them all. The host's backup and adopt list stay in its private rollout folder.
+- **Host 1, the live-checkout host (2026-12-10, `9cf1b94`):** steps 1–7 passed. Step 8 passed for Claude, Codex and Antigravity CLI sessions, the wrapper's relative reference and the journal repository lookup; Gemini CLI fresh-session loading and the Antigravity App are pending an operator disposition, since headless Gemini CLI could not authenticate (its local skill discovery listed the skills). Lesson: a Finder `.DS_Store` in the `agents` package root blocked stow in both directions until ignored; the commands above now include the ignore. Details are in the operator's private notes.
 
 ### Cloud trial
 
