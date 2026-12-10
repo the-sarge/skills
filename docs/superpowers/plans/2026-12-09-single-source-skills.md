@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). All four hosts were switched on 2026-12-10 and passed (see [Rollout record](#rollout-record)); PR 2 and the cloud trial still need Josh's go.
+Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"); its dangling-link rule was narrowed again after a second stop, approved the same day ("Yes, report all"). All four hosts were switched on 2026-12-10 and passed (see [Rollout record](#rollout-record)). PR 2 merged the same day with a scope Josh widened (see [PR 2](#pr-2-dotfiles-stop-carrying-skills)), and the old journal skill releases were then deleted on every host. The cloud trial still needs Josh's go.
 
 ## Outcome
 
@@ -70,7 +70,9 @@ skills/
 Dotfiles keeps its skill payload until every host has migrated or has an approved disposition, so a routine pull never withdraws a host's skills mid-migration. Then one dotfiles PR:
 
 - removes `agents/.agents/skills/` and `agents/.agents/.skill-lock.json`;
-- changes the bootstrap to stow `agents` with `--no-folding` and `--ignore='\.DS_Store'`, so `~/.agents` stays a real folder and Finder metadata never blocks a stow;
+- changes the bootstrap to stow `agents`, `claude` and `codex` one at a time with `--no-folding`, `--ignore='skills'` and `--ignore='\.DS_Store'`, so `~/.agents`, `~/.claude` and `~/.codex` stay real folders, an old checkout's leftovers under `agents/.agents/skills/` are left alone, Finder metadata never blocks a stow, and one package's conflict does not block the others;
+- ignores `/agents/.agents/skills/` in `.gitignore`, so leftover untracked skills on existing hosts cannot be committed back;
+- drops the nonexistent `smug` package from the bootstrap and the package table;
 - replaces the README's skills section with a pointer to this repository's script.
 
 `npx skills` is no longer used to install anything.
@@ -150,6 +152,8 @@ Review contract:
 
 Opened only after every host has migrated or has an approved disposition. Contents as under [Dotfiles](#dotfiles). Acceptance: the documented fresh-home bootstrap on a temporary home, with a regular `.DS_Store` in both the `agents` package root and the home, produces a real `~/.agents` folder holding the `AGENTS.md` link and no skills, leaves the home's `.DS_Store` unchanged, and running the installer afterwards writes nothing into dotfiles.
 
+Merged as [the-sarge/dotfiles PR #30](https://github.com/the-sarge/dotfiles/pull/30) on 2026-12-10 (`a04f2c0`). Josh widened the contract that day after the fresh-home test showed that the folded `claude` and `codex` packages made `~/.claude` and `~/.codex` links into dotfiles, so the installer refused `~/.claude/skills`: those packages are stowed unfolded too, and the missing `smug` package left the bootstrap. Review added the `skills` ignore, per-package stows and the `.gitignore` rule. The acceptance test passed on the merged head with 16 checks, adding a populated `~/.claude/skills`, no `.skill-lock.json`, and a rerun of the agent-package stows on an installed home with leftover files under `agents/.agents/skills/`.
+
 ## Rollout (operator steps; each host needs Josh's go)
 
 ### Rehearsal, before the first host
@@ -175,7 +179,7 @@ Rehearse the whole switch and its rollback in two temporary homes against a scra
 6. **Codex.** Remove the snapshot links and the stray `redesign-pipeline` link from `~/.codex/skills`. Re-enable the disables recorded in `discovery.json`. Then `install-skills.sh --check --expect-ref REF` must pass, and the operator confirms by hand that `config.toml` disables no managed skill.
 7. **Antigravity.** Repoint the CLI-specific alias to `~/.agents/skills`. Confirm the configuration alias resolves there too.
 8. **Verify in fresh sessions** of Claude, Codex and Antigravity CLI (and the App where used). Gemini CLI is not verified: it is deprecated, and Antigravity CLI (`agy`) replaces it. Each must load from the checkout at `REF`: one ordinary skill, `implement-architecture-slice`, `dev-journal`, `append-dev-journal` and one vendored skill the model can invoke, such as `tdd` (a skill marked `disable-model-invocation: true`, such as `ask-matt`, never appears in a session's own list). The wrapper's relative reference must resolve. The operator runs `dev-journal agent --profile "$PROFILE" repository resolve --remote <skills remote>` read-only and records the selected repository.
-9. **Rollback** on any failure: remove the new `~/.agents` folder, restow `agents` folded with `stow --ignore='\.DS_Store' agents`, and restore the Claude, Codex and Antigravity entries and `config.toml` from the inventory. Pointing back at the known snapshot is valid temporary recovery. Keep `~/.local/share/dev-journal/skill-releases/` until every host has passed step 8.
+9. **Rollback** on any failure: remove the new `~/.agents` folder, restow `agents` folded with `stow --ignore='\.DS_Store' agents`, and restore the Claude, Codex and Antigravity entries and `config.toml` from the inventory. Pointing back at the known snapshot is valid temporary recovery. Keep `~/.local/share/dev-journal/skill-releases/` until every host has passed step 8 (done: deleted on every host on 2026-12-10, each copy archived in that host's private rollout backup).
 
 Order: the host with the live checkout first, then the copy-served host, then the host with modified hold files after its disposition, then the unreachable host. PR 2 waits for all four, or for Josh's recorded disposition of any host left behind.
 
