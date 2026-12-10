@@ -6,7 +6,7 @@ Read this when one request asks for more than one page on a topic, such as a mec
 
 Give each sibling its own slug, page kind, and output directory. Reader and focus apply to the whole set unless the user sets them per page. Checkpoint, source mode, and named sources apply to the whole set, the last two because siblings share one research pass: when the user wants different source rules for different pages, build those pages as separate requests instead.
 
-Also create the **set folder**, `<output-root>/<set-slug>.shared/`, where `<set-slug>` is the topic's slug. It holds what the siblings share and belongs to no page, so restarting or archiving one page never moves it.
+Also create the **set folder**, `<output-root>/<set-slug>.shared/`, where `<set-slug>` is the topic's slug, with `-2`, `-3`… added when that folder is taken by another set. It holds what the siblings share and belongs to no page, so restarting or archiving one page never moves it.
 
 ## Research
 

@@ -21,7 +21,7 @@ Every number the page states or a widget produces that can be computed is comput
 
 Open the page with a browser tool. If the harness has none, use a headless browser already installed on the host (for example, Playwright) from a script in `verify/`. If neither is available, skip this check, finish the others, and report the page as **not browser-checked**; installing browser tooling needs the user's approval.
 
-Open the page from its file. If the browser tool cannot open file URLs, or a file URL cannot load the KaTeX CDN while the host has network access, serve the output root with `python3 -m http.server --bind 127.0.0.1` and open the page under it. On a host with no network access, the math item passes when the offline fallback is readable; record that limitation in `verify/browser.md`. Then:
+Open the page from its file. If the browser tool cannot open file URLs, or a file URL cannot load the KaTeX CDN while the host has network access, serve the output root with `python3 -m http.server --bind 127.0.0.1` and open the page under it. If math still does not load (the host has no network access, or its browser cannot reach the CDN), the math item passes when the offline fallback is readable; record that limitation in `verify/browser.md`. Then:
 
 - The console shows no errors or warnings from the page's own code.
 - All math renders (no raw `\(` remains in the page text once KaTeX has loaded).
