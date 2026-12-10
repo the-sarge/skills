@@ -26,15 +26,10 @@ printf -- '---\nname: alpha\n---\nhold\n' >"$src/_releases/legacy-hold/alpha/SKI
 printf 'docs\n' >"$src/docs/x.md"
 printf -- '---\nname: gamma\n---\n' >"$src/vendor/v/gamma/SKILL.md"
 # Reserved folders and hidden folders are never managed, even holding SKILL.md.
-for d in docs scripts _releases vendor .hidden; do printf 'not a skill\n' >"$src/$d/SKILL.md" 2>/dev/null || { mkdir -p "$src/$d"; printf 'not a skill\n' >"$src/$d/SKILL.md"; }; done
-# Skills that existed once and were removed: evidence for retired-link removal.
-mkdir -p "$src/oldskill" "$src/oldtrail" "$src/vendor/v/oldvendor"
-for d in oldskill oldtrail vendor/v/oldvendor; do printf 'old\n' >"$src/$d/SKILL.md"; done
+for d in docs scripts _releases vendor .hidden; do mkdir -p "$src/$d" && printf 'not a skill\n' >"$src/$d/SKILL.md"; done
 git -C "$src" init -q
 git -C "$src" add -A
 git -C "$src" -c user.name=t -c user.email=t@t commit -qm fixture
-git -C "$src" rm -q -r oldskill oldtrail vendor/v/oldvendor
-git -C "$src" -c user.name=t -c user.email=t@t commit -qm "retire old skills"
 
 managed_names="_shared alpha beta gamma"
 target_of() { case "$1" in gamma) echo "$src/vendor/v/gamma" ;; *) echo "$src/$1" ;; esac; }
@@ -142,23 +137,28 @@ run >/dev/null
 [ "$(tree | grep -E 'synced|rex|\.system|DS_Store')" = "$before" ] || bad "app entries changed"
 ok "app entries are untouched in every mode"
 
-# --- seam 5: retired skills -------------------------------------------------------------
+# --- seam 5: dangling links into the checkout ---------------------------------------------
 fresh_home 5
 run --apply >/dev/null
-A="$HOME/.agents/skills"
-ln -s "$src/oldskill" "$A/oldskill"
-ln -s "$src/vendor/v/oldvendor" "$HOME/.claude/skills/oldvendor"
-ln -s "$src/oldtrail/" "$A/oldtrail"
-ln -s "$src/notes" "$A/notes"          # bookmark to a checkout path that never held a skill
-ln -s "$src/oldskill" "$A/renamed"     # a former skill, but under another name
-ln -s "$t/gone" "$A/elsewhere"
-expect_problem "check reports a dangling link to a retired skill" "$A/oldskill -> $src/oldskill is a dangling link to a retired skill"
-out=$(run) || true
-for keep in notes renamed elsewhere; do grep -qF "$A/$keep" <<<"$out" && bad "$keep reported: $out"; done
-run --apply >/dev/null
-[ ! -L "$A/oldskill" ] && [ ! -L "$HOME/.claude/skills/oldvendor" ] && [ ! -L "$A/oldtrail" ] || bad "retired links not removed"
-for keep in notes renamed elsewhere; do [ -L "$A/$keep" ] || bad "$keep removed"; done
-ok "apply removes only links whose target held that skill in history; bookmarks and renames stay"
+A="$HOME/.agents/skills" C="$HOME/.claude/skills"
+ln -s "$src/oldskill" "$A/oldskill"            # a retired skill's link
+ln -s "$src/docs/gone" "$A/docs"               # a bookmark named like a reserved folder
+ln -s "$src/notes*" "$C/.notes*"               # hidden, with a wildcard in its name
+ln -s "$t/gone" "$A/elsewhere"                 # dangling, but not into the checkout
+out=$(run) && bad "dangling links into the checkout should be reported"
+for p in "$A/oldskill -> $src/oldskill is a dangling link into the skills checkout" "$A/docs -> $src/docs/gone" "$C/.notes* -> $src/notes*"; do
+  grep -qF -- "$p" <<<"$out" || bad "check did not report '$p': $out"
+done
+grep -qF "$A/elsewhere" <<<"$out" && bad "a dangling link outside the checkout was reported: $out"
+ok "check reports every dangling link into the checkout, including reserved, hidden and wildcard names"
+before=$(tree)
+run --apply >/dev/null || true
+[ "$(tree)" = "$before" ] || bad "apply without an adopt file removed a link"
+printf 'oldskill\t%s\n.notes*\t%s\n' "$src/oldskill" "$src/notes*" >"$t/adopt5.tsv"
+run --apply --adopt "$t/adopt5.tsv" >/dev/null || true
+[ ! -L "$A/oldskill" ] && [ ! -L "$C/.notes*" ] || bad "adopt-listed dangling links not removed"
+[ -L "$A/docs" ] && [ -L "$A/elsewhere" ] || bad "an unlisted dangling link was removed"
+ok "apply removes a dangling link only when the adopt file lists its name and exact target"
 
 # --- seam 6: duplicate managed names ------------------------------------------------------
 dup="$t/dup"
@@ -178,40 +178,15 @@ mkdir -p "$HOME/.codex/skills"
 ln -s "$src/beta" "$HOME/.codex/skills/beta"
 expect_problem "a managed name in ~/.codex/skills is reported" "$HOME/.codex/skills/beta also exists"
 rm "$HOME/.codex/skills/beta"
-cat >"$HOME/.codex/config.toml" <<EOF
-model = "x"
-
-[[skills.config]]
-path = "$src/alpha/SKILL.md"
-enabled = false
-
-[[skills.config]]
-name = "gamma"
-enabled = false
-
-[[skills.config]]
-path = "/elsewhere/other/SKILL.md"
-enabled = false
-
-[agents]
-x = 1
-EOF
-out=$(run) && bad "disables should be reported"
-grep -qF "Codex disables $src/alpha/SKILL.md" <<<"$out" || bad "path disable not reported: $out"
-grep -qF "Codex disables skill name gamma" <<<"$out" || bad "name disable not reported: $out"
-grep -qF elsewhere <<<"$out" && bad "unmanaged disable reported"
-ok "Codex disables by path and by name are reported, unmanaged ones ignored"
-cat >>"$HOME/.codex/config.toml" <<EOF
-
-[[skills.config]]
-path = "$src/alpha/SKILL.md"
-enabled = true
-
-[[skills.config]]
-name = "gamma"
-enabled = true
-EOF
-expect_ok "a later matching enable clears the Codex reports"
+printf 'model = "x"\n' >"$HOME/.codex/config.toml"
+out=$(run) || bad "check failed: $out"
+grep -qF "config.toml mentions skills" <<<"$out" && bad "note without any skills entry: $out"
+printf '\n[[skills.config]]\nname = "gamma"\nenabled = false\n' >>"$HOME/.codex/config.toml"
+cfg=$(cksum <"$HOME/.codex/config.toml")
+out=$(run) || bad "check failed: $out"
+grep -qF "$HOME/.codex/config.toml mentions skills; check by hand" <<<"$out" || bad "no note for skills config: $out"
+[ "$(cksum <"$HOME/.codex/config.toml")" = "$cfg" ] || bad "config changed"
+ok "Codex config is not parsed: a skills entry produces a note to check by hand, and the file is untouched"
 
 # --- seam 8: folded root and linked worktree ------------------------------------------------
 fresh_home 8
@@ -222,7 +197,7 @@ git -C "$dot" init -q
 git -C "$dot" add -A
 git -C "$dot" -c user.name=t -c user.email=t@t commit -qm dot
 ln -s "$dot/agents/.agents" "$HOME/.agents"
-expect_problem "a root folded into a git work tree is reported" "$HOME/.agents/skills: it is inside the git work tree"
+expect_problem "a root folded into dotfiles is reported" "$HOME/.agents/skills: $HOME/.agents is a symlink"
 run --apply >/dev/null || true
 [ -z "$(git -C "$dot" status --porcelain)" ] || bad "apply wrote into the dotfiles work tree"
 [ -L "$HOME/.claude/skills/alpha" ] || bad "apply did not install the unfolded root"
@@ -265,15 +240,38 @@ grep -qF "local modifications under managed folders" <<<"$out" && grep -qF "beta
 git -C "$src" checkout -q -- beta/SKILL.md
 ok "a content edit is still noted"
 
-# --- Codex skills folder alias ----------------------------------------------------------------
-fresh_home 13
-mkdir -p "$HOME/.codex/skills/.system"
-ln -s .codex "$HOME/.agents"
-before=$(cd "$HOME/.codex" && find . | LC_ALL=C sort)
-out=$(run --apply) || true
-[ "$(cd "$HOME/.codex" && find . | LC_ALL=C sort)" = "$before" ] || bad "apply wrote into the Codex skills folder"
-grep -qF "resolves into the Codex skills folder" <<<"$out" || bad "alias not diagnosed: $out"
-ok "an install root aliased to ~/.codex/skills is refused and left unchanged"
+# --- aliases into ~/.codex/skills -------------------------------------------------------------
+for alias in .codex .CODEX; do
+  fresh_home "13$alias"
+  mkdir -p "$HOME/.codex/skills/.system"
+  ln -s "$alias" "$HOME/.agents"
+  before=$(cd "$HOME/.codex" && find . | LC_ALL=C sort)
+  out=$(CODEX_HOME="$t/other-codex" run --apply) || true
+  [ "$(cd "$HOME/.codex" && find . | LC_ALL=C sort)" = "$before" ] || bad "apply wrote into the Codex skills folder through $alias"
+  grep -qF "$HOME/.agents is a symlink" <<<"$out" || bad "alias $alias not diagnosed: $out"
+done
+ok "a root aliased to ~/.codex/skills, in any spelling and with CODEX_HOME elsewhere, is refused and left unchanged"
+
+# --- a home inside a git work tree ---------------------------------------------------------------
+fresh_home 16
+git -C "$HOME" init -q
+out=$(run --apply) && bad "a home inside a work tree should be reported"
+grep -qF "$HOME/.agents/skills: it is inside the git work tree $HOME" <<<"$out" || bad "work tree not diagnosed: $out"
+[ ! -e "$HOME/.agents" ] && [ ! -e "$HOME/.claude" ] || bad "apply wrote into a home inside a work tree"
+ok "roots inside a git work tree are reported and not created"
+
+# --- _shared is required ------------------------------------------------------------------------
+nos="$t/noshared"
+git clone -q "$src" "$nos"
+fresh_home 17
+"$nos/scripts/install-skills.sh" --apply >/dev/null || bad "clone with _shared failed"
+mv "$nos/_shared" "$t/shared-away"
+if out=$("$nos/scripts/install-skills.sh" 2>&1); then bad "check passed without _shared"; fi
+grep -qF "_shared is not a folder" <<<"$out" || bad "missing _shared not named: $out"
+fresh_home 18
+if "$nos/scripts/install-skills.sh" --apply >/dev/null 2>&1; then bad "apply succeeded without _shared"; fi
+[ ! -e "$HOME/.agents" ] && [ ! -e "$HOME/.claude" ] || bad "apply without _shared wrote to the home"
+ok "a source without _shared fails check and refuses apply before any write"
 
 # --- folded root: discovery overrides and per-entry drift -------------------------------------
 fresh_home 14
@@ -288,39 +286,8 @@ GIT_CEILING_DIRECTORIES="$dot/agents" run --apply >/dev/null || true
 [ -z "$(git -C "$dot" status --porcelain)" ] || bad "apply wrote into the folded checkout under a discovery ceiling"
 ok "a discovery ceiling does not hide a folded root from the write guard"
 out=$(run) || true
-grep -qF "is inside the git work tree" <<<"$out" && grep -qF "$HOME/.agents/skills/alpha -> /old/alpha (expected $src/alpha)" <<<"$out" || bad "folded root hid entry drift: $out"
+grep -qF "$HOME/.agents is a symlink" <<<"$out" && grep -qF "$HOME/.agents/skills/alpha -> /old/alpha (expected $src/alpha)" <<<"$out" || bad "folded root hid entry drift: $out"
 ok "a folded root still reports each entry's actual and expected target"
-
-# --- Codex config subset ------------------------------------------------------------------------
-fresh_home 15
-run --apply >/dev/null
-mkdir -p "$HOME/.codex"
-cat >"$HOME/.codex/config.toml" <<EOF
-[[skills.config]] # header comment
-path = "$src/alpha/SKILL.md" # inline comment
-enabled = false
-
-[[ skills.config ]]
-name = 'gamma'
-enabled = false
-
-[[skills.config]]
-name = "beta"
-enabled = false
-
-[[skills.config]]
-name = "beta"
-enabled = true # was false
-EOF
-cfg=$(cksum <"$HOME/.codex/config.toml")
-out=$(run) && bad "disables should be reported"
-grep -qF "Codex disables $src/alpha/SKILL.md" <<<"$out" || bad "commented header or inline comment hid a path disable: $out"
-grep -qF "Codex disables skill name gamma" <<<"$out" || bad "literal-string name disable not reported: $out"
-grep -qF "skill name beta" <<<"$out" && bad "a later enable with 'false' in its comment did not clear beta: $out"
-[ "$(cksum <"$HOME/.codex/config.toml")" = "$cfg" ] || bad "config changed"
-ok "Codex comments, literal strings and later enables are read correctly, config untouched"
-printf '\n[skills]\nconfig = [{ name = "alpha", enabled = false }]\n' >>"$HOME/.codex/config.toml"
-expect_problem "an unsupported skills configuration form is reported" "configures skills in a form this check does not read"
 
 # --- expect-ref ----------------------------------------------------------------------------
 fresh_home 10

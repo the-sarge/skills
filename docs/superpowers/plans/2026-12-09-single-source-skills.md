@@ -1,6 +1,6 @@
 # Single-source skills: one repository, one install script
 
-Status: revision 2, approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"). Revision 2 resolves the RAS consideration recorded under [Review history](#review-history). Each host's rollout still needs Josh's go.
+Status: revision 3. Revision 2 was approved by Josh on 2026-12-09 with the four recommended decisions ("Approve as recommended"); it resolves the RAS consideration recorded under [Review history](#review-history). Revision 3 narrows what the scripts promise after PR #54's review loop stopped, approved by Josh on 2026-12-09 ("Narrow as recommended"). Each host's rollout still needs Josh's go.
 
 ## Outcome
 
@@ -51,18 +51,18 @@ skills/
 
 ### `scripts/install-skills.sh`
 
-- **Managed names and exact targets.** A managed name is a direct child of the repository root or of `vendor/<source>/` containing `SKILL.md`, plus `_shared`. Its only correct entry in a root is a symlink whose target is exactly that folder's absolute path. `_releases`, `docs`, `scripts` and `vendor` itself are never managed. Two managed folders with one name fail the run before anything changes.
+- **Managed names and exact targets.** A managed name is a direct child of the repository root or of `vendor/<source>/` containing `SKILL.md`, plus `_shared`. Its only correct entry in a root is a symlink whose target is exactly that folder's absolute path. `_releases`, `docs`, `scripts` and `vendor` itself are never managed. Two managed folders with one name, or a source without a `_shared` folder, fail the run before anything changes.
 - **Roots.** `~/.agents/skills` and `~/.claude/skills`. `~/.codex/skills` is not a root: linking both makes Codex list each skill twice. Antigravity's CLI root becomes an alias to `~/.agents/skills` during rollout.
 - **Source validation.** The script prints the source path, `HEAD`, and any local modification under a managed folder. It refuses a linked worktree as the source of a persistent install; `--source-override` exists for test homes. `--expect-ref REF` reports when `HEAD` differs.
-- **Destination validation.** Each root's physical path must lie outside every git work tree, so a root folded into dotfiles is caught. `--check` reports it, and `--apply` refuses to write into it.
+- **Destination validation.** No part of a root's path below `$HOME` may be a symlink, and the root must lie outside every git work tree. One rule catches a root folded into dotfiles and any alias into another folder such as `~/.codex/skills`, whatever its spelling. `--check` reports such a root and still inspects its entries; `--apply` refuses to write into it. After rollout both roots are real folders.
 - **`--check`** (default) writes nothing. It reports:
   - each managed name whose entry is missing, a real folder, or a link with any target other than the exact one, including two-hop aliases;
-  - each dangling link in a root whose target is a former managed location in this checkout;
+  - each dangling link in a root whose target lies inside this checkout;
   - each managed name also present in `~/.codex/skills`;
-  - each Codex `[[skills.config]]` disable whose path or name matches a managed skill (read-only; the script never edits Codex config).
+  - a note to inspect `~/.codex/config.toml` by hand when it holds `[[skills.config]]` entries. The script does not parse Codex config: a home-made reader for TOML kept missing forms in review, and the rollout's Codex step inspects it by hand.
 
   It exits non-zero when it reports anything.
-- **`--apply`** creates missing entries. It replaces an existing entry only when that entry is a symlink whose current target string appears for that name in an adopt file (`--adopt FILE`). The adopt file is the reviewed list of expected prior targets: dotfiles links, the snapshot pins and Claude's `../../.agents/skills/<name>` aliases. Real folders and unlisted links are reported and left in place. It removes a link only when that link dangles and its target is a former managed location in this checkout, so nothing is lost.
+- **`--apply`** creates missing entries. It replaces an existing entry only when that entry is a symlink whose current target string appears for that name in an adopt file (`--adopt FILE`). The adopt file is the reviewed list of expected prior targets: dotfiles links, the snapshot pins and Claude's `../../.agents/skills/<name>` aliases. Real folders and unlisted links are reported and left in place. It removes a link only when that link dangles, its name is not managed, and the adopt file lists that name with its exact current target. Nothing is removed on inference.
 - **Portability.** bash plus coreutils on macOS and Linux. No network.
 
 ### Dotfiles
@@ -85,10 +85,12 @@ Vendored skills may be edited. Upstream notices stay with them.
   - an upstream file is missing without a `deleted` row;
   - a row's file matches upstream, meaning the change was lost;
   - a row's hash differs from the file, meaning a second unrecorded edit or a partly lost change;
-  - a notice in `NOTICES/` is missing.
+  - two rows share a patch, or a patch does not turn the local file back into the upstream bytes (or, for an addition, into nothing), or it touches another path;
+  - a payload file is a symlink;
+  - a notice is missing, empty, a symlink, or not a regular file.
 
   It runs with the repository's tests now and joins skills-repo CI when that lands.
-- **`scripts/vendor-refresh.sh SOURCE --tag TAG`** refuses to start unless `check-vendor.sh` passes for that source, builds the candidate in a temporary folder and publishes it only when every step succeeded (round 1 of the PR review found a refresh that erased unrecorded edits and one that left mixed provenance). It exports the exact upstream commit cleanly with `git archive` and regenerates `upstream.sha256` from that export. It replaces the payload and carries each recorded change forward with a three-way merge (`git merge-file`) of the local file, the old export and the new export, then remakes the change's patch against the new export. (`git apply --3way` was dropped because it stages into the index, and plain `git apply` fails whenever upstream shifts a hunk's position.) `--record` writes a change's patch and row. It then prints one line per prior row: reapplied, already upstream, or failed. A failed patch is rewritten or retired by hand. The refresh PR records every prior row's outcome, and `check-vendor.sh` must pass.
+- **`scripts/vendor-refresh.sh SOURCE --tag TAG`** requires the source to have no uncommitted changes, so Git holds an exact undo copy of everything it replaces. It also refuses unless `check-vendor.sh` passes for that source; only a first import, with no pinned commit yet, skips that check. It builds the candidate in a temporary folder and replaces the source only after every step succeeded. If the replacement itself fails, it prints the Git command that restores the committed source. It exports the exact upstream commit cleanly with `git archive` and regenerates `upstream.sha256` from that export. It replaces the payload and carries each recorded change forward with a three-way merge (`git merge-file`) of the local file, the old export and the new export, then remakes the change's patch against the new export. (`git apply --3way` was dropped because it stages into the index, and plain `git apply` fails whenever upstream shifts a hunk's position.) `--record` requires every other path in the source to be committed (the recorded file itself may be uncommitted), then writes a change's patch and row. It then prints one line per prior row: reapplied, already upstream, or failed. A failed patch is rewritten or retired by hand. The refresh PR records every prior row's outcome, and `check-vendor.sh` must pass.
 - **A rewrite becomes an own skill.** It moves to a top-level folder under a new name, keeps the applicable notices in its own `LICENSE` (as `code-simplification/LICENSE` already does), and credits the source.
 
 ### Cloud sessions
@@ -124,15 +126,15 @@ Changes:
   2. Wrong entries are reported by `--check` with no writes: an outside snapshot pin, a link to the in-checkout hold, a link to the wrong live skill, a two-hop alias, a folder missing `SKILL.md`.
   3. Authority: `--apply` replaces an adopt-listed link. It leaves in place, with a report: a same-name real folder holding a sentinel file, a foreign symlink, an unlisted manually created checkout link, and a user-repointed installer link. Before-and-after trees prove it.
   4. App entries (`synced`, a real Rex folder, `.system`) are untouched in every mode.
-  5. A retired skill's dangling installer link is reported and removed by `--apply`; a dangling link elsewhere is kept.
+  5. A dangling link into this checkout is reported. `--apply` removes it only when the adopt file lists its name and exact target; an unlisted one and a dangling link elsewhere are kept.
   6. A duplicate managed name fails before any write.
-  7. Codex: a same-name `~/.codex/skills` entry is reported; disables by path and by name are reported; a later matching enable clears the report.
-  8. A root folded into a git work tree is reported and not written. A linked worktree is refused as a persistent source.
+  7. Codex: a same-name `~/.codex/skills` entry is reported, and a `config.toml` with `[[skills.config]]` entries produces a note to inspect it by hand.
+  8. A root reached through a symlink below `$HOME` (folded into dotfiles, or aliased to `~/.codex/skills`) or lying inside a git work tree is reported with its entries' drift and not written. A linked worktree is refused as a persistent source. A source without `_shared` fails before any write.
   9. `_shared` is linked, and a managed skill's `../_shared/` reference resolves through its root.
 - `scripts/test-check-vendor.sh` against a two-version fixture source. Seams:
   10. Unrecorded edit; second edit to a recorded file; partly lost change in a two-change file; missing upstream file without a `deleted` row; recorded change lost to upstream content. Each fails, naming the file.
   11. Refresh across two versions reports every prior row as reapplied, already upstream or failed. The regenerated `upstream.sha256` matches an independent clean export even when local edits are present.
-  12. A missing notice fails.
+  12. A missing, empty or symlinked notice fails, as does a corrupt or wrong-path patch. Refresh and record refuse uncommitted state, and a refresh that fails, including a failed download, leaves the committed source unchanged or restorable from Git.
 
 Review contract:
 
@@ -140,7 +142,7 @@ Review contract:
 - **Preserve:** every existing skill's content and relative links.
 - **Non-goals:** changing any host, dotfiles, dev-journal or Codex config; a CI workflow (skills-repo CI is its own planned item); editing vendored skill text.
 - **Blast radius:** additive files. Nothing links them until a host runs the script.
-- **Guarantee level:** `--check` detects every managed name whose entry is not the exact link and every reported Codex disable. Agent discovery is verified per host in the rollout, not by tests.
+- **Guarantee level:** `--check` detects every managed name whose entry is not the exact link, every root reached through a symlink or inside a work tree, and every dangling link into this checkout. It does not read Codex config. Vendor refresh and record rely on Git for undo and refuse to start without it. Agent discovery is verified per host in the rollout, not by tests.
 - **Review budget:** the shared review loop's default.
 
 ### PR 2 (dotfiles): stop carrying skills
@@ -169,7 +171,7 @@ Rehearse the whole switch and its rollback in two temporary homes against a scra
 3. **Pull** the serving checkout to the approved ref.
 4. **Unfold `~/.agents`.** Run `stow -D agents`, then `stow --no-folding --ignore='skills' --ignore='skill-lock\.json' agents`, dry-run with `-n -v` first. Copy the Rex stub's contents into the new `~/.agents/skills/rex`.
 5. **Install.** `install-skills.sh --apply --adopt <reviewed list for this host>`, then `--check --expect-ref REF` must pass.
-6. **Codex.** Remove the snapshot links and the stray `redesign-pipeline` link from `~/.codex/skills`. Re-enable the disables recorded in `discovery.json`. Then `--check` must report no Codex disable or duplicate.
+6. **Codex.** Remove the snapshot links and the stray `redesign-pipeline` link from `~/.codex/skills`. Re-enable the disables recorded in `discovery.json`. Then `--check` must report no Codex duplicate, and the operator confirms by hand that `config.toml` disables no managed skill.
 7. **Antigravity.** Repoint the CLI-specific alias to `~/.agents/skills`. Confirm the configuration alias resolves there too.
 8. **Verify in fresh sessions** of Claude, Codex, Antigravity CLI (and the App where used) and Gemini CLI where installed. Each must load from the checkout at `REF`: one ordinary skill, `implement-architecture-slice`, `dev-journal`, `append-dev-journal` and one vendored skill. The wrapper's relative reference must resolve. The operator runs `dev-journal agent --profile "$PROFILE" repository resolve --remote <skills remote>` read-only and records the selected repository.
 9. **Rollback** on any failure: remove the new `~/.agents` folder, restow `agents` folded, and restore the Claude, Codex and Antigravity entries and `config.toml` from the inventory. Pointing back at the known snapshot is valid temporary recovery. Keep `~/.local/share/dev-journal/skill-releases/` until every host has passed step 8.
@@ -227,3 +229,5 @@ The trial covers discovery and planning only, with no PR, merge or journal closu
   - a guard for metadata-named skills
 
   Rejected: an empty tracked `patches/` (git cannot track it), allowing `--check` from a linked worktree, and small duplication smells.
+- RAS review of PR #54, round 1 (`20261210T004850-4336b9386af5345e73c7268d` at `e1324ef`): 16 clusters, all accepted `fix-now` (part of C-001 rejected: hidden folders stay unmanaged) and fixed at `3596bee`, `40669a5` and `c95a7fa`.
+- RAS replacement review, round 2 (`20261210T011410-a3aa95cd026ca74600905303` at `c95a7fa`): 13 clusters. Seven showed round-1 fixes were incomplete at the same rule and owner: Codex config reading (a home-made TOML reader, which the shared loop treats as a design stop), keeping out of `~/.codex/skills`, vendor refresh safety, and stale-link removal. The loop stopped without fixing. Revision 3 narrows each part as above, and the rest are folded in: `_shared` required, notices and patches validated, download failures caught. Deferred: Git settings such as line-ending conversion altering an export (C-001, low). The revised contract gets a fresh bounded review.
