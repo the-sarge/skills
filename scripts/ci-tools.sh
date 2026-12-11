@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Pinned tools that `task check` needs and the hosted runner images lack:
-# actionlint (standardize-github-ci/scripts/test-skill.sh lints its fixtures) and
-# ripgrep (test-skill.sh calls rg). The standard allows one run step per job, so
-# the Taskfile installs them, not the workflow.
+# actionlint (standardize-github-ci/scripts/test-skill.sh lints its fixtures),
+# ripgrep (test-skill.sh calls rg) and mikefarah yq v4 (the _shared mq suites read YAML
+# with it). The standard allows one run step per job, so the Taskfile installs them,
+# not the workflow.
 #
 # Usage:
 #   ci-tools.sh path ROOT     print the PATH prefix: one version-keyed directory per tool
@@ -23,6 +24,7 @@ set -euo pipefail
 
 actionlint_version=1.7.12
 ripgrep_version=16.0.0
+yq_version=4.54.3
 
 usage() {
   printf 'usage: ci-tools.sh path|install ROOT\n' >&2
@@ -39,7 +41,7 @@ tool_dir() { # tool version
 
 case "$mode" in
   path)
-    printf '%s:%s\n' "$(tool_dir actionlint "$actionlint_version")" "$(tool_dir ripgrep "$ripgrep_version")"
+    printf '%s:%s:%s\n' "$(tool_dir actionlint "$actionlint_version")" "$(tool_dir ripgrep "$ripgrep_version")" "$(tool_dir yq "$yq_version")"
     exit 0
     ;;
   install) ;;
@@ -167,8 +169,10 @@ fetch() {
 }
 
 al_url='' al_sum='' al_bin='' rg_url='' rg_sum='' rg_member='' rg_bin=''
+yq_url='' yq_sum='' yq_member='' yq_bin=''
 al_base="https://github.com/rhysd/actionlint/releases/download/v$actionlint_version"
 rg_base="https://github.com/BurntSushi/ripgrep/releases/download/$ripgrep_version"
+yq_base="https://github.com/mikefarah/yq/releases/download/v$yq_version"
 case "$platform" in
   linux_x86_64)
     al_url="$al_base/actionlint_${actionlint_version}_linux_amd64.tar.gz"
@@ -178,6 +182,10 @@ case "$platform" in
     rg_url="$rg_base/ripgrep-$ripgrep_version-x86_64-unknown-linux-musl.tar.gz"
     rg_sum=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
     rg_bin=a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613
+    yq_member=./yq_linux_amd64
+    yq_url="$yq_base/yq_linux_amd64.tar.gz"
+    yq_sum=09a25baa0e136b8633949e03117fc82cb9e50d10910f988ef17a1305539ebce4
+    yq_bin=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
     ;;
   darwin_arm64)
     al_url="$al_base/actionlint_${actionlint_version}_darwin_arm64.tar.gz"
@@ -187,8 +195,13 @@ case "$platform" in
     rg_url="$rg_base/ripgrep-$ripgrep_version-aarch64-apple-darwin.tar.gz"
     rg_sum=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1
     rg_bin=de3a7aa933fb5f2ddfcbf6043b4276fe59d0df08bc91d9003e64050e834e4b24
+    yq_member=./yq_darwin_arm64
+    yq_url="$yq_base/yq_darwin_arm64.tar.gz"
+    yq_sum=153069933ca07d6a3a2212641a4393f198aea0c7bfc7418a4a9d11445792cd6d
+    yq_bin=a2aebb93b5bdcb61bb76f630e42a0ef6a3ee10842a6516cd7b9e4080786ec593
     ;;
 esac
 
 ensure actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint "$al_bin"
 ensure ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member" "$rg_bin"
+ensure yq "$yq_version" yq "yq (https://github.com/mikefarah/yq/) version v$yq_version" "$yq_url" "$yq_sum" "$yq_member" "$yq_bin"
