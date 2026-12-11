@@ -1,0 +1,533 @@
+# mutation checkout_repository: checkout reads another repository
+name: ci
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  ci-required:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-linux-amd64-xlarge' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          version: 3.53.1
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Workflow contract
+        if: ${{ github.event_name == 'merge_group' }}
+        run: go -C scripts/ci-workflow-contract run . "$GITHUB_WORKSPACE"
+      - name: Queue policy
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MQ_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        run: ./scripts/ci-queue-policy.sh group
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci
+
+  ci-native-linux-arm64:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-linux-container' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          version: 3.53.1
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci-native-linux-arm64
+
+  ci-native-macos-arm64:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-macos-arm64-small' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      # Only hosted macOS lanes opt in to the tests that use the Keychain or a signing identity (#2399).
+      GRIDCAST_TEST_KEYCHAIN: '1'
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          version: 3.53.1
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci-native-macos-arm64
+
+  ci-native-windows:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-windows-amd64' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      # Require the exact Task version baked into the promoted image.
+      - name: Set up Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: powershell
+        run: ./scripts/ci-setup-windows-task.ps1
+      # Require full Git and its Unix utilities from the promoted image.
+      - name: Set up Git for Windows
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: powershell
+        run: ./scripts/ci-setup-windows-git.ps1
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci-native-windows
+
+  ci-desktop-web:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-linux-container' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+          repository: GridCastIO/gridcast
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          version: 3.53.1
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci-desktop-web
+
+  ci-desktop-macos:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-macos-arm64-small' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      # Only hosted macOS lanes opt in to the tests that use the Keychain or a signing identity (#2399).
+      GRIDCAST_TEST_KEYCHAIN: '1'
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          version: 3.53.1
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci-desktop-macos
+
+  ci-desktop-windows:
+    if: ${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-windows-amd64' }}
+    timeout-minutes: 60
+    env:
+      CI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      GOTOOLCHAIN: local
+      GOPRIVATE: github.com/GridSwarm/*,github.com/GrainBin/*
+      GONOSUMDB: github.com/GridSwarm/*,github.com/GrainBin/*
+      CODEMUX_DEPLOY_KEY: ${{ secrets.CODEMUX_DEPLOY_KEY }}
+      WIREMUX_DEPLOY_KEY: ${{ secrets.WIREMUX_DEPLOY_KEY }}
+      WELLSPRING_DEPLOY_KEY: ${{ secrets.WELLSPRING_DEPLOY_KEY }}
+      RAPTORQ_DEPLOY_KEY: ${{ secrets.RAPTORQ_DEPLOY_KEY }}
+    steps:
+      - name: Placeholder
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Merge-queue placeholder: the body of the `Placeholder` step of every lane job in
+          # the merge-queue variant of ci.yml, inlined there verbatim without this first line.
+          # It runs on pull_request events to the default branch while vars.MERGE_QUEUE is
+          # on, before checkout, and passes only while the merge queue is really in force: it
+          # fetches the base revision's vendored scripts/ci-queue-policy.sh through the
+          # contents API and runs its `placeholder` check, which compares the live branch
+          # rules with the active policy at the base. A missing input or failed read fails
+          # the step, which blocks both admission and a direct merge.
+          # Inputs, all set by GitHub Actions: GH_TOKEN (the step env), GITHUB_REPOSITORY,
+          # GITHUB_EVENT_PATH (its .pull_request.base.sha) and GITHUB_BASE_REF.
+          set -euo pipefail
+          fail() {
+            printf 'ci-queue-placeholder: %s\n' "$*"
+            exit 1
+          }
+          unset GH_HOST GH_REPO
+          [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+          [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
+          [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
+          base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
+          [[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
+            fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
+          MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        with:
+          go-version: '1.27.4'
+          cache: false
+      # Require the exact Task version baked into the promoted image.
+      - name: Set up Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: powershell
+        run: ./scripts/ci-setup-windows-task.ps1
+      # Require full Git and its Unix utilities from the promoted image.
+      - name: Set up Git for Windows
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: powershell
+        run: ./scripts/ci-setup-windows-git.ps1
+      - name: Report tool versions
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        shell: bash
+        run: |
+          go version
+          task --version
+      - name: Task
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') }}
+        run: task ci-desktop-windows

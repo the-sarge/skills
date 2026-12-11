@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "required_checks": ["ci-required", "ci-native-linux-arm64", "ci-native-macos-arm64", "ci-native-windows", "ci-desktop-web", "ci-desktop-macos", "ci-desktop-windows"],
+  "task_map": {"ci-required": "task ci"},
+  "check_integration_id": 15368,
+  "placeholder_label": "gridcast-garm-linux-container",
+  "workflow_contract_run": "go -C scripts/ci-workflow-contract run . \"$GITHUB_WORKSPACE\"",
+  "placeholder_sha256": "c5d020ae2502b77201d524d9b2cccf58489466014306814fc334e57c01178fc6",
+  "job_env": {
+    "GOTOOLCHAIN": "local",
+    "GOPRIVATE": "github.com/GridSwarm/*,github.com/GrainBin/*",
+    "GONOSUMDB": "github.com/GridSwarm/*,github.com/GrainBin/*",
+    "CODEMUX_DEPLOY_KEY": "${{ secrets.CODEMUX_DEPLOY_KEY }}",
+    "WIREMUX_DEPLOY_KEY": "${{ secrets.WIREMUX_DEPLOY_KEY }}",
+    "WELLSPRING_DEPLOY_KEY": "${{ secrets.WELLSPRING_DEPLOY_KEY }}",
+    "RAPTORQ_DEPLOY_KEY": "${{ secrets.RAPTORQ_DEPLOY_KEY }}"
+  },
+  "lanes": {
+    "ci-required": {"runs_on": "gridcast-garm-linux-amd64-xlarge", "timeout_minutes": 60, "setup": "unix"},
+    "ci-native-linux-arm64": {"runs_on": "gridcast-garm-linux-container", "timeout_minutes": 60, "setup": "unix"},
+    "ci-native-macos-arm64": {"runs_on": "gridcast-garm-macos-arm64-small", "timeout_minutes": 60, "setup": "unix", "env": {"GRIDCAST_TEST_KEYCHAIN": "1"}},
+    "ci-native-windows": {"runs_on": "gridcast-garm-windows-amd64", "timeout_minutes": 60, "setup": "windows"},
+    "ci-desktop-web": {"runs_on": "gridcast-garm-linux-container", "timeout_minutes": 60, "setup": "unix"},
+    "ci-desktop-macos": {"runs_on": "gridcast-garm-macos-arm64-small", "timeout_minutes": 60, "setup": "unix", "env": {"GRIDCAST_TEST_KEYCHAIN": "1"}},
+    "ci-desktop-windows": {"runs_on": "gridcast-garm-windows-amd64", "timeout_minutes": 60, "setup": "windows"}
+  },
+  "merge_queue": {"merge_method": "SQUASH", "grouping_strategy": "ALLGREEN", "max_entries_to_build": 1, "min_entries_to_merge": 1, "max_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0, "check_response_timeout_minutes": 180},
+  "queue_mode": {"strict_required_status_checks_policy": false},
+  "direct_mode": {"strict_required_status_checks_policy": true},
+  "pull_request": {"allowed_merge_methods": ["squash"]},
+  "protections": ["deletion", "non_fast_forward", "pull_request"],
+  "bypass_actors": [],
+  "repository": {"allow_auto_merge": false, "allow_forking": false},
+  "dormant_baseline": {
+    "required_checks": [
+      {"context": "ci-required", "integration_id": 15368},
+      {"context": "ci-native-linux-arm64", "integration_id": 15368},
+      {"context": "ci-native-macos-arm64", "integration_id": 15368},
+      {"context": "ci-native-windows", "integration_id": 15368}
+    ],
+    "strict_required_status_checks_policy": true,
+    "protections": ["deletion", "non_fast_forward", "pull_request"],
+    "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+    "repository": {"allow_auto_merge": false, "allow_forking": false}
+  }
+}

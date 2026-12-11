@@ -9,7 +9,18 @@
 #   wait      0 merged; 10 removed; 16 withdrawn; 11 closed; 12 superseded;
 #             13 merged-unverified; 20 indeterminate; 2 usage
 #   status    0 report printed; 20 unreadable; 2 usage
-# Exit 2 also covers a missing required tool (gh, jq, git) or an unresolvable repository.
+# Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq)
+# or an unresolvable repository.
+#
+# mq shape <workflow-file> --policy <policy-file> [--others <dir>]
+#   Checks a merge-queue variant ci.yml against a version-1 policy (schema, rules
+#   normalization and placeholder digest: ../ci-queue/policy.sh, sourced, the one copy
+#   shared with the in-run checks). Local only: reads no network and needs only jq and
+#   mikefarah yq v4. The workflow is parsed once to JSON (yq) and every check is a jq
+#   check on that JSON. Prints one line per deviation and exits 15, or exits 0 silently;
+#   exits 2 on a usage error, an invalid policy or an unsupported parser. With --others,
+#   no other *.yml/*.yaml file in <dir> (the checked file itself is skipped) may have a
+#   merge_group trigger or a job whose ID or name is a required check.
 #
 # Building blocks for the commands:
 #   gh_call <out-var> api <gh api args...>
@@ -62,8 +73,11 @@ Commands:
   wait       follow an admitted attempt to its outcome
   status     report the queue, or one attempt
 
+Usage of shape: mq shape <workflow-file> --policy <policy-file> [--others <dir>]
+
 Without --repo, the repository comes from the checkout's origin remote.
-Exit 2 means a usage error, a missing tool (gh, jq, git) or an unresolvable repository.
+Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
+yq) or an unresolvable repository.
 EOF
   printf '%s' "$text"
 }
@@ -233,8 +247,277 @@ mq_sleep() { # <seconds>
   if [ -n "${MQ_TEST_CALLS:-}" ]; then printf 'sleep %s\n' "$s" >>"$MQ_TEST_CALLS"; fi
 }
 
+# --- the canonical in-run scripts' library ------------------------------------------
+# Sources ../ci-queue/policy.sh (beside this file's directory): the version-1 schema
+# (ciq_schema_errors), the rules normalization (ciq_rules_mismatches) and the
+# placeholder digest (ciq_placeholder_digest, ciq_sha256).
+mq_load_ciq() {
+  local src=${BASH_SOURCE[0]} dir
+  case $src in */*) dir=${src%/*} ;; *) dir=. ;; esac
+  dir=$(cd "$dir" && pwd -P) || die 2 "cannot resolve the directory of mq"
+  MQ_CIQ_POLICY="${dir%/*}/ci-queue/policy.sh"
+  [ -f "$MQ_CIQ_POLICY" ] || die 2 "cannot find $MQ_CIQ_POLICY (the shared ci-queue library)"
+  # shellcheck source=SCRIPTDIR/../ci-queue/policy.sh
+  . "$MQ_CIQ_POLICY"
+}
+
+mq_abspath() { # <out-var> <path>: absolute, with the directory's symlinks resolved
+  local _ma_d _ma_b
+  case $2 in
+    */*) _ma_d=${2%/*} _ma_b=${2##*/} ;;
+    *) _ma_d=. _ma_b=$2 ;;
+  esac
+  _ma_d=$(cd "${_ma_d:-/}" && pwd -P) || return 1
+  printf -v "$1" '%s/%s' "$_ma_d" "$_ma_b"
+}
+
+# --- shape --------------------------------------------------------------------------
+# The canonical job shape. Input: the workflow as JSON. Arguments: $p (slurped policy),
+# $d (slurped map "<job>#<step index>" -> SHA-256 of that Placeholder step's run).
+IFS= read -r -d '' MQ_SHAPE_JQ <<'JQ' || true
+$p[0] as $p | $d[0] as $d |
+def P: "github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on'";
+def ON: "${{ \(P) }}";
+def OFF: "${{ !(\(P)) }}";
+def GROUP: "${{ github.event_name == 'merge_group' }}";
+def JOB_GUARD: "${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}";
+def CONCURRENCY: "ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}";
+def PR_TYPES: ["opened", "synchronize", "reopened", "ready_for_review"];
+def slabel:
+  if type != "object" then "invalid step"
+  elif (.uses | type) == "string" then .uses | sub("@.*$"; "")
+  elif (.name | type) == "string" then .name
+  else "unnamed step" end;
+def wlabel: if (.uses | type) == "object" then .uses["$pinned"] else .name end;
+def at($path; $k): if $path == "" then $k else "\($path).\($k)" end;
+# cmp(want; got; path; digest): one string per difference. Wanted values are literal,
+# except {"$any": true} (a non-empty string), {"$pinned": "<action>"} (the action at a
+# full commit SHA) and {"$sha256": "<hex>"} (a run body with that digest).
+def cmp($w; $g; $path; $dig):
+  if ($w | type) == "object" and ($w | has("$any")) then
+    if ($g | type) == "string" and ($g | length) > 0 then empty
+    else "\($path): got \($g | tojson), want a non-empty string" end
+  elif ($w | type) == "object" and ($w | has("$pinned")) then
+    if ($g | type) == "string" and ($g | test("^" + $w["$pinned"] + "@[0-9a-f]{40}$")) then empty
+    else "\($path): got \($g | tojson), want \($w["$pinned"])@<40-hex commit SHA>" end
+  elif ($w | type) == "object" and ($w | has("$sha256")) then
+    if ($g | type) == "string" and $dig == $w["$sha256"] then empty
+    else "\($path): sha256 differs from placeholder_sha256: got \($dig // "none"), want \($w["$sha256"])" end
+  elif ($w | type) == "object" then
+    if ($g | type) != "object" then "\($path): got \($g | tojson), want a mapping"
+    else
+      ($w | keys) as $wk | ($g | keys) as $gk
+      | ($gk - $wk | .[] | "\(at($path; .)) not allowed"),
+        ($wk - $gk | .[] | "missing \(at($path; .))"),
+        ($wk[] as $k | select($gk | index($k)) | cmp($w[$k]; $g[$k]; at($path; $k); $dig))
+    end
+  elif $g == $w then empty
+  else "\($path): got \($g | tojson), want \($w | tojson)" end;
+def want_steps($id; $lane):
+  [{name: "Placeholder", if: ON, env: {GH_TOKEN: "${{ github.token }}"}, run: {"$sha256": $p.placeholder_sha256}},
+   {uses: {"$pinned": "actions/checkout"}, if: OFF, with: {"fetch-depth": 0}},
+   {uses: {"$pinned": "actions/setup-go"}, if: OFF, with: {"go-version": {"$any": true}, cache: false}}]
+  + (if $lane.setup == "windows" then
+       [{name: "Set up Task", if: OFF, shell: "powershell", run: "./scripts/ci-setup-windows-task.ps1"},
+        {name: "Set up Git for Windows", if: OFF, shell: "powershell", run: "./scripts/ci-setup-windows-git.ps1"}]
+     else
+       [{uses: {"$pinned": "arduino/setup-task"}, if: OFF,
+         with: {version: {"$any": true}, "repo-token": "${{ secrets.GITHUB_TOKEN }}"}}]
+     end)
+  + [{name: "Report tool versions", if: OFF, shell: "bash", run: "go version\ntask --version\n"}]
+  + (if $id == "ci-required" then
+       [{name: "Workflow contract", if: GROUP, run: $p.workflow_contract_run},
+        {name: "Queue policy", if: GROUP, run: "./scripts/ci-queue-policy.sh group",
+         env: {GH_TOKEN: "${{ github.token }}", MQ_BASE_SHA: "${{ github.event.merge_group.base_sha }}",
+               MQ_BASE_REF: "${{ github.event.merge_group.base_ref }}"}}]
+     else [] end)
+  + [{name: "Task", if: OFF, run: ($p.task_map[$id] // "task \($id)")}];
+def step_problems($id; $want; $got):
+  if ($got | type) != "array" then "steps: got \($got | tojson), want a list"
+  else
+    ($want | map(wlabel)) as $wl
+    | ($got | map(slabel)) as $gl
+    | [range(0; $wl | length) as $i | {w: $i, g: ([range(0; $gl | length) | select($gl[.] == $wl[$i])] | .[0])}] as $pairs
+    | [$pairs[] | .g | select(. != null)] as $matched
+    | ($pairs[] | select(.g == null) | "missing step \($wl[.w])"),
+      (range(0; $gl | length) as $k | select(($matched | index($k)) == null) | "unexpected step \($gl[$k]) (step \($k + 1))"),
+      (if ($gl | length) > 0 and $gl[0] != "Placeholder" then "first step is \($gl[0]), want Placeholder" else empty end),
+      (if $matched != ($matched | sort) then "steps out of order: \([$matched | sort | .[] | $gl[.]] | join(", "))" else empty end),
+      (if ([$gl[] | select(. == "actions/checkout")] | length) > 1 then "second checkout" else empty end),
+      ($pairs[] | select(.g != null) | . as $m
+        | cmp($want[$m.w]; $got[$m.g]; ""; $d["\($id)#\($m.g)"]) | "step \($wl[$m.w]): \(.)")
+  end;
+def job_problems($id; $lane; $job):
+  (if ($job | type) != "object" then "got \($job | tojson), want a mapping"
+   else
+     ($job | keys - ["if", "runs-on", "timeout-minutes", "env", "steps", "name"] | .[] | "\(.) not allowed"),
+     (["if", "runs-on", "timeout-minutes", "env", "steps"] - ($job | keys) | .[] | "missing \(.)"),
+     (if ($job | has("name")) and $job.name != $id then "name: got \($job.name | tojson), want \($id | tojson)" else empty end),
+     (if $job | has("if") then cmp(JOB_GUARD; $job.if; "if"; null) else empty end),
+     (if $job | has("runs-on")
+      then cmp("${{ (\(P)) && '\($p.placeholder_label)' || '\($lane.runs_on)' }}"; $job["runs-on"]; "runs-on"; null)
+      else empty end),
+     (if $job | has("timeout-minutes") then cmp($lane.timeout_minutes; $job["timeout-minutes"]; "timeout-minutes"; null) else empty end),
+     (if $job | has("env")
+      then cmp({CI_BASE_SHA: "${{ github.event.merge_group.base_sha }}"} + $p.job_env + ($lane.env // {}); $job.env; "env"; null)
+      else empty end),
+     (if $job | has("steps") then step_problems($id; want_steps($id; $lane); $job.steps) else empty end)
+   end) | "job \($id): \(.)";
+# Lanes share one pinned checkout and toolchain setup: the first lane in policy order
+# that has a step sets it for the others.
+def setup_consistency($jobs):
+  ["actions/checkout", "actions/setup-go", "arduino/setup-task"][] as $l
+  | [$p.required_checks[] as $id | $jobs[$id] | objects | .steps | arrays
+      | map(select(slabel == $l)) | .[0] | select(. != null) | {id: $id, step: .}] as $found
+  | select(($found | length) > 1)
+  | $found[0] as $first
+  | $found[1:][] | select(.step != $first.step) | "job \(.id): step \($l) differs from job \($first.id)";
+def policy_problems:
+  (if ($p.required_checks | index("ci-required")) == null then "policy: required_checks lacks ci-required" else empty end),
+  (if $p.task_map["ci-required"] != "task ci"
+   then "policy: task_map maps ci-required to \($p.task_map["ci-required"] | tojson), want \"task ci\"" else empty end);
+def workflow_problems:
+  (keys - ["name", "on", "concurrency", "permissions", "jobs"] | .[] | "workflow: \(.) not allowed"),
+  (["on", "concurrency", "permissions", "jobs"] - keys | .[] | "workflow: missing \(.)"),
+  (if has("on") then
+     .on as $on
+     | if ($on | type) != "object" then "workflow: on: got \($on | tojson), want a mapping of pull_request and merge_group"
+       else
+         ($on | keys - ["pull_request", "merge_group"] | .[] | "workflow: on: unexpected trigger \(.)"),
+         (["pull_request", "merge_group"] - ($on | keys) | .[] | "workflow: on: missing trigger \(.)"),
+         (if ($on | has("pull_request")) and (($on.pull_request | type) != "object" or ($on.pull_request | keys) != ["types"]
+               or ($on.pull_request.types | type) != "array" or ($on.pull_request.types | sort) != (PR_TYPES | sort))
+          then "workflow: on.pull_request: got \($on.pull_request | tojson), want {\"types\":\(PR_TYPES | tojson)}" else empty end),
+         (if ($on | has("merge_group")) and $on.merge_group != null
+          then "workflow: on.merge_group: got \($on.merge_group | tojson), want no settings" else empty end)
+       end
+   else empty end),
+  (if has("concurrency") then cmp({group: CONCURRENCY, "cancel-in-progress": true}; .concurrency; "concurrency"; null) | "workflow: \(.)"
+   else empty end),
+  (if has("permissions") then cmp({contents: "read"}; .permissions; "permissions"; null) | "workflow: \(.)" else empty end),
+  (if has("jobs") then
+     .jobs as $jobs
+     | if ($jobs | type) != "object" then "workflow: jobs: want a mapping"
+       else
+         ($p.required_checks - ($jobs | keys) | .[] | "workflow: missing job \(.)"),
+         (($jobs | keys) - $p.required_checks | .[] | "workflow: unexpected job \(.)"),
+         ($p.required_checks[] as $id | select($jobs | has($id)) | job_problems($id; $p.lanes[$id]; $jobs[$id])),
+         setup_consistency($jobs)
+       end
+   else empty end);
+policy_problems,
+(if type != "object" then "workflow: not a mapping" else workflow_problems end)
+JQ
+
+# Another workflow in --others. Arguments: $names (required checks), $file (its name).
+IFS= read -r -d '' MQ_OTHERS_JQ <<'JQ' || true
+def has_merge_group:
+  .on | if type == "string" then . == "merge_group"
+        elif type == "array" then any(.[]; . == "merge_group")
+        elif type == "object" then has("merge_group")
+        else false end;
+if type != "object" then empty
+else
+  (if has_merge_group then "others \($file): merge_group trigger" else empty end),
+  (.jobs | objects | to_entries[]
+    | (.key as $k | if ($names | index($k)) then "others \($file): job ID \($k) is a required check name" else empty end),
+      (if (.value | type) == "object" and (.value.name | type) == "string" and (.value.name as $n | $names | index($n))
+       then "others \($file): job \(.key) name \(.value.name) is a required check name" else empty end))
+end
+JQ
+
+# shape_probe_yq: exits 2 unless yq is mikefarah v4 and reads an `on:` key as "on".
+shape_probe_yq() {
+  local v out
+  v=$(yq --version 2>/dev/null) || die 2 "shape: unsupported parser: yq --version failed"
+  case $v in
+    *mikefarah*' version v4.'*) ;;
+    *) die 2 "shape: unsupported parser: want mikefarah yq v4, got: $v" ;;
+  esac
+  out=$(printf 'on:\n  pull_request:\n    types: [opened]\n' | yq -o=json 'explode(.)' - 2>/dev/null | jq -c . 2>/dev/null) || out=
+  [ "$out" = '{"on":{"pull_request":{"types":["opened"]}}}' ] ||
+    die 2 "shape: unsupported parser: yq reads an on: key as ${out:-nothing}"
+}
+
+# shape_json <yaml-file> <json-out>: one YAML document as JSON (aliases expanded).
+shape_json() {
+  yq -o=json 'explode(.)' "$1" 2>/dev/null >"$2.raw" || return 1
+  jq -s 'if length == 1 then .[0] elif length == 0 then null else error("several documents") end' "$2.raw" >"$2" 2>/dev/null
+}
+
+cmd_shape() {
+  local wf='' policy='' others='' tmp errors line f abs wf_abs j i
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --policy | --others)
+        [ $# -ge 2 ] || die 2 "shape: $1 needs a value"
+        if [ "$1" = --policy ]; then policy=$2; else others=$2; fi
+        shift 2
+        ;;
+      --policy=*) policy=${1#*=}; shift ;;
+      --others=*) others=${1#*=}; shift ;;
+      -*) die 2 "shape: unknown option $1" ;;
+      *)
+        [ -z "$wf" ] || die 2 "shape: one workflow file only"
+        wf=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$wf" ] || die 2 "shape: name the workflow file: mq shape <workflow-file> --policy <policy-file> [--others <dir>]"
+  [ -n "$policy" ] || die 2 "shape: --policy <policy-file> is required"
+  [ -f "$wf" ] || die 2 "shape: no such workflow file: $wf"
+  [ -f "$policy" ] || die 2 "shape: no such policy file: $policy"
+  [ -z "$others" ] || [ -d "$others" ] || die 2 "shape: no such directory: $others"
+  mq_load_ciq
+  shape_probe_yq
+  errors=$(ciq_schema_errors "$policy") || die 2 "shape: cannot check the policy $policy"
+  if [ -n "$errors" ]; then
+    printf 'mq: shape: %s is not a valid version-1 policy:\n' "$policy" >&2
+    while IFS= read -r line; do printf '  %s\n' "$line" >&2; done <<<"$errors"
+    exit 2
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "shape: cannot create a temporary directory"
+  : >"$tmp/out"
+  : >"$tmp/digests"
+  if shape_json "$wf" "$tmp/wf.json"; then
+    # SHA-256 of every Placeholder step's run body, keyed "<job>#<step index>".
+    while IFS=$'\t' read -r j i; do
+      [ -n "$j" ] || continue
+      printf '%s#%s\t%s\n' "$j" "$i" \
+        "$(jq -j --arg j "$j" --argjson i "$i" '.jobs[$j].steps[$i].run' "$tmp/wf.json" | ciq_sha256)" >>"$tmp/digests"
+    done < <(jq -r '.jobs? | objects | to_entries[] | .key as $j | .value | objects | .steps | arrays | to_entries[]
+      | select((.value | type) == "object" and (.value.uses | type) != "string" and .value.name == "Placeholder"
+        and (.value.run | type) == "string") | "\($j)\t\(.key)"' "$tmp/wf.json")
+    jq -Rn '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' <"$tmp/digests" >"$tmp/digests.json"
+    jq -r --slurpfile p "$policy" --slurpfile d "$tmp/digests.json" "$MQ_SHAPE_JQ" "$tmp/wf.json" >>"$tmp/out" ||
+      { rm -rf "$tmp"; die 2 "shape: cannot check $wf"; }
+  else
+    printf 'workflow: cannot parse as YAML\n' >>"$tmp/out"
+  fi
+  if [ -n "$others" ]; then
+    mq_abspath wf_abs "$wf" || wf_abs=
+    for f in "$others"/*.yml "$others"/*.yaml; do
+      [ -f "$f" ] || continue
+      mq_abspath abs "$f" || abs=$f
+      [ "$abs" != "$wf_abs" ] || continue
+      if shape_json "$f" "$tmp/other.json"; then
+        jq -r --argjson names "$(jq -c .required_checks "$policy")" --arg file "${f##*/}" "$MQ_OTHERS_JQ" \
+          "$tmp/other.json" >>"$tmp/out" || { rm -rf "$tmp"; die 2 "shape: cannot check $f"; }
+      else
+        printf 'others %s: cannot parse as YAML\n' "${f##*/}" >>"$tmp/out"
+      fi
+    done
+  fi
+  if [ -s "$tmp/out" ]; then
+    while IFS= read -r line; do printf '%s\n' "$line"; done <"$tmp/out"
+    rm -rf "$tmp"
+    exit 15
+  fi
+  rm -rf "$tmp"
+}
+
 # --- commands ---------------------------------------------------------------------
-cmd_shape() { die 2 "shape: not implemented"; }
 cmd_mode() { die 2 "mode: not implemented"; }
 cmd_evidence() { die 2 "evidence: not implemented"; }
 cmd_enqueue() { die 2 "enqueue: not implemented"; }
@@ -263,7 +546,8 @@ main() {
       exit 0
       ;;
   esac
-  require_tools gh jq git
+  # shape is local: it reads no network and no checkout.
+  if [ "$cmd" = shape ]; then require_tools jq yq; else require_tools gh jq git; fi
   "cmd_$cmd" "$@"
 }
 

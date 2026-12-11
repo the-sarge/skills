@@ -210,7 +210,7 @@ run_scenario usage_help 0 '^usage: mq ' -- --help
 run_scenario usage_help_short 0 '^usage: mq ' -- -h
 run_scenario usage_help_word 0 '^usage: mq ' -- help
 run_scenario usage_subcommand_help 0 '^usage: mq ' -- enqueue --help
-for sub in shape mode evidence enqueue wait status; do
+for sub in mode evidence enqueue wait status; do
   run_scenario -e "^mq: $sub: not implemented" "stub_$sub" 2 '^$' -- "$sub"
 done
 
@@ -335,6 +335,103 @@ run_scenario -s -e 'MQ_TEST_NOW' fake_clock_requires_seed 2 '^$' -- 'unset MQ_TE
 run_scenario -s -e 'whole number of seconds' sleep_rejects_non_integer 2 '^$' -- 'mq_sleep 1.5; echo reached'
 run_scenario -s real_clock_now 0 '^close$' -- \
   'unset MQ_SLEEP; a=$(now); b=$(date +%s); if [ $((b - a)) -ge 0 ] && [ $((b - a)) -le 5 ]; then echo close; fi'
+
+# --- mq shape ------------------------------------------------------------------------
+shape="$data/shape"
+canonical="$shape/canonical.yml"
+mutations="$shape/mutations"
+example="$data/policy.example.json"
+# ere_quote <text>: an ERE matching <text> literally (builtins only: BSD and GNU sed
+# disagree on backslashes inside bracket expressions).
+ere_quote() {
+  local s=$1 out='' c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      \\ | '[' | '.' | '*' | '^' | '$' | '+' | '?' | '(' | ')' | '{' | '|') out="$out\\$c" ;;
+      *) out="$out$c" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+run_scenario shape_canonical_ok 0 '^$' -- shape "$canonical" --policy "$example"
+# --others may hold the checked file itself and workflows that stay out of the queue.
+mkdir -p "$t/wf-clean"
+cp "$canonical" "$t/wf-clean/ci.yml"
+printf 'name: nightly\non:\n  schedule:\n    - cron: "0 3 * * *"\njobs:\n  fuzz:\n    name: fuzz\n    runs-on: ubuntu-latest\n    steps:\n      - run: task nightly\n' >"$t/wf-clean/nightly.yaml"
+run_scenario shape_canonical_with_others_ok 0 '^$' -- shape "$t/wf-clean/ci.yml" --policy "$example" --others "$t/wf-clean"
+
+# The shared mutation corpus (GridCast's validator copies it): every file is listed in
+# expect.tsv with the start of a deviation line mq shape must print for it, and exits 15.
+while IFS= read -r f; do
+  f=${f##*/}
+  [ "$f" = expect.tsv ] && continue
+  if ! grep -qxF -- "$f" < <(cut -f1 "$mutations/expect.tsv"); then not_ok "shape corpus: $f is not listed in expect.tsv"; fi
+done < <(find "$mutations" -type f | LC_ALL=C sort)
+while IFS=$'\t' read -r f line; do
+  case $f in '' | '#'*) continue ;; esac
+  name=${f%%.*}
+  [ -f "$mutations/$f" ] || { not_ok "shape corpus: expect.tsv lists missing file $f"; continue; }
+  case $f in
+    *.others.yml)
+      mkdir -p "$t/others/$name"
+      cp "$canonical" "$t/others/$name/ci.yml"
+      cp "$mutations/$f" "$t/others/$name/$f"
+      set -- shape "$t/others/$name/ci.yml" --policy "$example" --others "$t/others/$name"
+      ;;
+    *.policy.json) set -- shape "$canonical" --policy "$mutations/$f" ;;
+    *.yml) set -- shape "$mutations/$f" --policy "$example" ;;
+    *) harness_bug "shape corpus: unknown mutation kind $f" ;;
+  esac
+  re="^$(ere_quote "$line")"
+  # The quoted pattern must match its own line and be more than an anchor.
+  if [ "$re" = '^' ] || ! grep -Eq -- "$re" <<<"$line"; then harness_bug "shape corpus: cannot quote: $line"; fi
+  run_scenario "shape_$name" 15 "$re" -- "$@"
+done <"$mutations/expect.tsv"
+set --
+
+# Only jq and yq (plus the coreutils mq uses) are needed: no gh, no git.
+mkdir -p "$t/path-shape" "$t/path-shape-no-yq"
+for tool in jq yq mktemp rm tail cut cat sha256sum shasum; do
+  if p=$(command -v "$tool"); then
+    ln -s "$p" "$t/path-shape/$tool"
+    [ "$tool" = yq ] || ln -s "$p" "$t/path-shape-no-yq/$tool"
+  fi
+done
+run_scenario -p "$t/path-shape" shape_needs_only_jq_and_yq 0 '^$' -- shape "$canonical" --policy "$example"
+run_scenario -p "$t/path-shape-no-yq" -e '^mq: required tool not found: yq$' shape_requires_yq 2 '^$' -- \
+  shape "$canonical" --policy "$example"
+# A parser that turns the `on:` key into boolean true, and a yq that is not mikefarah v4.
+mkdir -p "$t/yq-on-true" "$t/yq-python"
+printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) echo "{\\"true\\":{\\"pull_request\\":{\\"types\\":[\\"opened\\"]}}}" ;; esac\n' >"$t/yq-on-true/yq"
+printf '#!/bin/sh\necho "yq 3.4.3"\n' >"$t/yq-python/yq"
+chmod +x "$t/yq-on-true/yq" "$t/yq-python/yq"
+run_scenario -p "$t/yq-on-true:$PATH" -e 'unsupported parser' yq_misparses_on_key 2 '^$' -- shape "$canonical" --policy "$example"
+run_scenario -p "$t/yq-python:$PATH" -e 'unsupported parser' shape_yq_not_mikefarah_v4 2 '^$' -- shape "$canonical" --policy "$example"
+
+run_scenario -e '^mq: shape: ' shape_usage_no_policy 2 '^$' -- shape "$canonical"
+run_scenario -e '^mq: shape: ' shape_usage_no_workflow 2 '^$' -- shape --policy "$example"
+run_scenario -e '^mq: shape: ' shape_usage_missing_workflow_file 2 '^$' -- shape "$t/nope.yml" --policy "$example"
+run_scenario -e '^mq: shape: ' shape_usage_unknown_option 2 '^$' -- shape "$canonical" --policy "$example" --frob
+jq '.version = 2 | .job_env.CI_BASE_SHA = "x"' "$example" >"$t/policy-invalid.json"
+run_scenario -e 'version: got 2, want 1' shape_invalid_policy_2 2 '^$' -- shape "$canonical" --policy "$t/policy-invalid.json"
+printf 'jobs: [unclosed\n' >"$t/broken.yml"
+run_scenario shape_unparseable_workflow_15 15 '^workflow: cannot parse as YAML$' -- shape "$t/broken.yml" --policy "$example"
+printf -- '- just\n- a list\n' >"$t/list.yml"
+run_scenario shape_not_a_mapping_15 15 '^workflow: not a mapping$' -- shape "$t/list.yml" --policy "$example"
+# A lane missing from the workflow, and a job the policy does not list.
+yq 'del(.jobs["ci-desktop-web"]) | .jobs.extra = .jobs["ci-native-linux-arm64"]' "$canonical" >"$t/lanes.yml"
+run_scenario shape_missing_and_extra_job 15 '^workflow: missing job ci-desktop-web$' -- shape "$t/lanes.yml" --policy "$example"
+run_scenario shape_extra_job 15 '^workflow: unexpected job extra$' -- shape "$t/lanes.yml" --policy "$example"
+# Lanes of one setup kind share one pinned setup: a different go-version in one lane.
+yq '.jobs["ci-desktop-web"].steps[2].with["go-version"] = "1.26.0"' "$canonical" >"$t/drift.yml"
+run_scenario shape_setup_differs_between_lanes 15 '^job ci-desktop-web: step actions/setup-go differs from job ci-required$' -- \
+  shape "$t/drift.yml" --policy "$example"
+# Action pins are full commit SHAs.
+yq '.jobs["ci-required"].steps[1].uses = "actions/checkout@v7"' "$canonical" >"$t/tagpin.yml"
+run_scenario shape_checkout_tag_pin 15 '^job ci-required: step actions/checkout: uses: got "actions/checkout@v7", want actions/checkout@<40-hex commit SHA>$' -- \
+  shape "$t/tagpin.yml" --policy "$example"
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1

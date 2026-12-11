@@ -1,0 +1,51 @@
+# <mutation file> TAB <the start of a deviation line mq shape must print for it>
+array_runs_on.yml	job ci-native-macos-arm64: runs-on: got ["self-hosted","macOS"]
+checkout_path.yml	job ci-desktop-macos: step actions/checkout: with.path not allowed
+checkout_ref.yml	job ci-native-windows: step actions/checkout: with.ref not allowed
+checkout_repository.yml	job ci-desktop-web: step actions/checkout: with.repository not allowed
+ci_base_sha_missing.yml	job ci-required: missing env.CI_BASE_SHA
+ci_required_mapped_away.policy.json	policy: task_map maps ci-required to "task ci-required", want "task ci"
+concurrency_key.yml	workflow: concurrency.group: got "ci-${{ github.event.pull_request.number || github.ref }}"
+env_on_task.yml	job ci-desktop-web: step Task: env not allowed
+extra_job_env_key.yml	job ci-desktop-windows: env.GOFLAGS not allowed
+extra_setup_step.yml	job ci-native-linux-arm64: unexpected step actions/cache (step 5)
+extra_trigger.yml	workflow: on: unexpected trigger push
+group_step_guard_altered.yml	job ci-required: step Queue policy: if: got "${{ github.event_name != 'pull_request' }}"
+job_container.yml	job ci-native-linux-arm64: container not allowed
+job_continue_on_error.yml	job ci-desktop-web: continue-on-error not allowed
+job_defaults_shell.yml	job ci-native-macos-arm64: defaults not allowed
+job_env_key_missing.yml	job ci-native-windows: missing env.RAPTORQ_DEPLOY_KEY
+job_guard_altered.yml	job ci-native-windows: if: got "${{ github.event_name == 'merge_group' || !github.event.pull_request.draft }}"
+job_matrix.yml	job ci-desktop-macos: strategy not allowed
+job_name_differs.yml	job ci-desktop-web: name: got "Desktop web", want "ci-desktop-web"
+job_needs.yml	job ci-desktop-windows: needs not allowed
+job_permissions.yml	job ci-desktop-macos: permissions not allowed
+job_services.yml	job ci-required: services not allowed
+lane_env_key_missing.yml	job ci-desktop-macos: missing env.GRIDCAST_TEST_KEYCHAIN
+other_workflow_job_id_ci_required.others.yml	others other_workflow_job_id_ci_required.others.yml: job ID ci-required is a required check name
+other_workflow_job_name_ci_native_windows.others.yml	others other_workflow_job_name_ci_native_windows.others.yml: job lint name ci-native-windows is a required check name
+other_workflow_merge_group.others.yml	others other_workflow_merge_group.others.yml: merge_group trigger
+placeholder_body_differs.yml	job ci-desktop-macos: step Placeholder: run: sha256 differs from placeholder_sha256
+placeholder_digest_mismatch.policy.json	job ci-required: step Placeholder: run: sha256 differs from placeholder_sha256
+placeholder_guard_altered.yml	job ci-native-linux-arm64: step Placeholder: if: got "${{ github.event_name == 'pull_request' && vars.MERGE_QUEUE == 'on' }}"
+placeholder_not_first.yml	job ci-required: first step is actions/checkout, want Placeholder
+pr_only_guard.yml	job ci-desktop-web: if: got "${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}"
+queue_policy_env_missing.yml	job ci-required: step Queue policy: missing env
+runner_expression_altered.yml	job ci-native-macos-arm64: runs-on: got "${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE != '') && 'gridcast-garm-linux-container' || 'gridcast-garm-macos-arm64-small' }}"
+second_checkout.yml	job ci-desktop-web: second checkout
+shell_on_placeholder.yml	job ci-native-windows: step Placeholder: shell not allowed
+shell_on_queue_policy.yml	job ci-required: step Queue policy: shell not allowed
+shell_on_task.yml	job ci-desktop-windows: step Task: shell not allowed
+shell_on_workflow_contract.yml	job ci-required: step Workflow contract: shell not allowed
+standard_step_guard_altered.yml	job ci-desktop-web: step actions/setup-go: if: got "${{ always() }}"
+step_continue_on_error.yml	job ci-native-linux-arm64: step Task: continue-on-error not allowed
+task_step_renamed.yml	job ci-native-windows: missing step Task
+task_substituted.yml	job ci-desktop-windows: step Task: run: got "task ci-desktop-web", want "task ci-desktop-windows"
+windows_setup_shell.yml	job ci-native-windows: step Set up Task: shell: got "pwsh", want "powershell"
+workflow_contract_differs.yml	job ci-required: step Workflow contract: run: got "go -C scripts/ci-workflow-contract run . \"$GITHUB_WORKSPACE\" || true"
+workflow_contract_missing.yml	job ci-required: missing step Workflow contract
+workflow_defaults_shell.yml	workflow: defaults not allowed
+workflow_env.yml	workflow: env not allowed
+working_directory.yml	job ci-required: step Task: working-directory not allowed
+wrong_lane_label.yml	job ci-desktop-windows: runs-on: got "${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-windows-amd64-large' }}"
+wrong_timeout.yml	job ci-native-linux-arm64: timeout-minutes: got 30, want 60
