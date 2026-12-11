@@ -1739,7 +1739,7 @@ q_usage enqueue_usage_readmit_with_retry '^mq: enqueue: ' "${Q_ARGV[@]}" --readm
 # step successful. Every read is one keyed line in <dir>/keys, rendered as the calls file,
 # so a skipped read is an unconsumed line and an extra read an unexpected call. Phases in
 # call order: pr (eligibility PR read), elig (+ mode), poll (PR, timeline, runs, jobs),
-# hist (timeline), snap (--jump only: queue and running group runs), final (PR,
+# hist (timeline), snap (--jump only: queue and unfinished group runs), final (PR,
 # timeline, open PRs, mode, target tip), send (the mutation).
 qb="$data/enqueue"
 qkey() { # <key>: the standard glob TAB response of one read
@@ -1753,7 +1753,9 @@ qkey() { # <key>: the standard glob TAB response of one read
     mutation) printf 'api graphql *enqueuePullRequest*\tenqueued.json' ;;
     queue) printf 'api graphql *mergeQueue(branch*-f branch=main\tqueue.json' ;;
     mgruns) printf 'api repos/o/r/actions/runs?event=merge_group&status=in_progress&per_page=100&page=1\tmg-runs.json' ;;
-    mgqueued) printf 'api repos/o/r/actions/runs?event=merge_group&status=queued&per_page=100&page=1\tmg-none.json' ;;
+    mgqueued | mgwaiting | mgrequested | mgpending)
+      printf 'api repos/o/r/actions/runs?event=merge_group&status=%s&per_page=100&page=1\tmg-none.json' "${1#mg}"
+      ;;
     *) harness_bug "qkey: unknown key $1" ;;
   esac
 }
@@ -1799,7 +1801,12 @@ qnew() { # <name> <last phase: pr|elig|poll|hist|final|send> [jump]
       elig) qmode "$n" m1 ;;
       poll) qk "$n" pr.2 pr; qk "$n" tl.1 timeline; qk "$n" runs runs; qk "$n" jobs jobs ;;
       hist) qk "$n" tl.2 timeline ;;
-      snap) if [ -n "$jump" ]; then qk "$n" queue queue; qk "$n" mgruns mgruns; qk "$n" mgqueued mgqueued; fi ;;
+      snap)
+        if [ -n "$jump" ]; then
+          qk "$n" queue queue
+          for k in mgruns mgqueued mgwaiting mgrequested mgpending; do qk "$n" "$k" "$k"; done
+        fi
+        ;;
       final) qk "$n" pr.3 pr; qk "$n" tl.3 timeline; qk "$n" openprs openprs; qmode "$n" m2; qk "$n" tip tip ;;
       send) qk "$n" mutation mutation ;;
     esac
@@ -1866,6 +1873,19 @@ qintent_dir() {
   local f
   f=$(find "$sb/home/.local/state/mq/v1" -name "intent-$Q_OP.json" 2>/dev/null) || true
   if [ -n "$f" ]; then dirname "$f"; else mkdir -p "$sb/no-intent" && printf '%s\n' "$sb/no-intent"; fi
+}
+# qstate: the current sandbox's state directory for PR 7 at $E_HEAD (created).
+qstate() {
+  local d
+  d="$sb/home/.local/state/mq/v1/$(printf '%s' o/r | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d' ' -f1)/7/$E_HEAD"
+  mkdir -p "$d" && printf '%s\n' "$d"
+}
+# qsecond <name>: a second process's copy of every read but the mutation (labels b.*).
+qsecond() {
+  local d
+  d=$(mdir "$1")
+  awk -F'\t' -v OFS='\t' '$1 != "mutation" { $1 = "b." $1; print }' "$d/keys" >"$d/keys.b"
+  cat "$d/keys.b" >>"$d/keys"
 }
 no_sleep() { assert_calls "$1" '^sleep' 0; }
 no_mutation() { assert_calls "$1" 'enqueuePullRequest' 0; }
@@ -2061,21 +2081,59 @@ qtl enqueue_target_change_during_history_read_15 timeline-retargeted.json '. + [
 mresp enqueue_target_change_during_history_read_15 tl.2 timeline-retargeted.json
 qrun enqueue_target_change_during_history_read_15 15 '^refused: retargeted alt$'
 no_mutation enqueue_target_change_during_history_read_15
+# The PR went draft and ready again while the snapshot was read: the final timeline shows
+# a new ready cycle, so the green run waited on is no longer this cycle's.
+RECYCLE='{__typename: "ConvertToDraftEvent", createdAt: "2026-12-11T04:42:00Z"}, {__typename: "ReadyForReviewEvent", createdAt: "2026-12-11T04:43:00Z"}'
+M2_ALL='m2.repo m2.branch m2.root m2.github m2.workflows m2.ci m2.nightly m2.rules m2.active m2.ruleset m2.vars m2.orgvars'
 qnew enqueue_ready_change_during_jump_snapshot_15 final jump
-qprfile enqueue_ready_change_during_jump_snapshot_15 pr-draft.json '.isDraft = true'
-mresp enqueue_ready_change_during_jump_snapshot_15 pr.3 pr-draft.json
-mdrop enqueue_ready_change_during_jump_snapshot_15 tl.3 openprs m2.repo m2.branch m2.root m2.github m2.workflows m2.ci m2.nightly m2.rules m2.active m2.ruleset m2.vars m2.orgvars tip
-qrun enqueue_ready_change_during_jump_snapshot_15 15 '^refused: draft$'
+qtl enqueue_ready_change_during_jump_snapshot_15 timeline-recycled.json ". + [$RECYCLE]"
+mresp enqueue_ready_change_during_jump_snapshot_15 tl.3 timeline-recycled.json
+# shellcheck disable=SC2086 # key list
+mdrop enqueue_ready_change_during_jump_snapshot_15 openprs $M2_ALL tip
+qrun enqueue_ready_change_during_jump_snapshot_15 15 '^refused: ready-cycle-changed: ready at 2026-12-11T04:43:00Z, waited on 2026-12-11T04:36:05Z$'
+assert_calls enqueue_ready_change_during_jump_snapshot_15 'status=pending&' 1
 no_mutation enqueue_ready_change_during_jump_snapshot_15
+qnew enqueue_ready_cycle_changed_at_history_15 hist
+qtl enqueue_ready_cycle_changed_at_history_15 timeline-recycled.json ". + [$RECYCLE]"
+mresp enqueue_ready_cycle_changed_at_history_15 tl.2 timeline-recycled.json
+qrun enqueue_ready_cycle_changed_at_history_15 15 '^refused: ready-cycle-changed'
+no_mutation enqueue_ready_cycle_changed_at_history_15
+# During the final reads: mode still reads the assessed base, the tip read after it does not.
 qnew enqueue_base_move_during_final_read_14_zero_mutations final
 mresp enqueue_base_move_during_final_read_14_zero_mutations tip branch-moved.json
 qrun enqueue_base_move_during_final_read_14_zero_mutations 14 "^base-moved $Q_TIP2\$"
 no_mutation enqueue_base_move_during_final_read_14_zero_mutations
+no_sleep enqueue_base_move_during_final_read_14_zero_mutations
+# After green, before the final reads: the run is pending at the first poll and green at
+# the second; the base moved in between, so both final base reads (mode's and the tip)
+# see it. Admission still depends only on the tip compared with --assessed-base.
 qnew enqueue_base_move_after_green_14_zero_mutations final
+mresp enqueue_base_move_after_green_14_zero_mutations runs runs-pending.json
+qk enqueue_base_move_after_green_14_zero_mutations pr.2b pr
+qk enqueue_base_move_after_green_14_zero_mutations tl.1b timeline
+madd enqueue_base_move_after_green_14_zero_mutations runs.b "$(qkey runs | cut -f1)" runs.json
 mresp enqueue_base_move_after_green_14_zero_mutations m2.branch branch-moved.json
 mresp enqueue_base_move_after_green_14_zero_mutations tip branch-moved.json
 qrun enqueue_base_move_after_green_14_zero_mutations 14 "^base-moved $Q_TIP2\$"
+assert_calls enqueue_base_move_after_green_14_zero_mutations '^sleep 120$' 1
+assert_order enqueue_base_move_after_green_14_zero_mutations '^sleep 120$' 'attempts/1/jobs'
 no_mutation enqueue_base_move_after_green_14_zero_mutations
+# The final reads repeat mode: a default-branch change or a mode that left queue refuses.
+qnew enqueue_target_changed_at_final_reads_15 final
+jq '.default_branch = "release"' "$mb/repo.json" >"$(mdir enqueue_target_changed_at_final_reads_15)/repo-release.json"
+mresp enqueue_target_changed_at_final_reads_15 m2.repo repo-release.json
+medit enqueue_target_changed_at_final_reads_15 m2.branch 2 'api repos/o/r/branches/release'
+mresp enqueue_target_changed_at_final_reads_15 m2.branch 404
+mdrop enqueue_target_changed_at_final_reads_15 m2.root m2.github m2.workflows m2.ci m2.nightly m2.rules m2.active m2.ruleset m2.vars m2.orgvars tip
+qrun enqueue_target_changed_at_final_reads_15 15 '^refused: target-changed: the default branch is now release$'
+qresult enqueue_target_changed_at_final_reads_15 '.recovery == "new-op"'
+no_mutation enqueue_target_changed_at_final_reads_15
+qnew enqueue_mode_left_queue_at_final_reads_15 final
+jq "$no_vars" "$mb/variables.json" >"$(mdir enqueue_mode_left_queue_at_final_reads_15)/variables-none.json"
+mresp enqueue_mode_left_queue_at_final_reads_15 m2.vars variables-none.json
+mdrop enqueue_mode_left_queue_at_final_reads_15 tip
+qrun enqueue_mode_left_queue_at_final_reads_15 15 '^refused: mode hold: transition variable-absent$'
+no_mutation enqueue_mode_left_queue_at_final_reads_15
 qnew enqueue_mode_indeterminate_20_zero_mutations final
 mresp enqueue_mode_indeterminate_20_zero_mutations m2.rules 500
 mdrop enqueue_mode_indeterminate_20_zero_mutations m2.active m2.ruleset m2.vars m2.orgvars tip
@@ -2255,6 +2313,44 @@ scenario_run 20 "^indeterminate: claim-$Q_OP exists" -- enqueue "${Q_ARGV[@]}"
 scenario_end
 assert_calls enqueue_claim_held_on_resume_escalate '^gh ' 0
 
+# The intent lock without an intent (its writer stopped between the two): the waiter's
+# bound runs on mq's clock (ten 1 s sleeps), then escalates.
+scenario_start enqueue_intent_lock_without_intent_20
+mkdir "$(qstate)/intent-$Q_OP.lock"
+scenario_run 20 "^indeterminate: intent-$Q_OP.lock exists without an intent" -- enqueue "${Q_ARGV[@]}"
+scenario_end
+assert_calls enqueue_intent_lock_without_intent_20 '^sleep 1$' 10
+assert_calls enqueue_intent_lock_without_intent_20 '^gh ' 0
+
+# A second process entered while the op was prepared, and lost the claim to one that
+# went on to send: it follows the intent as a replay would (no escalation, no mutation).
+qnew enqueue_second_process_follows_sent_intent send
+qsecond enqueue_second_process_follows_sent_intent
+qstart enqueue_second_process_follows_sent_intent
+qspawn -E MQ_TEST_HOLD_AT=before-claim held enqueue_second_process_follows_sent_intent
+scenario_await before-claim
+qstep enqueue_second_process_follows_sent_intent 0 "$ok_handle"
+scenario_release before-claim
+scenario_join held 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_second_process_follows_sent_intent
+qresult enqueue_second_process_follows_sent_intent ".exit == 0 and .handle == \"$Q_HANDLE\""
+
+# A resumed op whose response was persisted completes without the claim (R5) while the
+# original holder still lives: whichever writes `accepted` second does nothing, so the
+# holder neither fails nor overwrites the shared result.
+qnew enqueue_resumed_accept_while_holder_lives send
+qstart enqueue_resumed_accept_while_holder_lives
+qspawn -E MQ_TEST_HOLD_AT=before-accepted held enqueue_resumed_accept_while_holder_lives
+scenario_await before-accepted
+qstep enqueue_resumed_accept_while_holder_lives 0 "$ok_handle"
+scenario_release before-accepted
+scenario_join held 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_resumed_accept_while_holder_lives
+qresult enqueue_resumed_accept_while_holder_lives ".exit == 0 and .outcome == \"admitted\" and .handle == \"$Q_HANDLE\""
+qintent enqueue_resumed_accept_while_holder_lives '.state == "accepted"'
+
 # An op names one request: reusing it for another head is a usage error.
 scenario_start enqueue_op_reused_for_other_head_2
 scenario_run -E MQ_TEST_KILL_AT=after-prepared 137 '^$' -- enqueue "${Q_ARGV[@]}"
@@ -2306,6 +2402,51 @@ qrun retry_closed_attempt_20 20 '^indeterminate: an attempt ended when the pr wa
 # An admission without a removal or a live entry (a vanished entry): escalate.
 retry_world retry_vanished_admission_20 hist "$(added 2026-12-11T04:41:00Z)"
 qrun retry_vanished_admission_20 20 '^indeterminate: admission at 2026-12-11T04:41:00Z has no removal and no live entry'
+# Decision 3: only failed_checks earns an infra retry; after merge_conflict the base is
+# reassessed and the PR recertified. Both count toward the second failure.
+CONFLICT1="$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:50:00Z merge_conflict github-merge-queue)"
+retry_world retry_merge_conflict_refuses_infra_retry_15 hist "$CONFLICT1"
+qrun retry_merge_conflict_refuses_infra_retry_15 15 '^refused: merge-conflict-needs-recertification' "${RETRY_ARGS[@]}"
+qresult retry_merge_conflict_refuses_infra_retry_15 '.recovery == "new-op"'
+no_mutation retry_merge_conflict_refuses_infra_retry_15
+retry_world retry_merge_conflict_without_retry_15 hist "$CONFLICT1"
+qrun retry_merge_conflict_without_retry_15 15 '^refused: merge-conflict-needs-recertification'
+retry_world retry_conflict_then_failure_second_failure_15 hist \
+  "$CONFLICT1, $(added 2026-12-11T04:52:00Z), $(removed 2026-12-11T04:58:00Z failed_checks github-merge-queue)"
+qrun retry_conflict_then_failure_second_failure_15 15 '^refused: second-failure' "${RETRY_ARGS[@]}"
+# R27: the close rule reads timeline order. A ClosedEvent after the removal in the
+# timeline (dated earlier) did not close the PR before it: the removal stays unknown.
+retry_world retry_close_rule_uses_timeline_order_20 hist "$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:44:00Z manual github-merge-queue),
+  {__typename: \"ClosedEvent\", createdAt: \"2026-12-11T04:43:00Z\"}, {__typename: \"ReopenedEvent\", createdAt: \"2026-12-11T04:46:00Z\"}"
+qrun retry_close_rule_uses_timeline_order_20 20 '^indeterminate: removal manual by github-merge-queue at 2026-12-11T04:44:00Z'
+# Decision 1's tolerance: one admission at most 1 s before the handle's enqueued_at.
+retry_world retry_tolerance_1s_accepted send "$(added 2026-12-11T04:40:59Z), $(removed 2026-12-11T04:50:00Z failed_checks github-merge-queue)"
+qrun retry_tolerance_1s_accepted 0 "$ok_handle" "${RETRY_ARGS[@]}"
+retry_world retry_tolerance_2s_escalated_20 hist "$(added 2026-12-11T04:40:58Z), $(removed 2026-12-11T04:50:00Z failed_checks github-merge-queue)"
+qrun retry_tolerance_2s_escalated_20 20 '^indeterminate: the failed attempt cannot be tied to --retry-of' "${RETRY_ARGS[@]}"
+# The handle's receipt recorded the group commit: the matching removal is attributed even
+# with two admissions (the same history escalates without the receipt, below).
+retry_world retry_attributed_by_group_sha send "$WITHDRAWN, $(added 2026-12-11T04:46:00Z), $(removed 2026-12-11T04:50:00Z failed_checks github-merge-queue)"
+qstart retry_attributed_by_group_sha
+d=$(qstate)
+printf '{"v":1,"handle":"%s","group_sha":"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}\n' "$PREV_HANDLE" \
+  >"$d/receipt-$(printf '%s' "$PREV_HANDLE" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d' ' -f1).json"
+qstep retry_attributed_by_group_sha 0 "$ok_handle" "${RETRY_ARGS[@]}"
+scenario_end
+one_mutation retry_attributed_by_group_sha
+# The handle targets another base: refused.
+OTHER_TARGET_HANDLE=$(henc "${good_payload/\"base\":\"main\"/\"base\":\"release\"}")
+retry_world retry_of_other_target_15 hist "$FAIL1"
+qrun retry_of_other_target_15 15 '^refused: retry-of-other-target: the handle targets release$' --retry-of "$OTHER_TARGET_HANDLE" --infra-retry x
+# The retry rule runs again on the final reads' timeline: a withdrawal that appears only
+# there refuses the plain enqueue.
+qnew retry_rule_rerun_at_final_reads_15 final
+qtl retry_rule_rerun_at_final_reads_15 timeline-withdrawn.json ". + [$WITHDRAWN]"
+mresp retry_rule_rerun_at_final_reads_15 tl.3 timeline-withdrawn.json
+# shellcheck disable=SC2086 # key list
+mdrop retry_rule_rerun_at_final_reads_15 openprs $M2_ALL tip
+qrun retry_rule_rerun_at_final_reads_15 15 '^refused: withdrawn-needs-readmit'
+no_mutation retry_rule_rerun_at_final_reads_15
 # A failed attempt the handle cannot be tied to (two admissions, no receipt): escalate.
 retry_world retry_unattributable_failure_20 hist "$WITHDRAWN, $(added 2026-12-11T04:46:00Z), $(removed 2026-12-11T04:50:00Z failed_checks github-merge-queue)"
 qrun retry_unattributable_failure_20 20 '^indeterminate: the failed attempt cannot be tied to --retry-of' "${RETRY_ARGS[@]}"
@@ -2407,6 +2548,37 @@ one_mutation enqueue_jump_cleanup_interrupted_resumes_from_snapshot
 assert_calls enqueue_jump_cleanup_interrupted_resumes_from_snapshot 'status=in_progress' 1
 assert_calls enqueue_jump_cleanup_interrupted_resumes_from_snapshot "$(qcancel $R1)\$" 1
 qresult enqueue_jump_cleanup_interrupted_resumes_from_snapshot ".exit == 0 and (.detail | test(\"cancelled $R1\"))"
+
+# Snapshot ownership (decision 6): only merge_group runs of the target's queue refs, in
+# every unfinished status. A run on another base's queue ref and one on a plain branch are
+# not snapshotted (no cleanup read); R1 waiting is.
+jump_world jump_snapshot_owns_target_queue_runs
+d=$(mdir jump_snapshot_owns_target_queue_runs)
+jq '.workflow_runs |= [.[1],
+    (.[1] | .id = 48700000103 | .head_branch = "gh-readonly-queue/release/pr-5-1111111111111111111111111111111111111111"),
+    (.[1] | .id = 48700000104 | .head_branch = "feature")] | .total_count = 3' "$d/mg-runs.json" >"$d/mg-in-progress.json"
+jq --arg a "$A_OLD" '.workflow_runs |= [.[0] | .status = "waiting"] | .total_count = 1' "$d/mg-runs.json" >"$d/mg-waiting.json"
+mresp jump_snapshot_owns_target_queue_runs mgruns mg-in-progress.json
+mresp jump_snapshot_owns_target_queue_runs mgwaiting mg-waiting.json
+madd jump_snapshot_owns_target_queue_runs c.queue1 "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd jump_snapshot_owns_target_queue_runs c.r1 "$(qrunread $R1)" run-r1.json
+madd jump_snapshot_owns_target_queue_runs c.cancel1 "$(qcancel $R1)" 202
+madd jump_snapshot_owns_target_queue_runs c.r2 "$(qrunread $R2)" run-r2-done.json
+qrun jump_snapshot_owns_target_queue_runs 0 "$ok_handle"
+assert_calls jump_snapshot_owns_target_queue_runs 'runs/4870000010[34]' 0
+assert_calls jump_snapshot_owns_target_queue_runs "$(qcancel $R1)\$" 1
+assert_calls jump_snapshot_owns_target_queue_runs 'status=(in_progress|queued|waiting|requested|pending)&' 5
+
+# A cleanup fault (here an unreadable progress file left by an earlier run) never
+# overwrites the admitted 0 result: the fault goes to the detail.
+jump_world enqueue_jump_cleanup_fault_keeps_admitted_0
+qstart enqueue_jump_cleanup_fault_keeps_admitted_0
+qstep -E MQ_TEST_KILL_AT=after-result enqueue_jump_cleanup_fault_keeps_admitted_0 137 '^$'
+printf 'not json\n' >"$(qintent_dir)/cleanup-$Q_OP.json"
+qstep enqueue_jump_cleanup_fault_keeps_admitted_0 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_jump_cleanup_fault_keeps_admitted_0
+qresult enqueue_jump_cleanup_fault_keeps_admitted_0 '.exit == 0 and .outcome == "admitted" and .recovery == "none" and (.detail | test("jump cleanup failed: .*cleanup-.*unreadable"))'
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1
