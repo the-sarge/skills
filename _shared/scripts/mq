@@ -2102,11 +2102,13 @@ IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
     if $readmit == "true" then "refuse readmit-without-withdrawal"
     elif $retry == "true" then "refuse retry-without-failure"
     else "ok first" end
+  # The second-failure stop holds for the head whatever followed it: a later withdrawal
+  # does not reopen readmission (C-007).
+  elif $failures >= 2 then "refuse second-failure (\($failures) failure-class removals since the head became current)"
   elif $last.class == "withdrawn" then
     if $readmit == "true" then "ok readmit"
     elif $retry == "true" then "refuse withdrawn-retry"
     else "refuse withdrawn-needs-readmit" end
-  elif $failures >= 2 then "refuse second-failure (\($failures) failure-class removals since the head became current)"
   elif $readmit == "true" then "refuse readmit-after-failure"
   # Decision 3: only failed_checks earns --retry-of --infra-retry; after merge_conflict
   # the next step is base reassessment and recertification (a new op).

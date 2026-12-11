@@ -2776,6 +2776,12 @@ qrun retry_withdrawn_needs_readmit_15 15 '^refused: withdrawn-needs-readmit'
 retry_world retry_readmit_after_withdrawal send "$WITHDRAWN"
 qrun retry_readmit_after_withdrawal 0 '^mq1\.' --readmit
 one_mutation retry_readmit_after_withdrawal
+# Two failure-class removals, then a native admission withdrawn on the same head: the
+# second-failure refusal comes before readmission (C-007).
+retry_world retry_readmit_after_second_failure_15 hist \
+  "$FAIL1, $(added 2026-12-11T04:52:00Z), $(removed 2026-12-11T04:58:00Z failed_checks github-merge-queue), $(added 2026-12-11T05:00:00Z), $(removed 2026-12-11T05:02:00Z manual the-sarge)"
+qrun retry_readmit_after_second_failure_15 15 '^refused: second-failure' --readmit
+no_mutation retry_readmit_after_second_failure_15
 qnew retry_readmit_without_withdrawal_15 hist
 qrun retry_readmit_without_withdrawal_15 15 '^refused: readmit-without-withdrawal' --readmit
 retry_world retry_unknown_reason_20 hist "$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:50:00Z status_check_timeout github-merge-queue)"
