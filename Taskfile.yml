@@ -45,11 +45,9 @@ tasks:
     cmds:
       - |
         shim="$(mktemp -d)"
+        trap 'rm -rf "$shim"' EXIT
         ln -s /bin/bash "$shim/bash"
         PATH="$shim:$PATH" task check CI_BASH=/bin/bash
-        status=$?
-        rm -rf "$shim"
-        exit $status
 
   docs-check:
     desc: Whitespace errors in the change, over the same range scripts/ci-classify.sh uses (vendored payload excluded)
@@ -68,5 +66,5 @@ tasks:
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-check-vendor.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-install-skills.sh'
       # test-skill.sh builds its own fixture histories; the caller's classifier settings would point them at missing commits.
-      - 'env -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
+      - 'env -u GITHUB_BASE_REF -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'

@@ -8,11 +8,12 @@
 #   ci-tools.sh path ROOT     print the PATH prefix: one version-keyed directory per tool
 #   ci-tools.sh install ROOT  make every tool available at its pinned version
 #
-# install trusts ROOT/<tool>-<version>/ only when it holds exactly one entry, the binary
-# as a regular file (not a symlink), whose SHA-256 matches the pinned value below, and removes the directory otherwise. With no
-# trusted copy it uses the one on PATH when that reports the pinned version, else it
+# install keeps only the binary in ROOT/<tool>-<version>/, removing anything else there,
+# and trusts that binary only as a regular file (not a symlink) whose SHA-256 matches the
+# pinned value below. With no trusted copy it uses the one on PATH when that reports the pinned version, else it
 # downloads the pinned release for this platform, checks the archive's and the
-# binary's SHA-256, and moves the binary into place. So putting the prefix first on
+# binary's SHA-256, and renames the binary into place, so concurrent runs sharing ROOT
+# never remove each other's copy. So putting the prefix first on
 # PATH can never select a stale, planted or unverified binary. ROOT should still be a
 # directory only this user can write (the Taskfile uses RUNNER_TEMP, else
 # ${XDG_CACHE_HOME:-$HOME/.cache}). Platforms: linux x86_64 and darwin arm64, the two
@@ -84,13 +85,28 @@ ensure() {
   local dir stage actual
   dir="$(tool_dir "$tool" "$version")"
 
-  if test -e "$dir" || test -L "$dir"; then
-    if test -n "$binsum" && test -d "$dir" && ! test -L "$dir" && test "$(ls -A "$dir" | wc -l | tr -d ' ')" = 1 \
-      && test -f "$dir/$bin" && ! test -L "$dir/$bin" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
-      return 0
-    fi
-    printf 'ci-tools: removing %s, which does not hold only the pinned %s binary\n' "$dir" "$tool" >&2
+  # The directory itself is kept: concurrent installers publish into it by renaming one
+  # file, so removing it could pull a binary out from under another run.
+  if test -L "$dir" || { test -e "$dir" && ! test -d "$dir"; }; then
+    printf 'ci-tools: removing %s, which is not a plain directory\n' "$dir" >&2
     rm -rf "$dir"
+  fi
+  if test -d "$dir"; then
+    local entry
+    for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+      if { test -e "$entry" || test -L "$entry"; } && test "$entry" != "$dir/$bin"; then
+        printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$entry" "$tool" >&2
+        rm -rf "$entry"
+      fi
+    done
+    if test -e "$dir/$bin" || test -L "$dir/$bin"; then
+      if test -n "$binsum" && test -f "$dir/$bin" && ! test -L "$dir/$bin" && test -x "$dir/$bin" \
+        && test "$(sha256 "$dir/$bin")" = "$binsum"; then
+        return 0
+      fi
+      printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
+      rm -rf "$dir/$bin"
+    fi
   fi
   if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
     return 0
@@ -106,7 +122,9 @@ ensure() {
     rm -rf "$stage"
     return 1
   fi
-  if ! { rm -rf "$dir" && mv "$stage/bin" "$dir"; }; then
+  # Same filesystem, so mv is a rename(2): it replaces any copy another run published
+  # meanwhile in one step, and a process already running that copy keeps its file.
+  if ! { mkdir -p "$dir" && mv -f "$stage/bin/$bin" "$dir/$bin"; }; then
     printf 'ci-tools: cannot move %s into %s\n' "$bin" "$dir" >&2
     rm -rf "$stage"
     return 1
