@@ -1,0 +1,1 @@
+{"errors":[{"path":["query","nope"],"extensions":{"code":"undefinedField","typeName":"Query","fieldName":"nope"},"locations":[{"line":2,"column":3}],"message":"Field 'nope' doesn't exist on type 'Query'"}]}

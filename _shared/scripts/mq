@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# mq: merge-queue helper shared by the skills. Runs on macOS bash 3.2 and Linux.
+#
+# Exit codes by command (every caller relies on this table):
+#   shape     0 conforms; 15 deviations (one line each); 2 usage or unsupported parser
+#   mode      0 queue | direct | direct variant; 3 hold: <reason> <detail>; 2 usage
+#   evidence  0 verified; 15 complete mismatch; 20 pending or unreadable; 2 usage
+#   enqueue   0 admitted; 12 head changed; 14 base moved; 15 refused; 20 indeterminate; 2 usage
+#   wait      0 merged; 10 removed; 16 withdrawn; 11 closed; 12 superseded;
+#             13 merged-unverified; 20 indeterminate; 2 usage
+#   status    0 report printed; 20 unreadable; 2 usage
+# Exit 2 also covers a missing required tool (gh, jq, git) or an unresolvable repository.
+#
+# Building blocks for the commands:
+#   gh_call <out-var> api <gh api args...>
+#       Runs `gh api -i` once. Sets <out-var> to the response body (also on errors,
+#       so callers can read a GraphQL `errors` array or an error message), MQ_HTTP to
+#       the status code (empty without one), MQ_HEADERS to the header lines, and
+#       MQ_ERR to ok (2xx), not_found (404), forbidden (401, 403), server (429, 5xx)
+#       or transport (anything else, including gh failing to run or no status).
+#       Never exits the script and always returns 0: check MQ_ERR. A GraphQL
+#       response with an `errors` array is HTTP 200, so MQ_ERR is ok and the caller
+#       must inspect the body; any other 2xx on which gh itself failed is transport.
+#       Flags that reshape gh's output (--jq, --template, --paginate, --slurp,
+#       --silent, --verbose, --include) are refused as transport: parse the body with jq.
+#   gh_paginate <out-var> <items-jq> <endpoint> [gh api args...]
+#       Reads every page of a REST list (per_page=100&page=N appended to <endpoint>,
+#       following while the response has a Link rel="next" header), takes the array
+#       at <items-jq> (`.` for a top-level array, `.workflow_runs`, `.jobs`, ...) from
+#       each page, and sets <out-var> to their concatenation. Any page failing, or
+#       a page without an array there, sets MQ_ERR=transport and <out-var> to empty,
+#       so a partial list never looks complete; MQ_HTTP keeps the failing status.
+#   resolve_repo <out-var> [<--repo value>]
+#       OWNER/NAME from the flag, else from the checkout's origin remote (no network).
+#       Exits 2 when neither yields a valid github.com repository.
+#   now
+#       Prints the current time in epoch seconds. Every command reads time through it.
+#   mq_sleep <seconds>
+#       Waits. Every command waits through it.
+#
+# Test hooks (test-mq.sh sets them; nothing else should):
+#   MQ_SLEEP=fake    now and mq_sleep use a fake clock kept in $MQ_TEST_STATE/clock,
+#                    seeded from MQ_TEST_NOW (epoch seconds); mq_sleep advances it at
+#                    once and appends "sleep <seconds>" to $MQ_TEST_CALLS if set.
+set -euo pipefail
+
+usage() {
+  # Builtins only: --help works without any external tool on PATH.
+  local text
+  IFS= read -r -d '' text <<'EOF' || true
+usage: mq <command> [options]
+
+Merge-queue helper: workflow shape, mode discovery, run evidence, admission and
+attempt tracking for GitHub merge queues.
+
+Commands:
+  shape      check a CI workflow against the approved queue policy
+  mode       print the merge mode of a target branch: queue, direct, direct variant or hold
+  evidence   verify one attempt of a CI run as merge evidence
+  enqueue    admit a certified pull request head to the merge queue
+  wait       follow an admitted attempt to its outcome
+  status     report the queue, or one attempt
+
+Without --repo, the repository comes from the checkout's origin remote.
+Exit 2 means a usage error, a missing tool (gh, jq, git) or an unresolvable repository.
+EOF
+  printf '%s' "$text"
+}
+
+die() { # <exit> <message...>
+  local code=$1
+  shift
+  printf 'mq: %s\n' "$*" >&2
+  exit "$code"
+}
+
+require_tools() { # <tool...>
+  local tool missing=()
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+  done
+  [ "${#missing[@]}" -eq 0 ] || die 2 "required tool not found: ${missing[*]}"
+}
+
+resolve_repo() { # <out-var> [<--repo value>]
+  local _rr_out=$1 _rr_repo=${2:-} _rr_url
+  local _rr_scp='^git@github\.com:(.+)$'
+  local _rr_ssh='^ssh://git@github\.com/(.+)$'
+  local _rr_https='^https://([^/@]+@)?github\.com/(.+)$'
+  local _rr_valid='^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+  if [ -z "$_rr_repo" ]; then
+    _rr_url=$(git remote get-url origin 2>/dev/null) ||
+      die 2 "cannot resolve the repository: pass --repo OWNER/NAME or run inside a checkout with an origin remote"
+    # The URL itself is never printed: it may carry credentials.
+    if [[ $_rr_url =~ $_rr_scp ]] || [[ $_rr_url =~ $_rr_ssh ]]; then
+      _rr_repo=${BASH_REMATCH[1]}
+    elif [[ $_rr_url =~ $_rr_https ]]; then
+      _rr_repo=${BASH_REMATCH[2]}
+    else
+      die 2 "origin is not a github.com repository URL; pass --repo OWNER/NAME"
+    fi
+    _rr_repo=${_rr_repo%/}
+    _rr_repo=${_rr_repo%.git}
+  fi
+  if ! [[ $_rr_repo =~ $_rr_valid ]] || [ "${_rr_repo#*/}" = . ] || [ "${_rr_repo#*/}" = .. ]; then
+    die 2 "invalid repository '$_rr_repo': want OWNER/NAME"
+  fi
+  printf -v "$_rr_out" '%s' "$_rr_repo"
+}
+
+gh_call() { # <out-var> api <gh api args...>
+  local _gc_out=$1 _gc_o _gc_e _gc_a _gc_rc=0 _gc_body _gc_status='' _gc_re='^HTTP/[0-9.]+ ([0-9][0-9][0-9])([^0-9]|$)'
+  shift
+  MQ_ERR=transport MQ_HTTP='' MQ_HEADERS='' MQ_GH_STDERR=''
+  printf -v "$_gc_out" '%s' ''
+  if [ "${1:-}" != api ]; then
+    MQ_GH_STDERR='gh_call: only gh api calls are typed'
+    return 0
+  fi
+  shift
+  for _gc_a in "$@"; do
+    case $_gc_a in
+      -i | --include | -q* | --jq | --jq=* | -t* | --template | --template=* | --paginate | --slurp | --silent | --verbose)
+        MQ_GH_STDERR="gh_call: $_gc_a would change the response gh_call parses"
+        return 0
+        ;;
+    esac
+  done
+  _gc_o=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || return 0
+  _gc_e=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || { rm -f "$_gc_o"; return 0; }
+  gh api -i "$@" >"$_gc_o" 2>"$_gc_e" || _gc_rc=$?
+  MQ_GH_STDERR=$(cat "$_gc_e")
+  IFS= read -r _gc_status <"$_gc_o" || true
+  _gc_status=${_gc_status%$'\r'}
+  if [[ $_gc_status =~ $_gc_re ]]; then
+    MQ_HTTP=${BASH_REMATCH[1]}
+    MQ_HEADERS=$(awk 'NR == 1 { next } { sub(/\r$/, "") } $0 == "" { exit } { print }' "$_gc_o")
+    _gc_body=$(awk 'b { print; next } { sub(/\r$/, "") } NR > 1 && $0 == "" { b = 1 }' "$_gc_o")
+    printf -v "$_gc_out" '%s' "$_gc_body"
+    case $MQ_HTTP in
+      2??)
+        # gh fails on a 2xx for a GraphQL errors payload, which is a response, or when
+        # it could not read or write the response whole, which is not.
+        if [ "$_gc_rc" -eq 0 ] || jq -e 'type == "object" and has("errors")' >/dev/null 2>&1 <<<"$_gc_body"; then
+          MQ_ERR=ok
+        fi
+        ;;
+      404) MQ_ERR=not_found ;;
+      401 | 403) MQ_ERR=forbidden ;;
+      429 | 5??) MQ_ERR=server ;;
+      *) MQ_ERR=transport ;;
+    esac
+  fi
+  rm -f "$_gc_o" "$_gc_e"
+  return 0
+}
+
+gh_paginate() { # <out-var> <items-jq> <endpoint> [gh api args...]
+  local _gp_out=$1 _gp_items=$2 _gp_endpoint=$3 _gp_sep='?' _gp_page=1 _gp_body _gp_acc
+  shift 3
+  printf -v "$_gp_out" '%s' ''
+  case $_gp_endpoint in *\?*) _gp_sep='&' ;; esac
+  _gp_acc=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || { MQ_ERR=transport; return 0; }
+  while :; do
+    gh_call _gp_body api "${_gp_endpoint}${_gp_sep}per_page=100&page=${_gp_page}" "$@"
+    if [ "$MQ_ERR" != ok ]; then
+      MQ_ERR=transport
+      rm -f "$_gp_acc"
+      return 0
+    fi
+    if ! printf '%s' "$_gp_body" |
+      jq -c "$_gp_items"' | if type == "array" then . else error("not an array") end' >>"$_gp_acc" 2>/dev/null; then
+      MQ_ERR=transport
+      # shellcheck disable=SC2034 # read by the commands' error reports
+      MQ_GH_STDERR="gh_paginate: page $_gp_page has no array at $_gp_items"
+      rm -f "$_gp_acc"
+      return 0
+    fi
+    grep -Eiq '^link:.*rel="next"' <<<"$MQ_HEADERS" || break
+    _gp_page=$((_gp_page + 1))
+  done
+  if ! printf -v "$_gp_out" '%s' "$(jq -cs 'add // []' "$_gp_acc")"; then MQ_ERR=transport; fi
+  rm -f "$_gp_acc"
+  return 0
+}
+
+# --- time: every command reads and waits through these --------------------------
+_mq_clock_file() {
+  [ -n "${MQ_TEST_STATE:-}" ] || die 2 "MQ_SLEEP=fake needs MQ_TEST_STATE"
+  MQ_CLOCK_FILE="$MQ_TEST_STATE/clock"
+}
+
+now() {
+  local v
+  if [ "${MQ_SLEEP:-}" != fake ]; then
+    date +%s
+    return 0
+  fi
+  _mq_clock_file
+  if [ -s "$MQ_CLOCK_FILE" ]; then
+    read -r v <"$MQ_CLOCK_FILE"
+  else
+    v=${MQ_TEST_NOW:-}
+    [[ $v =~ ^[0-9]+$ ]] || die 2 "MQ_SLEEP=fake needs MQ_TEST_NOW in epoch seconds"
+  fi
+  printf '%s\n' "$v"
+}
+
+mq_sleep() { # <seconds>
+  local s=${1:-} t tries=0
+  [[ $s =~ ^[0-9]+$ ]] || die 2 "mq_sleep: not a whole number of seconds: $s"
+  if [ "${MQ_SLEEP:-}" != fake ]; then
+    sleep "$s"
+    return 0
+  fi
+  _mq_clock_file
+  # Concurrent mq processes in one scenario share the clock.
+  until mkdir "$MQ_CLOCK_FILE.lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 3000 ] || die 2 "fake clock lock $MQ_CLOCK_FILE.lock held for 30 s"
+    sleep 0.01
+  done
+  t=$(now) || { rmdir "$MQ_CLOCK_FILE.lock"; exit 2; }
+  printf '%s\n' "$((t + s))" >"$MQ_CLOCK_FILE.tmp"
+  mv "$MQ_CLOCK_FILE.tmp" "$MQ_CLOCK_FILE"
+  rmdir "$MQ_CLOCK_FILE.lock"
+  if [ -n "${MQ_TEST_CALLS:-}" ]; then printf 'sleep %s\n' "$s" >>"$MQ_TEST_CALLS"; fi
+}
+
+# --- commands ---------------------------------------------------------------------
+cmd_shape() { die 2 "shape: not implemented"; }
+cmd_mode() { die 2 "mode: not implemented"; }
+cmd_evidence() { die 2 "evidence: not implemented"; }
+cmd_enqueue() { die 2 "enqueue: not implemented"; }
+cmd_wait() { die 2 "wait: not implemented"; }
+cmd_status() { die 2 "status: not implemented"; }
+
+main() {
+  local cmd=${1:-}
+  case $cmd in
+    -h | --help | help)
+      usage
+      exit 0
+      ;;
+    '')
+      usage >&2
+      exit 2
+      ;;
+    shape | mode | evidence | enqueue | wait | status) shift ;;
+    *) die 2 "unknown subcommand: $cmd (see mq --help)" ;;
+  esac
+  case ${1:-} in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+  esac
+  require_tools gh jq git
+  "cmd_$cmd" "$@"
+}
+
+# Sourcing loads the functions without running a command (test-mq.sh snippets).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

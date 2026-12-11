@@ -1,0 +1,2 @@
+api repos/o/r/issues/5/timeline?filter=x&per_page=100&page=1   timeline-p1.json+next
+api repos/o/r/issues/5/timeline?filter=x&per_page=100&page=2   timeline-p2.json

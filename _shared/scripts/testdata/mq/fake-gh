@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# Sequenced fake `gh` for test-mq.sh (bash 3.2 compatible). test-mq.sh puts a
+# `gh` wrapper running this file first on PATH in every scenario sandbox.
+#
+# Environment:
+#   MQ_TEST_SCENARIO  scenario directory: `calls` plus the response files
+#   MQ_TEST_STATE     writable directory: consumption state, lock, `errors`
+#   MQ_TEST_CALLS     call log; every call appends "gh <argv>"
+#
+# The calls file: one expectation per line; blank lines and lines starting with
+# `#` are ignored; tabs count as spaces.
+#
+#   <argv-glob> <response>
+#
+# The response is the last whitespace-separated field and the glob is the rest.
+# A call's argv is joined with single spaces, newlines inside an argument become
+# spaces, and -i/--include is dropped; that string is matched against the glob
+# (a bash pattern: * and ? match any text, escape a literal *, ? or [ with \)
+# and written to the call log. With -i the fake answers in gh's include form.
+#
+# Responses (FILE is relative to the scenario directory; ../ reaches shared files):
+#   FILE        status 200, body FILE
+#   NNN         status NNN, default body ({} for 2xx, none for 204, else a
+#               GitHub-style {"message","status"} body)
+#   NNN:FILE    status NNN, body FILE (a GraphQL errors payload is 200:FILE)
+#   transport   gh fails before any response: nothing on stdout, exit 1
+# Suffixes, in this order:
+#   +next       adds a Link rel="next" header (a non-final page for gh_paginate)
+#   *N          the line answers N calls instead of one
+#
+# Example:
+#   # pulls/7 is read twice: open, then gone.
+#   api repos/o/r/pulls/7                               pr-open.json
+#   api repos/o/r/pulls/7                               404
+#   api repos/o/r/actions/runs?per_page=100&page=1      runs-p1.json+next
+#   api repos/o/r/actions/runs?per_page=100&page=2      500
+#   api graphql *mergeQueue*                            200:queue.json*3
+#
+# Each call consumes the first line, in file order, whose glob matches and that
+# has answers left, so one endpoint's answers are served in order while other
+# endpoints interleave freely. A call no line answers is unexpected: the fake
+# reports it on stderr and in $MQ_TEST_STATE/errors and exits 97 without a status
+# line (gh_call sees `transport`). Fixture mistakes (no response field, a bad
+# status, a missing file) are recorded the same way. The harness fails a scenario
+# on any recorded error and on any line with answers left, which
+# `fake-gh __mq_unconsumed` lists.
+set -euo pipefail
+
+state=${MQ_TEST_STATE:?fake-gh: MQ_TEST_STATE is not set}
+scenario=${MQ_TEST_SCENARIO:?fake-gh: MQ_TEST_SCENARIO is not set}
+calls_log=${MQ_TEST_CALLS:?fake-gh: MQ_TEST_CALLS is not set}
+calls_file="$scenario/calls"
+
+locked=0
+acquire() {
+  local tries=0
+  until mkdir "$state/lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 3000 ]; then
+      printf 'fake-gh: lock %s held for 30 s\n' "$state/lock" >&2
+      exit 98
+    fi
+    sleep 0.01
+  done
+  locked=1
+}
+release() {
+  if [ "$locked" = 1 ]; then
+    rmdir "$state/lock" 2>/dev/null || true
+    locked=0
+  fi
+}
+trap release EXIT
+
+fixture_error() {
+  printf 'fake-gh: %s\n' "$*" >&2
+  printf '%s\n' "$*" >>"$state/errors"
+  release
+  exit 97
+}
+
+# Parallel arrays, one entry per expectation line.
+linenos=()
+globs=()
+tokens=()
+responses=()
+nexts=()
+counts=()
+load_calls() {
+  [ -f "$calls_file" ] || return 0
+  local line n=0 glob resp token count next
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line//$'\t'/ }
+    line=${line#"${line%%[! ]*}"}
+    line=${line%"${line##*[! ]}"}
+    case $line in '' | '#'*) continue ;; esac
+    token=${line##* }
+    glob=${line% *}
+    [ "$glob" != "$line" ] || fixture_error "calls line $n: no response field: $line"
+    glob=${glob%"${glob##*[! ]}"}
+    resp=$token
+    count=1
+    if [[ $resp =~ ^(.*)\*([0-9]+)$ ]]; then
+      resp=${BASH_REMATCH[1]}
+      count=${BASH_REMATCH[2]}
+      [ "$count" -ge 1 ] || fixture_error "calls line $n: repeat count must be at least 1"
+    fi
+    next=0
+    case $resp in *+next) next=1 resp=${resp%+next} ;; esac
+    case $resp in
+      transport | [0-9][0-9][0-9]) ;;
+      [0-9][0-9][0-9]:?*) [ -f "$scenario/${resp#*:}" ] || fixture_error "calls line $n: missing response file ${resp#*:}" ;;
+      *:* | '') fixture_error "calls line $n: bad response: $token" ;;
+      *) [ -f "$scenario/$resp" ] || fixture_error "calls line $n: missing response file $resp" ;;
+    esac
+    linenos+=("$n")
+    globs+=("$glob")
+    tokens+=("$token")
+    responses+=("$resp")
+    nexts+=("$next")
+    counts+=("$count")
+  done <"$calls_file"
+}
+
+# remaining[i]: answers left on line i; persisted across calls in $state/remaining.
+remaining=()
+load_remaining() {
+  local v
+  if [ -f "$state/remaining" ]; then
+    while IFS= read -r v; do remaining+=("$v"); done <"$state/remaining"
+  else
+    remaining=(${counts[@]+"${counts[@]}"})
+  fi
+  [ "${#remaining[@]}" -eq "${#counts[@]}" ] || fixture_error "calls file changed during the scenario"
+}
+save_remaining() {
+  if [ "${#remaining[@]}" -gt 0 ]; then
+    printf '%s\n' "${remaining[@]}" >"$state/remaining.tmp"
+  else
+    : >"$state/remaining.tmp"
+  fi
+  mv "$state/remaining.tmp" "$state/remaining"
+}
+
+if [ "${1:-}" = __mq_unconsumed ]; then
+  load_calls
+  load_remaining
+  i=0
+  while [ "$i" -lt "${#globs[@]}" ]; do
+    if [ "${remaining[i]}" -gt 0 ]; then
+      printf 'unconsumed: line %s: %s %s (%s left)\n' "${linenos[i]}" "${globs[i]}" "${tokens[i]}" "${remaining[i]}"
+    fi
+    i=$((i + 1))
+  done
+  exit 0
+fi
+
+include=0
+argv=()
+for a in "$@"; do
+  case $a in
+    -i | --include) include=1 ;;
+    *) argv+=("${a//$'\n'/ }") ;;
+  esac
+done
+joined=${argv[*]+"${argv[*]}"}
+
+acquire
+printf 'gh %s\n' "$joined" >>"$calls_log"
+load_calls
+load_remaining
+hit=-1
+i=0
+while [ "$i" -lt "${#globs[@]}" ]; do
+  # The glob is deliberately unquoted: it is a pattern.
+  # shellcheck disable=SC2053
+  if [ "${remaining[i]}" -gt 0 ] && [[ $joined == ${globs[i]} ]]; then
+    hit=$i
+    break
+  fi
+  i=$((i + 1))
+done
+[ "$hit" -ge 0 ] || fixture_error "unexpected call: $joined"
+remaining[hit]=$((remaining[hit] - 1))
+save_remaining
+release
+
+token=${responses[hit]}
+next=${nexts[hit]}
+status=200
+file=
+case $token in
+  transport)
+    printf 'error connecting to api.github.com\n' >&2
+    exit 1
+    ;;
+  [0-9][0-9][0-9]) status=$token ;;
+  [0-9][0-9][0-9]:*) status=${token%%:*} file=${token#*:} ;;
+  *) file=$token ;;
+esac
+
+case $status in
+  200) reason=OK ;;
+  201) reason=Created ;;
+  204) reason='No Content' ;;
+  302) reason=Found ;;
+  401) reason='Requires authentication' ;;
+  403) reason=Forbidden ;;
+  404) reason='Not Found' ;;
+  409) reason=Conflict ;;
+  422) reason='Validation Failed' ;;
+  429) reason='Too Many Requests' ;;
+  500) reason='Internal Server Error' ;;
+  502) reason='Bad Gateway' ;;
+  503) reason='Service Unavailable' ;;
+  *) reason=Status ;;
+esac
+
+if [ "$include" = 1 ]; then
+  printf 'HTTP/2.0 %s %s\n' "$status" "$reason"
+  printf 'Content-Type: application/json; charset=utf-8\r\n'
+  if [ "$next" = 1 ]; then printf 'Link: <https://api.github.com/fake-next-page>; rel="next"\r\n'; fi
+  printf '\r\n'
+fi
+if [ -n "$file" ]; then
+  cat "$scenario/$file"
+else
+  case $status in
+    204) ;;
+    2??) printf '{}\n' ;;
+    *) printf '{"message":"%s","status":"%s"}\n' "$reason" "$status" ;;
+  esac
+fi
+
+case $status in
+  2??)
+    # Like gh: a GraphQL response with an errors array exits 1 despite HTTP 200.
+    if [ "${argv[0]:-}" = api ] && [ "${argv[1]:-}" = graphql ] && [ -n "$file" ] && grep -q '"errors"' "$scenario/$file"; then
+      printf 'gh: GraphQL errors\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  *)
+    printf 'gh: %s (HTTP %s)\n' "$reason" "$status" >&2
+    exit 1
+    ;;
+esac
