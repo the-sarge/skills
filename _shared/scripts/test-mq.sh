@@ -2378,7 +2378,29 @@ refusal_case() { # <name> <response file> <exit> <regex>
   qresult "$1" ".exit == $3 and .recovery == \"new-op\""
   qintent "$1" ".state == \"failed:$3\""
 }
-refusal_case enqueue_stale_head_refusal_12_persisted refusal-stale-head.json 12 '^head-changed: stale-head'
+# The captured stale-head message names PR #27 (Phase 0's request): the world is moved to
+# PR 27 so the request matches the captured sample, which stays verbatim (C-021).
+q27() { # <name>: the scenario's request and reads become PR 27's
+  local d
+  d=$(mdir "$1")
+  awk -F '\t' 'BEGIN { OFS = "\t" } { sub(/-F number=7$/, "-F number=27", $2); print }' "$d/keys" >"$d/keys.27" && mv "$d/keys.27" "$d/keys"
+  jq '.data.repository.pullRequest.number = 27' "$d/pr.json" >"$d/pr.27" && mv "$d/pr.27" "$d/pr.json"
+  jq 'map(.number = 27)' "$d/open-prs.json" >"$d/open-prs.27" && mv "$d/open-prs.27" "$d/open-prs.json"
+  sed 's/^7 /27 /' "$d/args" >"$d/args.27" && mv "$d/args.27" "$d/args"
+}
+refusal_case_27() { # <name> <response file> <exit> <regex>
+  qnew "$1" send
+  q27 "$1"
+  mresp "$1" mutation "$2"
+  qstart "$1"
+  qstep "$1" "$3" "$4"
+  qstep "$1" "$3" "$4"
+  scenario_end
+  one_mutation "$1"
+  qresult "$1" ".exit == $3 and .recovery == \"new-op\""
+  qintent "$1" ".state == \"failed:$3\""
+}
+refusal_case_27 enqueue_stale_head_refusal_12_persisted refusal-stale-head.json 12 '^head-changed: stale-head'
 refusal_case enqueue_policy_refusal_15_persisted refusal-policy.synthetic.json 15 '^refused: policy'
 refusal_case enqueue_not_mergeable_refusal_15_persisted refusal-not-mergeable.synthetic.json 15 '^refused: not-mergeable'
 refusal_case enqueue_already_queued_refusal_15 refusal-already-queued.json 15 '^refused: already-queued$'
@@ -2392,6 +2414,35 @@ qrecon enqueue_unrecognised_refusal_reconciles_20
 qrun enqueue_unrecognised_refusal_reconciles_20 20 '^indeterminate: '
 qresult enqueue_unrecognised_refusal_reconciles_20 '.recovery == "escalate" and .handle == null'
 qintent enqueue_unrecognised_refusal_reconciles_20 '.state == "sending"'
+
+# A refusal is recognised only as recorded: data.enqueuePullRequest explicitly null, one
+# UNPROCESSABLE error at path ["enqueuePullRequest"], the complete known message (the
+# stale head's naming this request's PR). A success needs every selected field with its
+# recorded type. Anything else is unknown: sending, 20, read-only reconciliation, one
+# mutation in all (C-021).
+partial_case() { # <name> <base response file> <jq edit>
+  qnew "$1" send
+  jq "$3" "$qb/$2" >"$(mdir "$1")/response.json"
+  mresp "$1" mutation response.json
+  qrecon "$1"
+  qrun "$1" 20 '^indeterminate: '
+  one_mutation "$1"
+  qintent "$1" '.state == "sending"'
+}
+n=enqueue_partial_response_reconciles_20
+partial_case "$n/refusal-result-absent" refusal-already-queued.json 'del(.data.enqueuePullRequest)'
+partial_case "$n/refusal-data-absent" refusal-already-queued.json 'del(.data)'
+partial_case "$n/refusal-path-wrong" refusal-already-queued.json '.errors[0].path = ["pullRequest"]'
+partial_case "$n/refusal-path-absent" refusal-already-queued.json 'del(.errors[0].path)'
+partial_case "$n/refusal-wording-extended" refusal-already-queued.json '.errors[0].message += "."'
+partial_case "$n/stale-head-other-pr" refusal-stale-head.json '.'
+partial_case "$n/stale-head-substring" refusal-stale-head.json '.errors[0].message = "Not this: expected head oid does not match the current head oid"'
+partial_case "$n/success-position-absent" enqueued.json 'del(.data.enqueuePullRequest.mergeQueueEntry.position)'
+partial_case "$n/success-position-string" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.position = "1"'
+partial_case "$n/success-state-absent" enqueued.json 'del(.data.enqueuePullRequest.mergeQueueEntry.state)'
+partial_case "$n/success-jump-absent" enqueued.json 'del(.data.enqueuePullRequest.mergeQueueEntry.jump)'
+partial_case "$n/success-head-commit-absent" enqueued.json 'del(.data.enqueuePullRequest.mergeQueueEntry.headCommit)'
+partial_case "$n/success-base-commit-malformed" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.baseCommit = {oid: 7}'
 
 lost_world() { # <name> <mutation response>: a lost response, then the live entry and admission seen
   qnew "$1" send
@@ -2578,6 +2629,23 @@ scenario_run -E MQ_TEST_KILL_AT=after-prepared 137 '^$' -- enqueue "${Q_ARGV[@]}
 scenario_run -e "^mq: enqueue: op $Q_OP already names another request" 2 '^$' -- \
   enqueue 7 --op "$Q_OP" --head dddddddddddddddddddddddddddddddddddddddd --assessed-base "$E_BASE" --result result.json --repo o/r
 scenario_end
+
+# Two distinct requests with one op both pass the scan before either writes an intent:
+# the atomic binding at the state root lets one send and ends the other 2 (C-017). The
+# held request (PR 8) never reads anything; the other (PR 7) is admitted.
+n=enqueue_op_bound_once_across_requests
+qnew "$n" send
+qstart "$n"
+scenario_spawn -E MQ_TEST_HOLD_AT=after-absence other -- \
+  enqueue 8 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$E_BASE" --result other.json --repo o/r
+scenario_await after-absence
+qstep "$n" 0 "$ok_handle"
+scenario_release after-absence
+scenario_join other 2 '^$'
+grep -q "^mq: enqueue: op $Q_OP already names another request" "$sb/err.other" || problem "the other request's refusal is missing"
+scenario_end
+one_mutation "$n"
+assert_json "$n" cwd/other.json '.exit == 2 and .outcome == "error"'
 
 # --- the retry rule -------------------------------------------------------------------
 # History since the head became current, in timeline order (R27).
@@ -2814,6 +2882,33 @@ qrun enqueue_jump_cleanup_bounded 0 "$ok_handle"
 assert_calls enqueue_jump_cleanup_bounded '^sleep 120$' 15
 assert_calls enqueue_jump_cleanup_bounded 'cancel' 0
 qresult enqueue_jump_cleanup_bounded ".exit == 0 and .recovery == \"none\" and (.detail | test(\"left for the owner: $R1\$\"))"
+
+# A cancel needs the run's status read as unfinished, and both group commits valid
+# (40-hex), distinct and of the same entry (decision 6 (b); C-009): a run whose status is
+# missing, malformed or unknown, or whose entry's new commit is malformed, stays pending
+# to the 30-minute bound and is left for the owner, with no cancel POST.
+for c in missing:'del(.status)' number:'.status = 7' unknown:'.status = "frozen"'; do
+  n=jump_cleanup_status_unreadable_no_cancel/${c%%:*}
+  jump_world "$n"
+  mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
+  mjq "$n" run-r1.json "${c#*:}"
+  madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*16'
+  madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+  qrun "$n" 0 "$ok_handle"
+  assert_calls "$n" 'cancel' 0
+  qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
+done
+for c in upper:'"94E9BDA9000000000000000000000000000000AA"' short:'"94e9bda9"'; do
+  n=jump_cleanup_replacement_oid_malformed_no_cancel/${c%%:*}
+  jump_world "$n"
+  mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
+  mjq "$n" queue-rebuilt.json ".data.repository.mergeQueue.entries.nodes[0].headCommit.oid = ${c#*:}"
+  madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*16'
+  madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+  qrun "$n" 0 "$ok_handle"
+  assert_calls "$n" 'cancel' 0
+  qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
+done
 
 # Killed after the first cleanup round: the resume finishes the cleanup from the persisted
 # snapshot (no new snapshot read, no second mutation).

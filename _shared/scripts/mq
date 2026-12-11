@@ -1713,7 +1713,9 @@ cmd_evidence() {
 #   cleanup-<op>.json     the jump cleanup's progress
 #   wait-<sha256(entry)>/ the one watcher of an entry on this host (host, pid inside)
 # and per handle receipt-<sha256(handle)>.json (mq_receipt_path), mq's private
-# per-attempt state (R32; the exact-key document is the status JSON). Every writer
+# per-attempt state (R32; the exact-key document is the status JSON). At the state root,
+# ops/<op> is a symlink naming the one request directory (<sha256(repo)>/<pr>/<head>)
+# the op is bound to (enq_bind_op), created before that request's intent. Every writer
 # sets v and handle. Enqueue (mq_receipt_merge) writes op, pr, certified_head, entry,
 # enqueued_at, assessed_base, position, retry_of and infra_retry; wait (wt_update)
 # writes op, pr, certified_head, entry, enqueued_at, assessed_base, state, position,
@@ -1944,7 +1946,9 @@ mq_test_point() {
 #    `mq mode`, the target's tip (≠ --assessed-base: 14 base-moved <tip>).
 # 7. mkdir claim-<op> (exists: 20 escalate), `claimed`, `sending`, one
 #    enqueuePullRequest(expectedHeadOid: --head, jump). Recorded refusals: stale head 12,
-#    already queued 15 already-queued, and two synthetic ones (not mergeable, policy) 15.
+#    already queued 15 already-queued, and two synthetic ones (not mergeable, policy) 15,
+#    each recognised only in its recorded shape (MQ_ENQUEUE_VERDICT_JQ); a success needs
+#    every selected field; any other response reconciles (step 8).
 # 8. Reconciliation, read-only: no admission is adopted without the persisted response
 #    (R5); 20 resume while the PR or timeline read fails, else 20 escalate. Before it
 #    ends 20 it reads the intent again: an op the sender meanwhile recorded as accepted
@@ -2529,6 +2533,40 @@ enq_final_reads() {
 }
 
 # Steps 7 and 8: claim, send once, reconcile ------------------------------------------------
+# The enqueue response's verdict (step 7; R5). Arguments: $iso (MQ_ISO_RE) and $pr (the
+# request). A refusal is recognised only in its recorded shape: data.enqueuePullRequest
+# present and null, exactly one UNPROCESSABLE error at path ["enqueuePullRequest"], and
+# the complete message. Recorded in Phase 0 (Q13): the stale head (naming the request's
+# PR) and the duplicate. Assumed (synthetic fixtures): not mergeable and the queue
+# policy. A success needs no errors and every field the mutation selects, with its
+# recorded type: id (non-empty string), position (number or null), state (string),
+# enqueuedAt (ISO), jump (boolean), headCommit and baseCommit (null or {oid: string}).
+# Anything else is "unknown": the op stays sending and reconciles read-only (C-021).
+IFS= read -r -d '' MQ_ENQUEUE_VERDICT_JQ <<'JQ' || true
+def commit: . == null or (type == "object" and (.oid | type) == "string");
+if type != "object" then "unknown"
+elif has("errors") then
+  if (.errors | type) == "array" and (.errors | length) == 1 and (.errors[0] | type) == "object"
+    and .errors[0].type == "UNPROCESSABLE" and .errors[0].path == ["enqueuePullRequest"]
+    and (.data | type) == "object" and (.data | has("enqueuePullRequest")) and .data.enqueuePullRequest == null
+    and (.errors[0].message | type) == "string"
+  then .errors[0].message as $m
+    | if $m == "Failed to add PR #\($pr): expected head oid does not match the current head oid" then "12 stale-head: \($m)"
+      elif $m == "Pull request is already in the queue" then "15 already-queued"
+      elif $m == "Pull request is not mergeable" then "15 not-mergeable"
+      elif $m == "Pull request does not meet the merge queue requirements of the base branch" then "15 policy: \($m)"
+      else "unknown" end
+  else "unknown" end
+elif (.data.enqueuePullRequest?.mergeQueueEntry? | type) == "object"
+  and (.data.enqueuePullRequest.mergeQueueEntry
+    | (.id | type == "string" and length > 0) and (.enqueuedAt | type == "string" and test($iso))
+      and has("position") and (.position == null or (.position | type) == "number")
+      and (.state | type) == "string" and (.jump | type) == "boolean"
+      and has("headCommit") and (.headCommit | commit) and has("baseCommit") and (.baseCommit | commit))
+then "accepted"
+else "unknown" end
+JQ
+
 enq_send() {
   local body verdict
   mq_test_point before-claim
@@ -2544,25 +2582,7 @@ enq_send() {
   mq_test_point after-response
   verdict=unknown
   if [ "$MQ_ERR" = ok ]; then
-    verdict=$(jq -r --arg iso "$MQ_ISO_RE" '
-      if type != "object" then "unknown"
-      elif has("errors") then
-        if (.errors | type) == "array" and (.errors | length) == 1 and .errors[0].type == "UNPROCESSABLE"
-          and (.data.enqueuePullRequest? == null) and (.errors[0].message | type) == "string"
-        then .errors[0].message as $m
-          # Recorded in Phase 0 (Q13): the stale head and the duplicate. Assumed (synthetic
-          # fixtures): not mergeable and the queue policy. Any other message: unknown.
-          | if ($m | test("expected head oid does not match the current head oid")) then "12 stale-head: \($m)"
-            elif $m == "Pull request is already in the queue" then "15 already-queued"
-            elif $m == "Pull request is not mergeable" then "15 not-mergeable"
-            elif $m == "Pull request does not meet the merge queue requirements of the base branch" then "15 policy: \($m)"
-            else "unknown" end
-        else "unknown" end
-      elif (.data.enqueuePullRequest.mergeQueueEntry | type) == "object"
-        and (.data.enqueuePullRequest.mergeQueueEntry.id | type == "string" and length > 0)
-        and (.data.enqueuePullRequest.mergeQueueEntry.enqueuedAt | type == "string" and test($iso))
-      then "accepted"
-      else "unknown" end' <<<"$body" 2>/dev/null) || verdict=unknown
+    verdict=$(jq -r --arg iso "$MQ_ISO_RE" --arg pr "$enq_pr" "$MQ_ENQUEUE_VERDICT_JQ" <<<"$body" 2>/dev/null) || verdict=unknown
   fi
   case $verdict in
     accepted)
@@ -2672,8 +2692,8 @@ enq_cleanup_guarded() {
 }
 
 # enq_cleanup: decision 6 (b) on the persisted snapshot: a snapshot run is cancelled only
-# when the entry whose non-null headCommit it ran on, and whose PR its queue ref names,
-# now reads a different non-null headCommit. Rounds every 120 s until every snapshot run
+# when its status reads unfinished and the entry whose headCommit it ran on, and whose PR
+# its queue ref names, now reads a different headCommit, both 40-hex SHAs. Rounds every 120 s until every snapshot run
 # is cancelled or completed, at most 30 minutes from the first round (persisted, so a
 # resume keeps the bound); the runs left go to the result detail for the owner.
 # Admission never depends on it.
@@ -2702,6 +2722,9 @@ enq_cleanup() {
         state=$(jq -c --argjson id "$id" '.finished += [$id]' <<<"$state")
         continue
       fi
+      # Only a status read as unfinished is cancellable; a missing or unknown one is read
+      # again next round (C-009).
+      case $status in in_progress | queued | waiting | requested | pending) ;; *) continue ;; esac
       [ -n "$entries" ] || continue
       head=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .head_sha' "$snap")
       run_pr=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .pr | numbers | tostring' "$snap")
@@ -2710,7 +2733,8 @@ enq_cleanup() {
         '[.entries[] | select(.head == $h and .pr == $pr)] | if length == 1 then .[0].id else "" end' "$snap")
       [ -n "$proof_entry" ] || continue
       now_head=$(jq -r --arg e "$proof_entry" '[.[] | select(.id == $e)] | if length == 1 then (.[0].head // "") else "" end' <<<"$entries")
-      if [ -n "$now_head" ] && [ "$now_head" != "$head" ]; then
+      # Both group commits 40-hex and distinct: a malformed commit proves no rebuild.
+      if [[ $head =~ ^[0-9a-f]{40}$ && $now_head =~ ^[0-9a-f]{40}$ ]] && [ "$now_head" != "$head" ]; then
         gh_call body api -X POST "repos/$mq_repo/actions/runs/$id/cancel"
         if [ "$MQ_ERR" = ok ]; then
           state=$(jq -c --argjson id "$id" '.cancelled += [$id]' <<<"$state")
@@ -2730,6 +2754,23 @@ enq_cleanup() {
   state=$(jq -c --arg left "$left" '.done = true
     | .detail = "jump cleanup: cancelled \(if (.cancelled | length) == 0 then "none" else .cancelled | map(tostring) | join(" ") end); left for the owner: \(if $left == "" then "none" else $left end)"' <<<"$state")
   mq_write_json "$prog" "$state"
+}
+
+# enq_bind_op: binds the op UUID to this request at the state root in one atomic step (a
+# symlink ops/<op> naming the request directory: created, or refused because it exists),
+# before this process can write an intent. The scan for another request's intent cannot
+# close the window in which two requests both find none; the binding does: of two
+# distinct requests with one op, one binds and the other ends 2 (C-017). The same
+# request finds its own binding and goes on to the intent lock.
+enq_bind_op() {
+  local root rel have
+  root=$(mq_state_root)
+  rel=${enq_dir#"$root"/}
+  (umask 077 && mkdir -p "$root/ops") || die 2 "enqueue: cannot create $root/ops"
+  if ! ln -sn "$rel" "$root/ops/$enq_op" 2>/dev/null; then
+    have=$(readlink "$root/ops/$enq_op" 2>/dev/null) || die 2 "enqueue: cannot read the binding ops/$enq_op"
+    [ "$have" = "$rel" ] || die 2 "enqueue: op $enq_op already names another request ($have)"
+  fi
 }
 
 # Steps 2 to 7 for a prepared or claimed op.
@@ -2837,6 +2878,7 @@ cmd_enqueue() {
       enq_reconcile "op $enq_op has no local intent (it was launched elsewhere)"
     fi
     (umask 077 && mkdir -p "$enq_dir") || die 2 "enqueue: cannot create $enq_dir"
+    enq_bind_op
     if mkdir "$enq_dir/intent-$enq_op.lock" 2>/dev/null; then
       mq_write_json "$enq_intent" "$(jq -cn --arg op "$enq_op" --arg repo "$mq_repo" --argjson pr "$enq_pr" \
         --arg head "$enq_head" --arg base "$enq_assessed" --argjson jump "$enq_jump" --argjson readmit "$enq_readmit" \
