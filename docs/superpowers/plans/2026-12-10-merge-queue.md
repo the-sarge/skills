@@ -96,7 +96,7 @@ Branch `claude/mq-helper`. Consumes the merged Phase 0 results.
 
 | Command | Exits |
 | --- | --- |
-| `mq shape` | 0 conforms; 15 deviations (one line each); 2 usage or unsupported parser |
+| `mq shape` | 0 conforms; 15 deviations (one line each); 2 usage, invalid policy or unsupported parser |
 | `mq mode` | 0 `queue` / `direct` / `direct variant`; 3 `hold: <reason> <detail>`; 2 usage |
 | `mq evidence` | 0 verified; 15 complete mismatch; 20 pending or unreadable; 2 usage |
 | `mq enqueue` | 0 admitted; 12 head changed; 14 base moved; 15 refused; 20 indeterminate; 2 usage |

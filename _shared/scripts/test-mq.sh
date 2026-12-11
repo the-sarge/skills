@@ -1681,6 +1681,19 @@ enew "$n/with-mismatch" group
 mjq "$n/with-mismatch" jobs.json "$(ejob ci-desktop-web '.steps |= map(if .name == "Task" then .conclusion = null else . end)')"
 mjq "$n/with-mismatch" jobs.json "$(ejob ci-native-windows '.conclusion = "failure"')"
 erun "$n/with-mismatch" 20 '^pending: job ci-desktop-web: step Task has no conclusion$'
+# The same lag one level up: a completed required job without a conclusion (null or
+# absent) is pending (20), never a mismatch, and it outranks another lane's mismatch.
+n=evidence_job_conclusion_null_pending_20
+enew "$n/null" group
+mjq "$n/null" jobs.json "$(ejob ci-desktop-web '.conclusion = null')"
+erun "$n/null" 20 '^pending: job ci-desktop-web has no conclusion$'
+enew "$n/absent" group
+mjq "$n/absent" jobs.json "$(ejob ci-desktop-web 'del(.conclusion)')"
+erun "$n/absent" 20 '^pending: job ci-desktop-web has no conclusion$'
+enew "$n/with-mismatch" group
+mjq "$n/with-mismatch" jobs.json "$(ejob ci-desktop-web '.conclusion = null')"
+mjq "$n/with-mismatch" jobs.json "$(ejob ci-native-windows '.conclusion = "failure"')"
+erun "$n/with-mismatch" 20 '^pending: job ci-desktop-web has no conclusion$'
 enew evidence_jobs_later_page group
 d=$(mdir evidence_jobs_later_page)
 jq '.jobs |= .[0:4]' "$d/jobs.json" >"$d/jobs-p1.json"
@@ -3391,13 +3404,17 @@ w_left=$(find "$sb/$W_STATE_REL" -maxdepth 1 -name 'wait-*.stale.*' | wc -l | tr
 [ ! -e "$sb/cwd/a.json" ] || problem "the refused watcher wrote a result"
 scenario_end
 
+# A lock naming another host is refused like a live one: 20 and no result write, since
+# the --result path may be that watcher's (a state directory shared between hosts, or a
+# host whose uname -n changed under a live watcher).
 scenario_start wait_other_host_lock_escalate
-mkdir -p "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")"
+mkdir -p "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")" "$sb/cwd"
 printf 'other-host\n' >"$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")/host"
 printf '1\n' >"$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")/pid"
+printf '{"owner":"the live watcher"}\n' >"$sb/cwd/result.json"
 scenario_run -e 'other-host' 20 "$(wout indeterminate)" -- wait "$W_HANDLE" --result result.json
+[ "$(cat "$sb/cwd/result.json")" = '{"owner":"the live watcher"}' ] || problem "the refused watcher rewrote the result file"
 scenario_end
-qresult wait_other_host_lock_escalate '.recovery == "escalate"'
 assert_calls wait_other_host_lock_escalate '^gh ' 0
 
 # Local tooling failures: 2, an error result, no remote call.

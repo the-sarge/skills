@@ -20,9 +20,7 @@ vendor/<source>/    # third-party skills, pinned and checked (see Vendored skill
 scripts/            # install-skills.sh, the vendor tools and the CI helpers, with their tests
 ```
 
-`_shared/` is not a skill. It holds shared helpers (below) and the protocol documents that skills reference as
-`../_shared/<FILE>.md`, so the rules live in one place instead of being restated
-— and drifting — inside each caller.
+`_shared/` is not a skill. It holds shared helpers (below) and the protocol documents that skills reference as `../_shared/<FILE>.md`, so the rules live in one place instead of being restated — and drifting — inside each caller.
 
 | Document | Owns |
 | --- | --- |

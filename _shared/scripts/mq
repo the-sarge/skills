@@ -154,7 +154,7 @@ Usage of wait:  mq wait <handle> [--result FILE]
   prints <outcome> <handle>: merged (0), removed (10), closed (11), superseded (12),
   merged-unverified (13), withdrawn (16) or indeterminate (20); the detail goes to
   stderr and the result file; exit 2 writes outcome error. Refused because another
-  watcher on this host follows the entry: 20, and no result file
+  watcher holds the entry's lock: 20, and no result file
 Usage of status: mq status [--repo OWNER/NAME]
                  mq status --attempt HANDLE [--repo OWNER/NAME]
   read-only; prints the default branch's queue, fields separated by one space, - for
@@ -1503,8 +1503,8 @@ ev_policy() {
 
 # The jobs predicate (step 4). Input: the jobs. Arguments: $checks (null when no usable
 # base policy names them: completeness only), $event. Output: one line per finding,
-# every "pending <detail>" first, then "mismatch <detail>". A step of a completed job
-# without a conclusion (null or absent) lags the job: pending, never a mismatch. A job
+# every "pending <detail>" first, then "mismatch <detail>". A completed required job,
+# or a step of one, without a conclusion (null or absent) lags: pending, never a mismatch. A job
 # that is not a required check is not judged here (R28): a queue entry that adds a lane
 # verifies its required checks against the base policy, and shape at the executed
 # revision holds every job to that revision's policy.
@@ -1522,6 +1522,7 @@ def step($j; $n; $want):
  (. as $jobs | ($checks // [])[] as $c | [$jobs[] | select(.name == $c)] as $m
    | if ($m | length) == 0 then "mismatch job \($c) missing"
      elif ($m | length) > 1 then "mismatch job \($c) appears \($m | length) times"
+     elif $m[0].conclusion == null then "pending job \($c) has no conclusion"
      elif $m[0].conclusion == "skipped" then "mismatch job \($c) skipped"
      elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
      else $m[0] as $j
@@ -2429,8 +2430,12 @@ enq_queue_entries() {
 # group-runs-malformed).
 # The per-status reads are no snapshot, so they go in lifecycle order (requested,
 # waiting, pending, queued, in_progress): a run that moves forward between two reads
-# moves into a status read later, and is listed by one of them. In any other order a run
-# picked up by a runner between the queued and the in_progress read would be in neither.
+# (requested, waiting or pending to queued, or queued to in_progress) moves into a status
+# read later, and is listed by one of them; in any other order a run picked up by a
+# runner between the queued and the in_progress read would be in neither. A run moving
+# back, in_progress to waiting (a job reaching an environment's protection rules), could
+# be missed, but is out of reach: shape forbids `environment` in a conforming ci.yml's
+# jobs.
 mq_unfinished_group_runs() {
   local _ur_out=$1 _ur_runs='[]' _ur_body _ur_status _ur_r
   printf -v "$_ur_out" '%s' ''
@@ -2878,9 +2883,9 @@ enq_follow() {
 #    established is kept when the PR is later closed, reopened or readmitted (decision 3).
 # 3. One watcher per entry: mkdir wait-<sha256(entry)>/ in the attempt's state directory,
 #    holding host and pid. A live pid on this host, or another host's lock: 20 escalate
-#    (the coordinator transfers watcher ownership by entry ID); refused because a watcher
-#    on this host holds or has just taken the lock, the result file is not written (it
-#    may be that watcher's). A dead pid on this host is replaced: moved aside atomically
+#    (the coordinator transfers watcher ownership by entry ID); refused because another
+#    watcher holds or has just taken the lock, the result file is not written (it may be
+#    that watcher's). A dead pid on this host is replaced: moved aside atomically
 #    (mv; one mover wins), then mkdir; a mover that took a live watcher's lock puts it
 #    back, and says so when a third watcher has recreated the lock meanwhile. The lock is
 #    removed on exit while its pid file still holds this process's pid.
@@ -3083,8 +3088,10 @@ wt_end() {
   exit "$rc"
 }
 
-# wt_refuse <detail>: another watcher on this host holds the entry's lock (or has just
-# taken it): 20 escalate without writing --result, which may be that watcher's file.
+# wt_refuse <detail>: another watcher holds the entry's lock (or has just taken it), on
+# this host or, by the lock's record, another: 20 escalate without writing --result,
+# which may be that watcher's file (on another host too: a state directory shared
+# between hosts, or a host name that changed under a live watcher).
 wt_refuse() {
   wt_result=''
   wt_end 20 escalate "$1"
@@ -3499,7 +3506,7 @@ wt_lock() {
       wt_refuse "the watcher lock ${d##*/} of entry $wt_entry names no host or pid"
     fi
     if [ "$h" != "$(mq_host)" ]; then
-      wt_end 20 escalate "the watcher of entry $wt_entry runs on host $h (pid $p); the coordinator transfers watcher ownership by entry ID"
+      wt_refuse "the watcher of entry $wt_entry runs on host $h (pid $p); the coordinator transfers watcher ownership by entry ID"
     fi
     if wt_pid_alive "$p"; then wt_refuse "a live watcher (pid $p on $h) follows entry $wt_entry"; fi
     # The dead lock is moved aside atomically: of two watchers replacing it, one move
@@ -3610,7 +3617,8 @@ cmd_wait() {
 # mq status [--repo OWNER/NAME]
 # mq status --attempt HANDLE [--repo OWNER/NAME]
 # Read-only: it never cancels, never sends, and writes no state, receipt or result file.
-# Exits: 0 the report printed; 20 unreadable (stdout empty, the read on stderr); 2 usage.
+# Exits: 0 the report printed; 20 unreadable (stdout empty, the read on stderr); 2 usage
+# or local failure.
 # Any failed, partial or malformed read that the report rests on, 403 included (R11), is
 # unreadable: never a partial report presented as complete.
 #
