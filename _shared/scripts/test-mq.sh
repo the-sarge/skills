@@ -708,9 +708,21 @@ printf 'on: [pull_request]\n' >"$t/sig/i_plain"
 printf 'on: "\\q"\n' >"$t/sig/j_unparseable"
 run_scenario -s mode_text_signal_cases 0 \
   '^a_block_backslash=1 b_double_escape=1 c_trigger=0 d_flow_escape=0 e_w1=0 f_w2_map=0 g_escaped_on_key=0 h_comment_literal=0 i_plain=1 j_unparseable=3 $' -- \
-  "for f in '$t'/sig/*; do s=0; mode_text_signal \"\$f\" || s=\$?; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
+  "mq_tmp=\$PWD; for f in '$t'/sig/*; do s=0; mode_text_signal \"\$f\" || s=\$?; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
 run_scenario -s -p "$t/path-mode-no-yq" mode_text_signal_without_yq 0 '^b_double_escape=2 c_trigger=0 i_plain=1 $' -- \
-  "for f in '$t'/sig/b_double_escape '$t'/sig/c_trigger '$t'/sig/i_plain; do s=0; mode_text_signal \"\$f\" || s=\$?; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
+  "mq_tmp=\$PWD; for f in '$t'/sig/b_double_escape '$t'/sig/c_trigger '$t'/sig/i_plain; do s=0; mode_text_signal \"\$f\" || s=\$?; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
+
+# Temporary files of mode_text_signal and gql_nodes live in the command's private
+# directory ($mq_tmp), so an interrupted run leaves nothing behind in TMPDIR. With rm
+# disabled (an interruption before clean-up), TMPDIR keeps only gh_call's two files.
+d="$t/mode/tmp_files_in_private_dir"
+mkdir -p "$d"
+printf '{"data": {"c": {"nodes": [], "pageInfo": {"hasNextPage": false, "endCursor": null}}}}\n' >"$d/conn.json"
+printf 'api graphql -f query=q conn.json\n' >"$d/calls"
+run_scenario -s -d "$d" tmp_files_in_private_dir 0 '^tmpdir=2 private=3$' -- \
+  'shopt -s nullglob; mkdir a b; export TMPDIR=$PWD/a; mq_tmp=$PWD/b; printf "%s\n" "x: \"a\\\\tb\"" >x.yml; rm() { :; }
+   mode_text_signal x.yml || true; gql_nodes out .data.c -f query=q
+   set -- a/*; na=$#; set -- b/*; printf "tmpdir=%s private=%s\n" "$na" "$#"'
 
 # Absence is proven only by a readable, untruncated parent tree.
 mnew mode_plain_masked_404_holds/repo plain
@@ -1261,6 +1273,21 @@ madd evidence_historical_policy_unchanged_by_later_edit later 'api repos/o/r/bra
 madd evidence_historical_policy_unchanged_by_later_edit later2 'api repos/o/r/contents/*' policy-later.json+optional
 erun evidence_historical_policy_unchanged_by_later_edit 0 "$ok_group"
 assert_calls evidence_historical_policy_unchanged_by_later_edit 'branches/|contents/' 0
+# A merged PR's base is its merge commit's parent: a later edit at main's tip (offered,
+# never read) changes nothing either.
+n=evidence_historical_policy_unchanged_by_later_edit/merged_pr
+enew "$n" direct
+d=$(mdir "$n")
+mjq "$n" pull.json '.state = "closed" | .merged = true'
+mjq "$n" open-prs.json '[]'
+jq --arg m "$E_MERGE" --arg b "$E_BASE" '.sha = $m | .parents = [{sha: $b}]' "$eb/commit.json" >"$d/commit-merge.json"
+jq '.commit.sha = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"' "$mb/branch.json" >"$d/branch-later.json"
+jq '.lanes["ci-required"].timeout_minutes = 30' "$example" >"$d/policy-later.json"
+mresp "$n" branch branch-later.json+optional
+ekeys "$n" mcommit bcommit
+madd "$n" later2 'api repos/o/r/contents/*' policy-later.json+optional
+erun "$n" 0 "$ok_pr"
+assert_calls "$n" 'branches/|contents/' 0
 
 # The pull_request binding (R3, R4).
 enew evidence_other_pr_same_head_15 direct
@@ -1270,7 +1297,7 @@ erun evidence_other_pr_same_head_15 15 "^mismatch: run head_branch feature-b is 
 enew evidence_two_open_prs_same_head_ref_20 direct
 mjq evidence_two_open_prs_same_head_ref_20 open-prs.json '. + [.[0] | .number = 8 | .base.ref = "release"]'
 mdrop evidence_two_open_prs_same_head_ref_20 timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
-erun evidence_two_open_prs_same_head_ref_20 20 '^unreadable: escalate: open pr 8 has the same head ref and SHA$'
+erun evidence_two_open_prs_same_head_ref_20 20 '^escalate: open pr 8 has the same head ref and SHA$'
 enew evidence_pr_targets_other_base_15 direct
 mjq evidence_pr_targets_other_base_15 pull.json '.base.ref = "alt"'
 mdrop evidence_pr_targets_other_base_15 openprs timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
@@ -1321,7 +1348,22 @@ erun evidence_timeline_errors_20 20 '^unreadable: timeline-malformed$'
 enew evidence_two_candidate_runs_20 direct
 mjq evidence_two_candidate_runs_20 runs.json '.total_count = 2 | .workflow_runs += [.workflow_runs[0] | .id = 48714803012 | .created_at = "2026-12-11T04:38:56Z"]'
 mdrop evidence_two_candidate_runs_20 branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
-erun evidence_two_candidate_runs_20 20 '^unreadable: escalate: 2 candidate runs in the ready cycle: 48709354133 48714803012$'
+erun evidence_two_candidate_runs_20 20 '^escalate: 2 candidate runs in the ready cycle: 48709354133 48714803012$'
+# 3: an entry the filter cannot judge is unreadable, never dropped.
+enew evidence_open_prs_entry_missing_field_20 direct
+mjq evidence_open_prs_entry_missing_field_20 open-prs.json '. + [.[0] | .number = 8 | del(.head.sha)]'
+mdrop evidence_open_prs_entry_missing_field_20 timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_open_prs_entry_missing_field_20 20 '^unreadable: open-pulls-malformed$'
+enew evidence_open_prs_entry_without_head_repo_20 direct
+mjq evidence_open_prs_entry_without_head_repo_20 open-prs.json '. + [.[0] | .number = 8 | .head.repo = null]'
+mdrop evidence_open_prs_entry_without_head_repo_20 timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_open_prs_entry_without_head_repo_20 20 '^unreadable: open-pulls-malformed$'
+for field in path head_branch head_repository created_at; do
+  enew "evidence_runs_entry_missing_field_20/$field" direct
+  mjq "evidence_runs_entry_missing_field_20/$field" runs.json ".total_count = 2 | .workflow_runs += [.workflow_runs[0] | .id = 48714803012 | del(.$field)]"
+  mdrop "evidence_runs_entry_missing_field_20/$field" branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+  erun "evidence_runs_entry_missing_field_20/$field" 20 '^unreadable: runs-malformed$'
+done
 enew evidence_direct_head_behind_base_15 direct
 mjq evidence_direct_head_behind_base_15 compare.json '.status = "diverged" | .behind_by = 2'
 mdrop evidence_direct_head_behind_base_15 hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
@@ -1451,8 +1493,14 @@ jobs_case evidence_job_missing_15 group '.jobs |= map(select(.name != "ci-deskto
   '^mismatch: job ci-desktop-macos missing$'
 jobs_case evidence_duplicate_job_15 group '.jobs += [.jobs[] | select(.name == "ci-desktop-macos")]' \
   '^mismatch: job ci-desktop-macos appears 2 times$'
-jobs_case evidence_unexpected_job_15 group '.jobs += [.jobs[0] | .name = "b"]' \
-  '^mismatch: unexpected job b$'
+# R28: a lane the executed revision's policy adds (a queue entry that adds a lane) verifies:
+# required checks come from the base policy, and shape holds every job to the candidate's.
+enew evidence_extra_job_allowed_by_executed_policy_ok group
+d=$(mdir evidence_extra_job_allowed_by_executed_policy_ok)
+yq -i '.jobs["ci-extra"] = .jobs["ci-native-linux-arm64"] | .jobs["ci-extra"].steps[5].run = "task ci-extra"' "$d/ci.yml"
+mjq evidence_extra_job_allowed_by_executed_policy_ok policy-head.json '.required_checks += ["ci-extra"] | .lanes["ci-extra"] = .lanes["ci-native-linux-arm64"]'
+mjq evidence_extra_job_allowed_by_executed_policy_ok jobs.json '.jobs += [.jobs[1] | .name = "ci-extra" | .id += 100] | .total_count += 1'
+erun evidence_extra_job_allowed_by_executed_policy_ok 0 "$ok_group"
 # The Q15 payload: a failing step with continue-on-error records success, step and job,
 # so the recorded conclusions are all green; shape at the executed revision refuses it.
 enew evidence_masked_failure_15 group
