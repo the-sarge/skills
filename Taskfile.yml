@@ -52,9 +52,11 @@ tasks:
         exit $status
 
   docs-check:
-    desc: Whitespace errors in the change, over the same range scripts/ci-classify.sh uses
+    desc: Whitespace errors in the change, over the same range scripts/ci-classify.sh uses (vendored payload excluded)
     cmds:
-      - base="$("{{.CI_BASH}}" scripts/ci-base.sh)" && git diff --check "$base" "${CI_HEAD_SHA:-HEAD}"
+      # Vendored payload and generated patches (vendor/<source>/<dir>/...) keep upstream bytes,
+      # so they are left to scripts/check-vendor.sh; the source's own metadata files stay checked.
+      - base="$("{{.CI_BASH}}" scripts/ci-base.sh)" && git diff --check "$base" "${CI_HEAD_SHA:-HEAD}" -- . ':(exclude,glob)vendor/*/*/**'
 
   check:
     desc: Ordinary merge gate
@@ -65,5 +67,6 @@ tasks:
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/check-vendor.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-check-vendor.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-install-skills.sh'
-      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
+      # test-skill.sh builds its own fixture histories; the caller's classifier settings would point them at missing commits.
+      - 'env -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'

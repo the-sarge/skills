@@ -8,8 +8,8 @@
 #   ci-tools.sh path ROOT     print the PATH prefix: one version-keyed directory per tool
 #   ci-tools.sh install ROOT  make every tool available at its pinned version
 #
-# install trusts a copy already in ROOT/<tool>-<version>/ only when the binary's
-# SHA-256 matches the pinned value below, and removes any other copy there. With no
+# install trusts ROOT/<tool>-<version>/ only when it holds exactly one file, the binary,
+# whose SHA-256 matches the pinned value below, and removes the directory otherwise. With no
 # trusted copy it uses the one on PATH when that reports the pinned version, else it
 # downloads the pinned release for this platform, checks the archive's and the
 # binary's SHA-256, and moves the binary into place. So putting the prefix first on
@@ -85,10 +85,11 @@ ensure() {
   dir="$(tool_dir "$tool" "$version")"
 
   if test -e "$dir" || test -L "$dir"; then
-    if test -n "$binsum" && test -f "$dir/$bin" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
+    if test -n "$binsum" && test -d "$dir" && ! test -L "$dir" && test "$(ls -A "$dir" | wc -l | tr -d ' ')" = 1 \
+      && test -f "$dir/$bin" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
       return 0
     fi
-    printf 'ci-tools: removing %s, which does not hold the pinned %s binary\n' "$dir" "$tool" >&2
+    printf 'ci-tools: removing %s, which does not hold only the pinned %s binary\n' "$dir" "$tool" >&2
     rm -rf "$dir"
   fi
   if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
@@ -101,27 +102,35 @@ ensure() {
 
   mkdir -p "$root"
   stage="$(mktemp -d "$root/.stage.XXXXXX")"
-  curl -fsSL --retry 3 -o "$stage/archive.tar.gz" "$url"
-  actual="$(sha256 "$stage/archive.tar.gz")"
-  if test "$actual" != "$sum"; then
-    printf 'ci-tools: checksum mismatch for %s: expected %s, got %s\n' "$url" "$sum" "$actual" >&2
+  if ! fetch "$stage" "$url" "$sum" "$member" "$bin" "$binsum"; then
     rm -rf "$stage"
     return 1
   fi
-  tar -xzf "$stage/archive.tar.gz" -C "$stage" "$member"
-  mkdir "$stage/bin"
-  mv "$stage/$member" "$stage/bin/$bin"
-  actual="$(sha256 "$stage/bin/$bin")"
-  if test "$actual" != "$binsum"; then
-    printf 'ci-tools: checksum mismatch for %s in %s: expected %s, got %s\n' "$bin" "$url" "$binsum" "$actual" >&2
-    rm -rf "$stage"
-    return 1
-  fi
-  chmod 755 "$stage/bin/$bin"
   rm -rf "$dir"
   mv "$stage/bin" "$dir"
   rm -rf "$stage"
   printf 'ci-tools: installed %s in %s\n' "$want" "$dir"
+}
+
+# fetch STAGE URL SUM MEMBER BINARY BINSUM: download, verify and unpack into STAGE/bin.
+# Returns non-zero on any failure; the caller removes STAGE.
+fetch() {
+  local stage="$1" url="$2" sum="$3" member="$4" bin="$5" binsum="$6" actual
+  curl -fsSL --retry 3 -o "$stage/archive.tar.gz" "$url" || return 1
+  actual="$(sha256 "$stage/archive.tar.gz")" || return 1
+  if test "$actual" != "$sum"; then
+    printf 'ci-tools: checksum mismatch for %s: expected %s, got %s\n' "$url" "$sum" "$actual" >&2
+    return 1
+  fi
+  tar -xzf "$stage/archive.tar.gz" -C "$stage" "$member" || return 1
+  mkdir "$stage/bin" || return 1
+  mv "$stage/$member" "$stage/bin/$bin" || return 1
+  actual="$(sha256 "$stage/bin/$bin")" || return 1
+  if test "$actual" != "$binsum"; then
+    printf 'ci-tools: checksum mismatch for %s in %s: expected %s, got %s\n' "$bin" "$url" "$binsum" "$actual" >&2
+    return 1
+  fi
+  chmod 755 "$stage/bin/$bin"
 }
 
 al_url='' al_sum='' al_bin='' rg_url='' rg_sum='' rg_member='' rg_bin=''
