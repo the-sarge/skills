@@ -2595,6 +2595,28 @@ FAIL1="$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:50:00Z failed_chec
 retry_world retry_after_failure_ok send "$FAIL1"
 qrun retry_after_failure_ok 0 '^mq1\.' "${RETRY_ARGS[@]}"
 one_mutation retry_after_failure_ok
+# Decision 1's single-admission fallback is two-sided, as in wait (mq_near: within 1 s
+# of the handle's enqueued_at), in the current head cycle (C-007). The head moved away and
+# back after an older handle's attempt; the one admission since is not that handle's.
+OLD_HANDLE=$(henc "$(hjson MQE_old 2026-12-07T04:41:00Z "$Q_OP2")")
+AWAY_BACK="$(added 2026-12-07T04:41:00Z), $(removed 2026-12-07T04:50:00Z failed_checks github-merge-queue),
+  {__typename: \"HeadRefForcePushedEvent\", createdAt: \"2026-12-08T09:00:00Z\", afterCommit: {oid: \"dddddddddddddddddddddddddddddddddddddddd\"}},
+  {__typename: \"HeadRefForcePushedEvent\", createdAt: \"2026-12-09T09:00:00Z\", afterCommit: {oid: \"$E_HEAD\"}},
+  {__typename: \"ReadyForReviewEvent\", createdAt: \"2026-12-11T04:36:05Z\"}, $FAIL1"
+retry_world retry_old_handle_after_head_cycle_20 hist "$AWAY_BACK"
+qrun retry_old_handle_after_head_cycle_20 20 '^indeterminate: the failed attempt cannot be tied to --retry-of' \
+  --retry-of "$OLD_HANDLE" --infra-retry 'runner lost its network'
+qresult retry_old_handle_after_head_cycle_20 '.recovery == "escalate"'
+no_mutation retry_old_handle_after_head_cycle_20
+retry_world retry_actual_handle_after_head_cycle_ok send "$AWAY_BACK"
+qrun retry_actual_handle_after_head_cycle_ok 0 '^mq1\.' "${RETRY_ARGS[@]}"
+one_mutation retry_actual_handle_after_head_cycle_ok
+# A handle enqueued more than 1 s after the admission is not its handle either.
+LATE_HANDLE=$(henc "$(hjson MQE_late 2026-12-11T04:41:02Z "$Q_OP2")")
+retry_world retry_handle_after_admission_20 hist "$FAIL1"
+qrun retry_handle_after_admission_20 20 '^indeterminate: the failed attempt cannot be tied to --retry-of' \
+  --retry-of "$LATE_HANDLE" --infra-retry 'runner lost its network'
+no_mutation retry_handle_after_admission_20
 qintent retry_after_failure_ok ".state == \"accepted\" and .retry_of == \"$PREV_HANDLE\" and .infra_retry == \"runner lost its network\""
 retry_world retry_failure_without_retry_flag_15 hist "$FAIL1"
 qrun retry_failure_without_retry_flag_15 15 '^refused: removed-needs-retry'
@@ -3282,6 +3304,20 @@ mjq wait_merged_placeholder_only_13 jobs.json \
 mdrop wait_merged_placeholder_only_13 landed
 wrun -e 'Placeholder success, want skipped' wait_merged_placeholder_only_13 13 "$(wout merged-unverified)"
 qresult wait_merged_placeholder_only_13 '.exit == 13 and (.detail | test("evidence"))'
+
+# Decision 11: the merge rests only on required jobs complete by the merge time (the
+# MergedEvent at 03:59:35). One completed a second later: 13, no verified receipt; at the
+# merge time exactly it counts (C-003).
+wnew wait_merged_late_required_job_13 merged
+mjq wait_merged_late_required_job_13 jobs.json "$(ejob ci-desktop-web '.completed_at = "2026-12-11T03:59:36Z"')"
+mdrop wait_merged_late_required_job_13 landed
+wrun -e 'completed at 2026-12-11T03:59:36Z, after the merge at 2026-12-11T03:59:35Z' wait_merged_late_required_job_13 13 \
+  "$(wout merged-unverified)"
+wreceipt wait_merged_late_required_job_13 '.outcome == "merged-unverified"'
+wnew wait_merged_required_job_at_merge_time_ok merged
+mjq wait_merged_required_job_at_merge_time_ok jobs.json "$(ejob ci-desktop-web '.completed_at = "2026-12-11T03:59:35Z"')"
+wrun wait_merged_required_job_at_merge_time_ok 0 "$(wout merged)"
+wreceipt wait_merged_required_job_at_merge_time_ok '.outcome == "merged"'
 
 # The merged event names another commit than the attempt's removal: 13.
 wnew wait_merged_wrong_sha_13 merged-bare
@@ -4000,6 +4036,21 @@ scenario_run 0 '^\{.*\}$' -- status --attempt "$W_HANDLE"
 scenario_end
 sjson "$n/intent-runs-unreadable" ".assessed_base == \"$E_BASE\" and .outcome == \"removed\" and .run_id == null
   and .unavailable == [\"run_id\",\"run_attempt\",\"run_url\",\"lanes\"]"
+# Merged with a required job completed after the merge: merged-unverified; with its
+# completion time unreadable, or absent: not known yet (C-003).
+n2=status_attempt_merge_cutoff
+sattempt "$n2/late" merged
+mjq "$n2/late" lanes.json "$(ejob ci-desktop-web '.completed_at = "2026-12-11T03:59:36Z"')"
+mdrop "$n2/late" landed
+wrun "$n2/late" 0 '^\{.*\}$'
+sjson "$n2/late" '.outcome == "merged-unverified" and .recovery == "escalate"'
+for c in unreadable:'"yesterday"' absent:null; do
+  sattempt "$n2/${c%%:*}" merged
+  mjq "$n2/${c%%:*}" lanes.json "$(ejob ci-desktop-web ".completed_at = ${c#*:}")"
+  mdrop "$n2/${c%%:*}" landed
+  wrun -e 'outcome not known: evidence: pending' "$n2/${c%%:*}" 0 '^\{.*\}$'
+  sjson "$n2/${c%%:*}" '.outcome == null and .recovery == "resume"'
+done
 # Merged, the compare unreadable: the outcome cannot be told yet (resume), landed known.
 sattempt "$n/merged-compare-unreadable" merged
 mresp "$n/merged-compare-unreadable" landed 500

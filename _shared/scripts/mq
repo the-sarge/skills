@@ -1521,13 +1521,17 @@ ev_policy() {
 }
 
 # The jobs predicate (step 4). Input: the jobs. Arguments: $checks (null when no usable
-# base policy names them: completeness only), $event. Output: one line per finding,
+# base policy names them: completeness only), $event, and $cutoff: the merge time when
+# wait or status judge a merge (mq_evidence_merged_by), else "". With a cutoff, a required
+# job completed strictly later is a mismatch (decision 11: the merge did not rest on it)
+# and one whose completion time is unreadable is pending (C-003). Output: one line per finding,
 # every "pending <detail>" first, then "mismatch <detail>". A completed required job,
 # or a step of one, without a conclusion (null or absent) lags: pending, never a mismatch. A job
 # that is not a required check is not judged here (R28): a queue entry that adds a lane
 # verifies its required checks against the base policy, and shape at the executed
 # revision holds every job to that revision's policy.
 IFS= read -r -d '' MQ_JOBS_JQ <<'JQ' || true
+def at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
 def steps($j; $n): [$j.steps[] | select(.name == $n)];
 def step($j; $n; $want):
   steps($j; $n) as $s
@@ -1542,6 +1546,10 @@ def step($j; $n; $want):
    | if ($m | length) == 0 then "mismatch job \($c) missing"
      elif ($m | length) > 1 then "mismatch job \($c) appears \($m | length) times"
      elif $m[0].conclusion == null then "pending job \($c) has no conclusion"
+     elif $cutoff != "" and ($m[0].completed_at | type) == "string" and ($m[0].completed_at | at | not)
+     then "pending job \($c): completion time \($m[0].completed_at | tojson) unreadable"
+     elif $cutoff != "" and ($m[0].completed_at | type) == "string" and ($m[0].completed_at | fromdate) > ($cutoff | fromdate)
+     then "mismatch job \($c) completed at \($m[0].completed_at), after the merge at \($cutoff)"
      elif $m[0].conclusion == "skipped" then "mismatch job \($c) skipped"
      elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
      else $m[0] as $j
@@ -1564,7 +1572,7 @@ ev_jobs() {
     "$ev_tmp/jobs.json" >/dev/null 2>&1 || ev_stop jobs-malformed
   [ "$(jq length "$ev_tmp/jobs.json")" != 0 ] || ev_pending "jobs not yet published"
   # Into a file first: a predicate that fails must never read as no findings.
-  jq -r --argjson checks "$1" --arg event "$ev_want_event" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
+  jq -r --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
     >"$ev_tmp/jobs.findings" || die 2 "evidence: internal error: the jobs predicate failed"
   while IFS= read -r line; do
     case $line in
@@ -2023,8 +2031,11 @@ GQL
 # github-merge-queue; withdrawn (manual by a person); closed (manual by
 # github-merge-queue, $closed); else unknown. mq_queue_run($p; $t; $pr), on a run: a
 # $p (MQ_CI_PATH) merge_group run on a gh-readonly-queue/<$t>/pr-<$pr>-<sha> ref ($pr ""
-# for any PR), decision 6's ownership filter.
+# for any PR), decision 6's ownership filter. mq_near($at), on an ISO time: within 1 s of
+# $at either way (decision 1: mutation and event clocks differed by up to 1 s), the one
+# bound of both single-admission fallbacks, the retry rule's and wait's.
 IFS= read -r -d '' MQ_ATTEMPT_DEFS <<'JQ' || true
+def mq_near($at): (fromdate - ($at | fromdate)) | . >= -1 and . <= 1;
 def mq_user: type == "string" and length > 0 and . != "github-merge-queue" and (endswith("[bot]") | not);
 def mq_closed_before($i): [to_entries[] | select(.key < $i
     and (.value.__typename == "ClosedEvent" or .value.__typename == "ReopenedEvent")) | .value.__typename]
@@ -2079,10 +2090,10 @@ IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
   # the next step is base reassessment and recertification (a new op).
   elif $last.reason == "merge_conflict" then "refuse merge-conflict-needs-recertification (removed at \($last.at))"
   elif $retry != "true" then "refuse removed-needs-retry (\($last.reason) at \($last.at))"
-  # Decision 1: a group commit recorded for the handle, else exactly one admission, at
-  # or after the handle's enqueue time (mutation and event times differed by up to 1 s).
+  # Decision 1: a group commit recorded for the handle, else exactly one admission since
+  # the head became current, within 1 s of the handle's enqueue time (mq_near, as wait).
   elif ($group != "" and $last.before == $group)
-    or (($a | length) == 1 and ($last.added | fromdate) >= ($retry_at | fromdate) - 1) then "ok retry"
+    or (($a | length) == 1 and ($last.added | mq_near($retry_at))) then "ok retry"
   else "escalate the failed attempt cannot be tied to --retry-of (\($a | length) admissions, no recorded group commit)" end
 JQ
 
@@ -3027,7 +3038,7 @@ IFS= read -r -d '' MQ_WAIT_JQ <<'JQ' || true
   elif $m != null and rec($m.commit.oid? // null) then
     {kind: "unresolved", permanent: false,
      why: "merged event at \($m.createdAt) on recorded group commit \($m.commit.oid) without its removal event"}
-  elif ($adds | length) == 1 and (($adds[0].createdAt | fromdate) - ($at | fromdate) | . >= -1 and . <= 1) then
+  elif ($adds | length) == 1 and ($adds[0].createdAt | mq_near($at)) then
     ([$ev[] | select(.i > $adds[0].i and .__typename == "RemovedFromMergeQueueEvent")][0]) as $r
     | if $r == null
       then {kind: "unresolved", permanent: false,
@@ -3307,7 +3318,7 @@ wt_merged() {
   [ "$wt_p_merge" = "$g" ] || wt_finish 13 "group sha $g differs from landed $wt_p_merge"
   wt_credit "$g" "$mat" || return 0
   # A plain statement, not a `||` operand: it runs evidence through mq_capture.
-  wt_evidence "$g"
+  wt_evidence "$g" "$mat"
   [ "$mq_verdict" != incomplete ] || return 0
   wt_ancestry "$wt_p_merge" || return 0
   wt_finish 0 "merged: group $g landed on $wt_base; run $wt_run_id attempt 1 verified"
@@ -3374,13 +3385,21 @@ mq_credit() {
   done
 }
 
-# mq_evidence_check <run-id> <group> <pr> <target>: `mq evidence` on the credited attempt
-# 1, in-process (a subshell): 0 ok, 20 incomplete, 15 unverified; anything else is a
-# local tooling failure (exit 2).
+# mq_evidence_check <run-id> <group> <pr> <target> <merge-time>: `mq evidence` on the
+# credited attempt 1, in-process (a subshell), with the merge time as the jobs
+# predicate's cutoff (mq_evidence_merged_by; a standalone `mq evidence` has none): 0 ok,
+# 20 incomplete, 15 unverified; anything else is a local tooling failure (exit 2). A
+# merge time mq cannot read is incomplete.
 mq_evidence_check() {
   local out rc
+  if ! [[ $5 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    mq_verdict=incomplete mq_verdict_detail="merge time ${5:-missing} unreadable"
+    return 0
+  fi
+  mq_evidence_merged_by=$5
   mq_capture out rc cmd_evidence "$1" --attempt 1 --expect-sha "$2" --expect-event merge_group \
     --pr "$3" --base-ref "$4" --repo "$mq_repo"
+  mq_evidence_merged_by=
   case $rc in
     0) mq_verdict=ok mq_verdict_detail='' ;;
     20) mq_verdict=incomplete mq_verdict_detail="evidence: ${out%%$'\n'*}" ;;
@@ -3409,6 +3428,7 @@ mq_ancestry() {
 }
 mq_verdict=''
 mq_verdict_detail=''
+mq_evidence_merged_by=''
 
 # wt_credit <group> <merge-time>: the credited attempt (decision 10). Sets wt_run_id;
 # returns 1 with wt_detail when a read is incomplete; ends with 13 when no single
@@ -3439,11 +3459,11 @@ wt_credit() {
     | .group_base = $b' --arg id "$id" --arg u "$url" --arg b "${branch##*-}"
 }
 
-# wt_evidence <group>: `mq evidence` on the credited attempt (mq_evidence_check). Ends
+# wt_evidence <group> <merge-time>: `mq evidence` on the credited attempt (mq_evidence_check). Ends
 # 13 when unverified; when incomplete it sets wt_detail and returns 0 (the caller reads
 # mq_verdict), so that it runs as a plain statement (mq_capture).
 wt_evidence() {
-  mq_evidence_check "$wt_run_id" "$1" "$wt_pr" "$wt_base"
+  mq_evidence_check "$wt_run_id" "$1" "$wt_pr" "$wt_base" "$2"
   case $mq_verdict in
     incomplete) wt_detail=$mq_verdict_detail ;;
     unverified) wt_finish 13 "$mq_verdict_detail" ;;
@@ -3987,7 +4007,7 @@ st_merged() {
       ;;
   esac
   st_report_run "$st_run" 1
-  mq_evidence_check "$(jq -r .id <<<"$st_run")" "$g" "$st_pr" "$st_base"
+  mq_evidence_check "$(jq -r .id <<<"$st_run")" "$g" "$st_pr" "$st_base" "$mat"
   if [ "$mq_verdict" = ok ]; then mq_ancestry "$wt_p_merge" "$st_base"; fi
   case $mq_verdict in
     ok) st_outcome merged "merged: group $g landed on $st_base; run $(jq -r .id <<<"$st_run") attempt 1 verified" ;;
