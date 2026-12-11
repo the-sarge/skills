@@ -12,7 +12,7 @@ vars:
   # Interpreter for the scripts check runs directly; check-macos sets /bin/bash and also
   # puts it first on PATH so scripts those scripts start run under it too.
   CI_BASH: bash
-  # Pinned actionlint and ripgrep (scripts/ci-tools.sh), one version-keyed directory each,
+  # Pinned actionlint, ripgrep and yq (scripts/ci-tools.sh), one version-keyed directory each,
   # under a directory only this user can write (never a shared /tmp).
   CI_TOOLS_ROOT:
     sh: printf '%s/skills-ci-tools' "${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}"
@@ -65,6 +65,8 @@ tasks:
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/check-vendor.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-check-vendor.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-install-skills.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" _shared/scripts/test-mq.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" _shared/ci-queue/test-ci-queue.sh'
       # test-skill.sh builds its own fixture histories; the caller's classifier settings would point them at missing commits.
       - 'env -u GITHUB_BASE_REF -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
       - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'

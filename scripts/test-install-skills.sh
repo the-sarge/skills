@@ -16,9 +16,12 @@ bad() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 
 # --- fixture checkout -------------------------------------------------------------
 src="$t/src"
-mkdir -p "$src/scripts" "$src/alpha" "$src/beta" "$src/_shared" "$src/_releases/legacy-hold/alpha" \
-  "$src/docs" "$src/vendor/v/gamma"
+mkdir -p "$src/scripts" "$src/alpha" "$src/beta" "$src/_shared/scripts" "$src/_shared/ci-queue" \
+  "$src/_releases/legacy-hold/alpha" "$src/docs" "$src/vendor/v/gamma"
 cp "$here/install-skills.sh" "$src/scripts/"
+# The shared mq helper keeps the executable bit of the checkout; the fixture commit records it.
+cp -p "$here/../_shared/scripts/mq" "$src/_shared/scripts/"
+cp -p "$here/../_shared/ci-queue/policy.sh" "$src/_shared/ci-queue/"
 printf -- '---\nname: alpha\n---\n' >"$src/alpha/SKILL.md"
 printf -- '---\nname: beta\n---\nSee [doc](../_shared/doc.md).\n' >"$src/beta/SKILL.md"
 printf 'shared doc\n' >"$src/_shared/doc.md"
@@ -77,6 +80,19 @@ expect_ok "--check passes after a fresh install"
 [ "$(cat "$HOME/.claude/skills/beta/../_shared/doc.md")" = "shared doc" ] || bad "physical ../_shared does not resolve"
 [ -f "$HOME/.claude/skills/_shared/doc.md" ] || bad "lexical ../_shared does not resolve"
 ok "beta's ../_shared/ reference resolves physically and lexically"
+
+# --- shared helper: mq runs through both roots --------------------------------------------------
+if repo_mode=$(git -C "$here/.." ls-files -s -- _shared/scripts/mq 2>/dev/null) && [ -n "$repo_mode" ]; then
+  [ "${repo_mode%% *}" = 100755 ] || bad "_shared/scripts/mq is tracked as ${repo_mode%% *}, not 100755"
+fi
+fixture_mode=$(git -C "$src" ls-tree HEAD -- _shared/scripts/mq)
+[ "${fixture_mode%% *}" = 100755 ] || bad "_shared/scripts/mq is not executable in the fixture commit: $fixture_mode"
+for root in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+  out=$("$root/_shared/scripts/mq" --help 2>&1) || bad "mq --help failed through $root: $out"
+  grep -qF 'usage: mq' <<<"$out" || bad "mq --help through $root printed no usage: $out"
+  [ -f "$root/_shared/ci-queue/policy.sh" ] || bad "ci-queue/policy.sh does not arrive beside mq through $root"
+done
+ok "mq --help runs through both skill roots, with ci-queue/policy.sh beside it"
 
 # --- seam 2: wrong entries are reported with no writes -----------------------------
 fresh_home 2
