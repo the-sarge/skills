@@ -150,6 +150,9 @@ rules_variant not_a_list '{"message": "not a list"}'
 # One hundred rules on page 1 (padding with an extra active rule type), the queue rule on page 2.
 rules_variant page1 '[.[] | select(.type != "merge_queue")] + [range(96) | {type: "required_linear_history", ruleset_id: 404}]'
 rules_variant page2 '[.[] | select(.type == "merge_queue")]'
+# Every rule the policy needs on page 1, padded to a full page of 100: a page 2 follows.
+rules_variant page1_complete '. + [range(100 - length) | {type: "required_linear_history", ruleset_id: 404}]'
+[ "$(jq length "$t/rules/page1_complete.json")" = 100 ] || harness_bug "page1_complete fixture must hold exactly 100 rules"
 [ "$(jq length "$t/rules/page1.json")" = 100 ] || harness_bug "page1 fixture must hold exactly 100 rules"
 
 # Rules mismatches every check must reject, with the line it prints.
@@ -205,6 +208,24 @@ cp "$t/rules/page2.json" "$fx/page2.json"
 call "$rules_call" page1.json
 call "api repos/o/r/rules/branches/main?per_page=100&page=2" page2.json
 case_run 0 '^ci-queue-policy: the merge queue is in force' -- "${ph_env[@]}" "$BASH" "$placeholder_sh"
+
+# A continuation page is exactly one JSON list (C-003): 100 conforming rules followed by a
+# blank or two-document page fail, as an unreadable page; an empty list ends the read.
+# rules_continuation <page 2 body>: page 1 complete, then that page 2.
+rules_continuation() {
+  cp "$t/rules/page1_complete.json" "$fx/page1.json"
+  printf '%s' "$1" >"$fx/page2.json"
+  call "$rules_call" page1.json
+  call "api repos/o/r/rules/branches/main?per_page=100&page=2" page2.json
+}
+ph_start placeholder_rules_full_page_then_empty_ok
+rules_continuation $'[]\n'
+case_run 0 '^ci-queue-policy: the merge queue is in force' -- "${ph_env[@]}" "$BASH" "$placeholder_sh"
+for c in blank two_documents; do
+  ph_start "placeholder_rules_continuation_unreadable_$c"
+  if [ "$c" = blank ]; then rules_continuation $' \n'; else rules_continuation $'[]\n[]\n'; fi
+  case_run 1 '^ci-queue-policy: rules page 2 for main is not a list$' -- "${ph_env[@]}" "$BASH" "$placeholder_sh"
+done
 
 while IFS=$'\t' read -r variant line; do
   ph_start "placeholder_$variant"
@@ -339,6 +360,15 @@ cp "$t/rules/page2.json" "$fx/page2.json"
 call "$rules_call" page1.json
 call "api repos/o/r/rules/branches/main?per_page=100&page=2" page2.json
 case_run -C "$t/repo" 0 '^ci-queue-policy: the merge queue matches' -- "${g[@]}" "$BASH" "$policy_sh" group
+
+case_start group_rules_full_page_then_empty_ok
+rules_continuation $'[]\n'
+case_run -C "$t/repo" 0 '^ci-queue-policy: the merge queue matches' -- "${g[@]}" "$BASH" "$policy_sh" group
+for c in blank two_documents; do
+  case_start "group_rules_continuation_unreadable_$c"
+  if [ "$c" = blank ]; then rules_continuation $' \n'; else rules_continuation $'[]\n[]\n'; fi
+  case_run -C "$t/repo" 1 '^ci-queue-policy: rules page 2 for main is not a list$' -- "${g[@]}" "$BASH" "$policy_sh" group
+done
 
 case_start group_branch_name_is_encoded
 cp "$t/rules/ok.json" "$fx/rules.json"

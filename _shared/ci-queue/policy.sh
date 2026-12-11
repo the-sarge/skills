@@ -329,8 +329,12 @@ ciq_read_rules() {
   while :; do
     body=$(gh api "repos/$ciq_repo/rules/branches/$ciq_branch_enc?per_page=100&page=$page") ||
       ciq_fail "cannot read the rules for $ciq_branch"
-    n=$(jq 'if type == "array" then length else error("not a list") end' <<<"$body" 2>/dev/null) ||
+    # Exactly one JSON document, a list: an empty, blank or multi-document body is not a
+    # page, and only a whole-number count can end the read (C-003).
+    n=$(jq -en '[inputs] | if length == 1 and (.[0] | type) == "array" then .[0] | length
+      else error("not a list") end' <<<"$body" 2>/dev/null) ||
       ciq_fail "rules page $page for $ciq_branch is not a list"
+    [[ $n =~ ^[0-9]+$ ]] || ciq_fail "rules page $page for $ciq_branch is not a list"
     printf '%s\n' "$body" >>"$ciq_tmp/pages"
     [ "$n" -ge 100 ] || break
     page=$((page + 1))
