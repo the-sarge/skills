@@ -9,10 +9,14 @@ vars:
   CI_DOCS_GLOBS: 'docs/* LICENSE LICENSE.*'
   # What bash 3.2 can break: shell code, its fixtures, vendored files and CI wiring.
   CI_MACOS_GLOBS: '*.sh scripts/* */scripts/* standardize-github-ci/assets/* vendor/* Taskfile.yml .github/workflows/*'
-  # Interpreter for every script; ci-macos passes /bin/bash so macOS checks bash 3.2.
+  # Interpreter for the scripts check runs directly; check-macos sets /bin/bash and also
+  # puts it first on PATH so scripts those scripts start run under it too.
   CI_BASH: bash
-  ACTIONLINT_DIR:
+  # Pinned actionlint and ripgrep (scripts/ci-tools.sh), one version-keyed directory each.
+  CI_TOOLS_ROOT:
     sh: printf '%s/skills-ci-tools' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+  CI_TOOLS_PATH:
+    sh: bash scripts/ci-tools.sh path "{{.CI_TOOLS_ROOT}}"
 
 tasks:
   ci:
@@ -32,8 +36,19 @@ tasks:
         result="$(CI_MATCH_GLOBS='{{.CI_MACOS_GLOBS}}' scripts/ci-classify.sh)"
         case "$result" in
           matches=false) echo "no shell-relevant changes; macOS lane not applicable" ;;
-          *) task check CI_BASH=/bin/bash ;;
+          *) task check-macos ;;
         esac
+
+  check-macos:
+    desc: check under /bin/bash (bash 3.2 on macOS), with /bin/bash first on PATH for nested scripts
+    cmds:
+      - |
+        shim="$(mktemp -d)"
+        ln -s /bin/bash "$shim/bash"
+        PATH="$shim:$PATH" task check CI_BASH=/bin/bash
+        status=$?
+        rm -rf "$shim"
+        exit $status
 
   docs-check:
     desc: Whitespace errors in the change, over the same range scripts/ci-classify.sh uses
@@ -43,11 +58,11 @@ tasks:
   check:
     desc: Ordinary merge gate
     cmds:
-      - '"{{.CI_BASH}}" --version | head -1'
+      - 'printf "CI_BASH: %s\nbash on PATH: %s, %s\n" "$("{{.CI_BASH}}" --version | head -1)" "$(command -v bash)" "$(bash --version | head -1)"'
       - task: docs-check
-      - '"{{.CI_BASH}}" scripts/ci-actionlint.sh "{{.ACTIONLINT_DIR}}"'
-      - '"{{.CI_BASH}}" scripts/check-vendor.sh'
-      - '"{{.CI_BASH}}" scripts/test-check-vendor.sh'
-      - '"{{.CI_BASH}}" scripts/test-install-skills.sh'
-      - 'PATH="{{.ACTIONLINT_DIR}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
-      - '"{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'
+      - '"{{.CI_BASH}}" scripts/ci-tools.sh install "{{.CI_TOOLS_ROOT}}"'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/check-vendor.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-check-vendor.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-install-skills.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'
