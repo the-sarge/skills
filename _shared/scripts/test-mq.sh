@@ -2220,6 +2220,8 @@ scenario_run -e "^mq: enqueue: op $Q_OP was recorded with other inputs" 2 '^$' -
   enqueue 7 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$Q_TIP2" --result result.json --repo o/r
 scenario_end
 qintent enqueue_replay_changed_assessed_base_2 ".state == \"failed:14\" and .assessed_base == \"$E_BASE\""
+# The request's own error: the result says so (error, new-op), not escalate.
+qresult enqueue_replay_changed_assessed_base_2 '.exit == 2 and .outcome == "error" and .recovery == "new-op" and (.detail | test("other inputs"))'
 
 refusal_case() { # <name> <response file> <exit> <regex>
   qnew "$1" send
@@ -2348,6 +2350,26 @@ scenario_release after-absence
 scenario_join loser 0 "$ok_handle"
 scenario_end
 one_mutation enqueue_two_senders_one_mutation
+
+# A process that finds the op `sending` reconciles; when the sender records `accepted`
+# while it reads, it follows that (0, the sender's handle) instead of overwriting the
+# sender's result with a 20.
+n=enqueue_reconcile_follows_accepted_result
+qnew "$n" send
+qrecon "$n"
+qstart "$n"
+qspawn -E MQ_TEST_HOLD_AT=after-sending sender "$n"
+scenario_await after-sending
+qspawn -E MQ_TEST_HOLD_AT=before-reconcile-end follower "$n"
+scenario_await before-reconcile-end
+scenario_release after-sending
+scenario_join sender 0 "$ok_handle"
+scenario_release before-reconcile-end
+scenario_join follower 0 "$ok_handle"
+scenario_end
+one_mutation "$n"
+qresult "$n" ".exit == 0 and .outcome == \"admitted\" and .handle == \"$Q_HANDLE\""
+qintent "$n" '.state == "accepted"'
 
 # A claim that appears before this process claims: another sender; no mutation.
 qnew enqueue_claim_exists_escalate final
@@ -2819,6 +2841,9 @@ wstep() { # [-E N=V] [-e stderr-regex] <name> <exit> <stdout-regex> [handle]: on
 wreceipt() { assert_json "$1" "$W_STATE_REL/receipt-$(hsha "${3:-$W_HANDLE}").json" "$2"; } # <name> <jq> [handle]
 wno_outcome() { wreceipt "$1" '(.outcome // null) == null' "${2:-}"; }
 no_cancel() { assert_calls "$1" '/cancel$' 0; }
+no_file() { # <name> <file>: <file> (relative to the scenario's sandbox) was not written
+  if [ -e "$t/s/$1/$2" ]; then not_ok "$1: wrote $2"; else ok "$1: no $2 written"; fi
+}
 wsleeps() { assert_calls "$1" '^sleep' "$2"; }
 
 # Malformed handles: exit 2 before any path or remote call.
@@ -2917,6 +2942,23 @@ madd wait_cancel_failure_keeps_outcome c.cancel "$(qcancel $E_RUN)" 500
 wrun -e "^mq: wait: cancelling run $E_RUN failed" wait_cancel_failure_keeps_outcome 10 "$(wout removed)"
 qresult wait_cancel_failure_keeps_outcome '.exit == 10 and .outcome == "removed" and .recovery == "new-op"'
 wreceipt wait_cancel_failure_keeps_outcome '.outcome == "removed"'
+# A cleanup-time fault that ends the cleanup (here the receipt write that records the
+# cancel, made to fail) is logged; the recorded outcome stands (10, not 2).
+n=wait_cleanup_receipt_write_failure_keeps_outcome
+wnew "$n" removed
+wrun_on "$(mdir "$n")/group-runs.json" "$E_RUN" "$W_G" in_progress
+madd "$n" c.cancel "$(qcancel $E_RUN)" 202
+qrender "$n"
+run_scenario -s -d "$(mdir "$n")" -e 'cleanup failed \(exit 2\); the recorded outcome stands' "$n" 10 "$(wout removed)" -- '
+  eval "$(declare -f mq_write_json | sed "1s/^mq_write_json /mq_write_json_real /")"
+  mq_write_json() {
+    case $2 in *cancelled_runs*) die 2 "wait: cannot write the receipt (test)" ;; esac
+    mq_write_json_real "$@"
+  }
+  main wait '"$W_HANDLE"' --result result.json'
+assert_calls "$n" "$(qcancel $E_RUN)\$" 1
+qresult "$n" '.exit == 10 and .outcome == "removed" and .recovery == "new-op"'
+wreceipt "$n" '.outcome == "removed"'
 
 # Head pushed while the attempt is unresolved (gone, no removal yet): the defensive 12,
 # and nothing is cancelled: an entry gone without its removal is no proven unmerged end
@@ -3252,11 +3294,13 @@ qstart wait_second_watcher_refused
 read -r -a w_args <"$(mdir wait_second_watcher_refused)/args"
 scenario_spawn -E MQ_TEST_HOLD_AT=wait-locked first -- "${w_args[@]}"
 scenario_await wait-locked
-scenario_run -e 'watcher' 20 "$(wout indeterminate)" -- wait "$W_HANDLE" --result second.json
+scenario_run -e 'a live watcher' 20 "$(wout indeterminate)" -- wait "$W_HANDLE" --result second.json
 scenario_release wait-locked
 scenario_join first 10 "$(wout removed)"
 scenario_end
-assert_json wait_second_watcher_refused cwd/second.json '.exit == 20 and .recovery == "escalate" and (.detail | test("watcher"))'
+# The refused watcher writes no result: its --result may be the live watcher's file.
+no_file wait_second_watcher_refused cwd/second.json
+qresult wait_second_watcher_refused '.exit == 10 and .outcome == "removed"'
 assert_calls wait_second_watcher_refused 'node\(id:' 2
 
 wnew wait_dead_watcher_replaced removed
@@ -3287,7 +3331,38 @@ scenario_join b 10 "$(wout removed)"
 w_left=$(find "$sb/$W_STATE_REL" -maxdepth 1 -name 'wait-*' | tr '\n' ' ')
 [ -z "$w_left" ] || problem "lock directories left behind: $w_left"
 scenario_end
-assert_json wait_dead_lock_race_loser_escalates cwd/a.json '.exit == 20 and .recovery == "escalate" and (.detail | test("another watcher"))'
+no_file wait_dead_lock_race_loser_escalates cwd/a.json
+assert_json wait_dead_lock_race_loser_escalates cwd/result.json '.exit == 10 and .outcome == "removed"'
+
+# The loser's restore races a third watcher that recreated the lock after the loser's
+# move: the restoring mv would nest the moved lock inside the new one. It is moved back
+# out, the loser says two watchers may follow the entry, and escalates (no result). A mv
+# wrapper plays the other watchers: B takes the dead lock just before the move, C
+# recreates the lock just before the restore.
+n=wait_lock_restore_nested_third_watcher
+scenario_start "$n"
+lk="$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")"
+mkdir -p "$lk"
+uname -n >"$lk/host"
+sh -c 'echo $$' >"$lk/pid"
+scenario_run -s -e 'a third watcher took the lock; two watchers may follow entry' 20 "$(wout indeterminate)" -- '
+  mv_n=0
+  mv() {
+    mv_n=$((mv_n + 1))
+    case $mv_n in
+      1) echo $$ >"$1/pid" ;;
+      2) mkdir "$2"; uname -n >"$2/host"; echo 1 >"$2/pid" ;;
+    esac
+    command mv "$@"
+  }
+  main wait '"$W_HANDLE"' --result a.json'
+w_nested=$(find "$lk" -mindepth 1 -maxdepth 1 -type d | tr '\n' ' ')
+[ -z "$w_nested" ] || problem "a lock is nested in the entry lock: $w_nested"
+[ "$(cat "$lk/pid")" = 1 ] || problem "the third watcher's lock was not left in place"
+w_left=$(find "$sb/$W_STATE_REL" -maxdepth 1 -name 'wait-*.stale.*' | wc -l | tr -d ' ')
+[ "$w_left" = 1 ] || problem "the second watcher's lock was not moved back out ($w_left stale locks)"
+[ ! -e "$sb/cwd/a.json" ] || problem "the refused watcher wrote a result"
+scenario_end
 
 scenario_start wait_other_host_lock_escalate
 mkdir -p "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")"

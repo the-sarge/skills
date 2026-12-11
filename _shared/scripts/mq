@@ -1867,7 +1867,10 @@ mq_test_point() {
 #    enqueuePullRequest(expectedHeadOid: --head, jump). Recorded refusals: stale head 12,
 #    already queued 15 already-queued, and two synthetic ones (not mergeable, policy) 15.
 # 8. Reconciliation, read-only: no admission is adopted without the persisted response
-#    (R5); 20 resume while the PR or timeline read fails, else 20 escalate.
+#    (R5); 20 resume while the PR or timeline read fails, else 20 escalate. Before it
+#    ends 20 it reads the intent again: an op the sender meanwhile recorded as accepted
+#    (or with a persisted response) is completed as in step 9, a persisted refusal
+#    replayed, so a reconciling process does not overwrite the sender's result.
 # 9. The response is persisted, then `accepted`, the receipt and the result; with --jump
 #    the bounded cleanup (decision 6 (b)) and the result again; exit 0. Once the 0 result
 #    is written nothing replaces it: a cleanup fault is reported in its detail.
@@ -2038,13 +2041,16 @@ enq_end() {
 }
 
 # enq_on_exit: removes the private directory; a run that ends without a result (a die,
-# a set -e abort) still writes one, as an error for the owner.
+# a set -e abort) still writes one, as an error (outcome `error`) with recovery
+# enq_exit_recovery: escalate (the owner looks), except new-op where the error is the
+# request's own (an op reused with other inputs).
+enq_exit_recovery=escalate
 enq_on_exit() {
   local rc=$?
   if [ -n "$mq_tmp" ]; then rm -rf "$mq_tmp"; fi
   if [ "$enq_result_done" = 0 ] && [ "$enq_result_ready" = 1 ]; then
     enq_result_done=1
-    (mq_result_write "$enq_result" enqueue "$enq_op" "$rc" escalate "${MQ_DIE_MSG:-mq exited with $rc}") || true
+    (mq_result_write "$enq_result" enqueue "$enq_op" "$rc" "$enq_exit_recovery" "${MQ_DIE_MSG:-mq exited with $rc}") || true
   fi
   return "$rc"
 }
@@ -2487,12 +2493,32 @@ enq_send() {
 # enq_reconcile <why>: step 8, read-only, never a second call (R5).
 enq_reconcile() {
   local why=$1 n
-  enq_read_pr || enq_end 20 resume "$why; reads incomplete ($mq_read_detail)"
-  enq_read_timeline || enq_end 20 resume "$why; reads incomplete ($mq_read_detail)"
+  enq_read_pr || enq_reconcile_end resume "$why; reads incomplete ($mq_read_detail)"
+  enq_read_timeline || enq_reconcile_end resume "$why; reads incomplete ($mq_read_detail)"
   n=$(jq --arg s "$enq_head" "$MQ_READY_DEFS"' mq_head_index($s) as $h
     | [to_entries[] | select(.key > $h and .value.__typename == "AddedToMergeQueueEvent")] | length' <<<"$enq_timeline") ||
     die 2 "enqueue: internal error: admissions count"
-  enq_end 20 escalate "$why; no persisted response proves an admission is this op's: live entry ${enq_p_entry:-none}${enq_p_entry_at:+ enqueued $enq_p_entry_at}, $n admissions since the head became current"
+  enq_reconcile_end escalate "$why; no persisted response proves an admission is this op's: live entry ${enq_p_entry:-none}${enq_p_entry_at:+ enqueued $enq_p_entry_at}, $n admissions since the head became current"
+}
+
+# enq_reconcile_end <recovery> <detail>: ends reconciliation 20, unless the sender
+# recorded its outcome while this process read: the intent is read again first, and an
+# accepted op (or a persisted response) is completed as accepted, a persisted refusal
+# replayed, so this process never overwrites the sender's result with a 20. (A sender
+# that records its outcome between this read and the result write can still be
+# overwritten; its own result write follows, and a replay of the op reports it.)
+enq_reconcile_end() {
+  local state=''
+  mq_test_point before-reconcile-end
+  if [ -f "$enq_intent" ]; then
+    state=$(enq_intent_get .state 2>/dev/null) || state=''
+    case $state in
+      accepted) enq_accept ;;
+      sending) if [ -n "$(enq_intent_get .response)" ]; then enq_accept; fi ;;
+      failed:12 | failed:14 | failed:15) enq_end "${state#failed:}" new-op "$(enq_intent_get .detail)" ;;
+    esac
+  fi
+  enq_end 20 "$1" "$2"
 }
 
 # Step 9: accepted ---------------------------------------------------------------------------
@@ -2752,7 +2778,10 @@ cmd_enqueue() {
     def opt: if . == "" then null else . end;
     .repo == $repo and .pr == $pr and .head == $head and .assessed_base == $base and .jump == $jump
       and .readmit == $readmit and .retry_of == ($retry | opt) and .infra_retry == ($infra | opt)' \
-    "$enq_intent" >/dev/null 2>&1 || die 2 "enqueue: op $enq_op was recorded with other inputs; a new request needs a new op"
+    "$enq_intent" >/dev/null 2>&1 || {
+    enq_exit_recovery=new-op
+    die 2 "enqueue: op $enq_op was recorded with other inputs; a new request needs a new op"
+  }
   enq_follow run
 }
 
@@ -2798,8 +2827,11 @@ enq_follow() {
 #    established is kept when the PR is later closed, reopened or readmitted (decision 3).
 # 3. One watcher per entry: mkdir wait-<sha256(entry)>/ in the attempt's state directory,
 #    holding host and pid. A live pid on this host, or another host's lock: 20 escalate
-#    (the coordinator transfers watcher ownership by entry ID); a dead pid on this host
-#    is replaced: moved aside atomically (mv; one mover wins), then mkdir. The lock is
+#    (the coordinator transfers watcher ownership by entry ID); refused because a watcher
+#    on this host holds or has just taken the lock, the result file is not written (it
+#    may be that watcher's). A dead pid on this host is replaced: moved aside atomically
+#    (mv; one mover wins), then mkdir; a mover that took a live watcher's lock puts it
+#    back, and says so when a third watcher has recreated the lock meanwhile. The lock is
 #    removed on exit while its pid file still holds this process's pid.
 # 4. Polls every 120 s; each poll reads the entry (node(id:)) with the PR (MQ_WAIT_QUERY).
 #    Live: each new non-null headCommit is appended to the receipt's group_commits and
@@ -2997,6 +3029,13 @@ wt_end() {
   exit "$rc"
 }
 
+# wt_refuse <detail>: another watcher on this host holds the entry's lock (or has just
+# taken it): 20 escalate without writing --result, which may be that watcher's file.
+wt_refuse() {
+  wt_result=''
+  wt_end 20 escalate "$1"
+}
+
 # wt_unlock: removes this watcher's lock, only while it is still this process's (its pid
 # file holds $$, or is not written yet just after this process's mkdir).
 wt_unlock() {
@@ -3031,14 +3070,27 @@ wt_update() {
 # wt_finish <exit> <detail> [commits]: records the outcome, cancels the unfinished runs on
 # the commits (decision 6 (a)), and ends.
 wt_finish() {
-  local rc=$1 detail=$2 recovery
+  local rc=$1 detail=$2 recovery crc
   recovery=$(wt_recovery "$rc")
   # shellcheck disable=SC2016 # a jq program
   wt_update '.outcome = $o | .recovery = $r | .outcome_detail = $d' --arg o "$(wt_word "$rc")" --arg r "$recovery" \
     --arg d "$detail"
   mq_test_point wait-recorded
-  # shellcheck disable=SC2086 # SHAs, one word each
-  if [ -n "${3:-}" ]; then wt_cancel_on $3 || true; fi
+  # The cleanup runs guarded: the outcome is recorded, and no cleanup fault (a die
+  # included, such as a failed receipt write) replaces it.
+  if [ -n "${3:-}" ]; then
+    set +e
+    (
+      set -e
+      # shellcheck disable=SC2086 # SHAs, one word each
+      wt_cancel_on $3
+    )
+    crc=$?
+    set -e
+    if [ "$crc" -gt 1 ]; then
+      printf 'mq: wait: cleanup failed (exit %s); the recorded outcome stands\n' "$crc" >&2
+    fi
+  fi
   wt_end "$rc" "$recovery" "$detail"
 }
 
@@ -3388,29 +3440,37 @@ wt_lock() {
   if ! mkdir "$d" 2>/dev/null; then
     if [ -f "$d/host" ]; then read -r h <"$d/host" || true; fi
     if [ -f "$d/pid" ]; then read -r p <"$d/pid" || true; fi
+    # A lock without host or pid is one another watcher has just created.
     if [ -z "$h" ] || [ -z "$p" ]; then
-      wt_end 20 escalate "the watcher lock ${d##*/} of entry $wt_entry names no host or pid"
+      wt_refuse "the watcher lock ${d##*/} of entry $wt_entry names no host or pid"
     fi
     if [ "$h" != "$(mq_host)" ]; then
       wt_end 20 escalate "the watcher of entry $wt_entry runs on host $h (pid $p); the coordinator transfers watcher ownership by entry ID"
     fi
-    if wt_pid_alive "$p"; then wt_end 20 escalate "a live watcher (pid $p on $h) follows entry $wt_entry"; fi
+    if wt_pid_alive "$p"; then wt_refuse "a live watcher (pid $p on $h) follows entry $wt_entry"; fi
     # The dead lock is moved aside atomically: of two watchers replacing it, one move
     # wins. A move that took another watcher's fresh lock (it replaced the dead one
     # between this check and the move) puts it back and escalates.
     mq_test_point wait-stale
     s="$d.stale.$$"
-    mv "$d" "$s" 2>/dev/null || wt_end 20 escalate "another watcher took the lock of entry $wt_entry"
+    mv "$d" "$s" 2>/dev/null || wt_refuse "another watcher took the lock of entry $wt_entry"
     q=''
     if [ -f "$s/pid" ]; then read -r q <"$s/pid" || true; fi
     if [ "$q" != "$p" ]; then
-      mv "$s" "$d" 2>/dev/null ||
+      # A third watcher may have created the lock again since the move: mv then nests
+      # the moved lock inside the new one. Move it back out and say both are live.
+      if ! mv "$s" "$d" 2>/dev/null; then
         printf 'mq: wait: could not restore the watcher lock moved to %s\n' "${s##*/}" >&2
-      wt_end 20 escalate "another watcher took the lock of entry $wt_entry"
+      elif [ -e "$d/${s##*/}" ]; then
+        mv "$d/${s##*/}" "$s" 2>/dev/null || true
+        printf 'mq: wait: could not restore the watcher lock moved to %s: a third watcher took the lock; two watchers may follow entry %s\n' \
+          "${s##*/}" "$wt_entry" >&2
+      fi
+      wt_refuse "another watcher took the lock of entry $wt_entry"
     fi
     printf 'mq: wait: replacing the watcher lock of pid %s, which is gone\n' "$p" >&2
     rm -rf "$s"
-    mkdir "$d" 2>/dev/null || wt_end 20 escalate "another watcher took the lock of entry $wt_entry"
+    mkdir "$d" 2>/dev/null || wt_refuse "another watcher took the lock of entry $wt_entry"
   fi
   wt_lock_dir=$d
   printf '%s\n' "$(mq_host)" >"$d/host"
