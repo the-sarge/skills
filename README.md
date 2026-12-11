@@ -151,9 +151,11 @@ Claude's hosted GitHub proxy rejects GraphQL-backed `gh pr` commands. Without a 
 ## Tests
 
 ```bash
-scripts/test-install-skills.sh
-scripts/test-check-vendor.sh
-scripts/check-vendor.sh
+task check                      # every check, with the bash on PATH
+task check CI_BASH=/bin/bash    # the same under macOS bash 3.2
+task ci                         # the PR gate: docs-only changes run only task docs-check
 ```
 
-The tests use temporary homes and fixture repositories and need no network. Run them on macOS (bash 3.2) and Linux.
+`task check` runs `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. The tests use temporary homes and fixture repositories. They need no network, except that `scripts/ci-actionlint.sh` downloads the pinned `actionlint` when the one on `PATH` is a different version.
+
+Pull requests follow the [portfolio CI standard](standardize-github-ci/references/ci-policy.md): `.github/workflows/ci.yml` requires `ci-required` (`task ci` on Linux) and `ci-macos` (`task ci-macos`, which runs `task check` under `/bin/bash` 3.2 when shell code, its fixtures, vendored files or CI files change). Only changes under `docs/` count as docs-only; skill text runs the full check.
