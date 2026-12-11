@@ -912,14 +912,40 @@ mnew mode_tree_truncated_holds/workflows plain
 mjq mode_tree_truncated_holds/workflows tree-workflows.json '.truncated = true'
 mdrop mode_tree_truncated_holds/workflows ci nightly rules
 mrun mode_tree_truncated_holds/workflows 3 '^hold: indeterminate tree-\.github/workflows-truncated$'
-# Two workflow entries whose names differ only in case would alias in the local snapshot
-# on a case-insensitive file system, one overwriting the other: the revision is
-# unreadable before any blob is written (C-023). CI.yml has a merge_group trigger.
-mnew mode_workflow_case_collision_holds plain
-mjq mode_workflow_case_collision_holds tree-workflows.json \
-  '.tree += [{"path": "CI.yml", "mode": "100644", "type": "blob", "sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"}]'
-mdrop mode_workflow_case_collision_holds ci nightly rules
-mrun mode_workflow_case_collision_holds 3 '^hold: indeterminate tree-\.github/workflows-case-collision$'
+# No snapshot blob overwrites another (C-023): a selected workflow whose destination in
+# the local snapshot already exists (two names the file system treats as one: case, or
+# composed and decomposed spellings) makes the revision unreadable; where the file system
+# keeps them apart, both are written. Files the snapshot never writes never block.
+# fs_aliases <name-a> <name-b>: this file system (the sandbox's temporary volume, where mq
+# writes its snapshot) resolves the two names to one file.
+fs_aliases() {
+  rm -rf "$t/alias-probe"
+  mkdir -p "$t/alias-probe"
+  : >"$t/alias-probe/$1"
+  [ -e "$t/alias-probe/$2" ]
+}
+alias_pair() { # <name> <first workflow name> <second workflow name>: both nightly's blob
+  local n=$1 g r
+  mjq "$n" tree-workflows.json "del(.tree[] | select(.path == \"nightly.yml\")) | .tree += [
+    {path: \"$2\", mode: \"100644\", type: \"blob\", sha: \"6666666666666666666666666666666666666666\"},
+    {path: \"$3\", mode: \"100644\", type: \"blob\", sha: \"6666666666666666666666666666666666666666\"}]"
+  IFS=$'\t' read -r g r <<<"$(mkey nightly)"
+  madd "$n" nightly2 "$g" "$r"
+  if fs_aliases "$2" "$3"; then
+    mdrop "$n" nightly2 rules
+    mrun "$n" 3 '^hold: indeterminate entry-\.github/workflows/.*-aliased$'
+  else
+    mrun "$n" 0 '^direct$'
+  fi
+}
+mnew mode_workflow_alias_pair/case plain
+alias_pair mode_workflow_alias_pair/case Nightly.yml NIGHTLY.yml
+mnew mode_workflow_alias_pair/normalization plain
+alias_pair mode_workflow_alias_pair/normalization "$(printf '\303\211tat.yml')" "$(printf 'E\314\201tat.yml')"
+mnew mode_workflow_case_distinct_non_workflow_ok plain
+mjq mode_workflow_case_distinct_non_workflow_ok tree-workflows.json \
+  '.tree += [{"path": "readme.md", "mode": "100644", "type": "blob", "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"}]'
+mrun mode_workflow_case_distinct_non_workflow_ok 0 '^direct$'
 mnew mode_tree_truncated_holds/root plain
 mjq mode_tree_truncated_holds/root tree-root.json 'del(.truncated)'
 mdrop mode_tree_truncated_holds/root github workflows ci nightly rules
@@ -1756,11 +1782,20 @@ enew evidence_no_ci_yml_at_head_15 group
 mjq evidence_no_ci_yml_at_head_15 tree-workflows-head.json 'del(.tree[] | select(.path == "ci.yml"))'
 mdrop evidence_no_ci_yml_at_head_15 hci
 erun evidence_no_ci_yml_at_head_15 15 "^mismatch: no \\.github/workflows/ci\\.yml at head $E_HEAD\$"
-enew evidence_workflow_case_collision_20 group
-mjq evidence_workflow_case_collision_20 tree-workflows-head.json \
-  '.tree += [{"path": "Ci.yml", "mode": "100644", "type": "blob", "sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"}]'
-mdrop evidence_workflow_case_collision_20 hci hnightly broot bgithub hactive bactive jobs
-erun evidence_workflow_case_collision_20 20 '^unreadable: head: tree-\.github/workflows-case-collision$'
+# A second workflow aliasing nightly.yml in the snapshot: unreadable (20) where the file
+# system aliases the names, else both are written and the evidence verifies (C-023).
+n=evidence_workflow_alias_20
+enew "$n" group
+mjq "$n" tree-workflows-head.json \
+  '.tree += [{"path": "NIGHTLY.yml", "mode": "100644", "type": "blob", "sha": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"}]'
+IFS=$'\t' read -r g r <<<"$(ekey hnightly)"
+madd "$n" hnightly2 "$g" "$r"
+if fs_aliases nightly.yml NIGHTLY.yml; then
+  mdrop "$n" hnightly2 broot bgithub hactive bactive jobs
+  erun "$n" 20 '^unreadable: head: entry-\.github/workflows/NIGHTLY\.yml-aliased$'
+else
+  erun "$n" 0 "$ok_group"
+fi
 # A predicate that fails is a tooling failure (2), never an empty list of findings.
 enew evidence_jobs_predicate_failure_2 group
 d=$(mdir evidence_jobs_predicate_failure_2)
@@ -2675,7 +2710,9 @@ scenario_join other 2 '^$'
 grep -q "^mq: enqueue: op $Q_OP already names another request" "$sb/err.other" || problem "the other request's refusal is missing"
 scenario_end
 one_mutation "$n"
-assert_json "$n" cwd/other.json '.exit == 2 and .outcome == "error"'
+# The op is positively bound to other inputs: a fresh op recovers, as for an intent with
+# other inputs (verify 1).
+assert_json "$n" cwd/other.json '.exit == 2 and .outcome == "error" and .recovery == "new-op"'
 
 # --- the retry rule -------------------------------------------------------------------
 # History since the head became current, in timeline order (R27).
@@ -2916,8 +2953,11 @@ qresult enqueue_jump_cleanup_bounded ".exit == 0 and .recovery == \"none\" and (
 # A cancel needs the run's status read as unfinished, and both group commits valid
 # (40-hex), distinct and of the same entry (decision 6 (b); C-009): a run whose status is
 # missing, malformed or unknown, or whose entry's new commit is malformed, stays pending
-# to the 30-minute bound and is left for the owner, with no cancel POST.
-for c in missing:'del(.status)' number:'.status = 7' unknown:'.status = "frozen"'; do
+# to the 30-minute bound and is left for the owner, with no cancel POST. The run detail
+# is classified inside jq to a fixed word, never through a $(...) that strips a trailing
+# newline, and it must be the requested run's (verify 1: C-009, C-022).
+for c in missing:'del(.status)' number:'.status = 7' unknown:'.status = "frozen"' \
+  newline:'.status = "in_progress\n"' id-absent:'del(.id)' id-other:'.id = 48700000102'; do
   n=jump_cleanup_status_unreadable_no_cancel/${c%%:*}
   jump_world "$n"
   mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
@@ -2928,7 +2968,8 @@ for c in missing:'del(.status)' number:'.status = 7' unknown:'.status = "frozen"
   assert_calls "$n" 'cancel' 0
   qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
 done
-for c in upper:'"94E9BDA9000000000000000000000000000000AA"' short:'"94e9bda9"'; do
+for c in upper:'"94E9BDA9000000000000000000000000000000AA"' short:'"94e9bda9"' \
+  newline:'"94e9bda9000000000000000000000000000000aa\n"'; do
   n=jump_cleanup_replacement_oid_malformed_no_cancel/${c%%:*}
   jump_world "$n"
   mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
@@ -2939,6 +2980,17 @@ for c in upper:'"94E9BDA9000000000000000000000000000000AA"' short:'"94e9bda9"'; 
   assert_calls "$n" 'cancel' 0
   qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
 done
+
+# The snapshot's group commit is checked inside jq too: one with a trailing newline proves
+# no rebuild, even where the entry's current commit is a valid other SHA (verify 1).
+n=jump_cleanup_snapshot_head_newline_no_cancel
+jump_world "$n"
+mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1 | .workflow_runs[0].head_sha += "\n"'
+madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*16'
+madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+qrun "$n" 0 "$ok_handle"
+assert_calls "$n" 'cancel' 0
+qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
 
 # Killed after the first cleanup round: the resume finishes the cleanup from the persisted
 # snapshot (no new snapshot read, no second mutation).
@@ -3449,6 +3501,20 @@ wnew wait_merged_required_job_at_merge_time_ok merged
 mjq wait_merged_required_job_at_merge_time_ok jobs.json "$(ejob ci-desktop-web '.completed_at = "2026-12-11T03:59:35Z"')"
 wrun wait_merged_required_job_at_merge_time_ok 0 "$(wout merged)"
 wreceipt wait_merged_required_job_at_merge_time_ok '.outcome == "merged"'
+# An impossible completion date (month 13; February 31, which fromdate would normalize to
+# March 3) is unreadable: the evidence stays pending, wait polls to the read cutoff and
+# ends 20 resume, neither an internal error (2) nor a credited merge (verify 1).
+for c in month-13:2026-13-11T03:59:30Z feb-31:2026-02-31T03:59:30Z; do
+  n=wait_merged_required_job_date_unreadable_20/${c%%:*}
+  wnew "$n" merged
+  mjq "$n" jobs.json "$(ejob ci-desktop-web ".completed_at = \"${c#*:}\"")"
+  mdrop "$n" landed
+  awk -F'\t' -v OFS='\t' '$3 !~ /\*/ { $3 = $3 "+optional*8" } { print }' "$(mdir "$n")/keys" >"$(mdir "$n")/keys.tmp"
+  mv "$(mdir "$n")/keys.tmp" "$(mdir "$n")/keys"
+  wrun "$n" 20 "$(wout indeterminate)"
+  qresult "$n" '.recovery == "resume" and (.detail | test("completion time .* unreadable"))'
+  wno_outcome "$n"
+done
 
 # The merged event names another commit than the attempt's removal: 13.
 wnew wait_merged_wrong_sha_13 merged-bare
@@ -4179,7 +4245,9 @@ mjq "$n2/late" lanes.json "$(ejob ci-desktop-web '.completed_at = "2026-12-11T03
 mdrop "$n2/late" landed
 wrun "$n2/late" 0 '^\{.*\}$'
 sjson "$n2/late" '.outcome == "merged-unverified" and .recovery == "escalate"'
-for c in unreadable:'"yesterday"' absent:null; do
+# An impossible calendar date is unreadable too, never an error (exit 2) or a normalized
+# credit: the time must round-trip through fromdate | todate (verify 1).
+for c in unreadable:'"yesterday"' absent:null month-13:'"2026-13-11T03:59:30Z"' feb-31:'"2026-02-31T03:59:30Z"'; do
   sattempt "$n2/${c%%:*}" merged
   mjq "$n2/${c%%:*}" lanes.json "$(ejob ci-desktop-web ".completed_at = ${c#*:}")"
   mdrop "$n2/${c%%:*}" landed

@@ -824,9 +824,10 @@ rev_blob() {
 # .github/merge-queue.pending.json (empty when proven absent). With `workflows`, writes
 # the text of every *.yml/*.yaml file in .github/workflows/ to <dir>/wf/<name> (blobs
 # read by the SHA the tree lists) and calls <hook> <name> <file> after each. Trees go to
-# <dir>/root.json, github.json and workflows.json. Two entries of .github/workflows whose
-# names differ only in ASCII case stop the read before any write: on a case-insensitive
-# file system one would overwrite the other in <dir>/wf (C-023).
+# <dir>/root.json, github.json and workflows.json. No blob overwrites another (C-023): a
+# selected workflow whose destination in <dir>/wf already exists (two names the file
+# system resolves to one file: case, or composed and decomposed spellings) stops the read
+# (entry-.github/workflows/<name>-aliased). Entries the snapshot never writes never stop it.
 rev_snapshot() {
   local tree=$1 dir=$2 what=$3 hook=${4:-} gh_sha='' wf_sha='' name
   rev_active_sha='' rev_pending_sha=''
@@ -847,13 +848,12 @@ rev_snapshot() {
   fi
   [ -n "$wf_sha" ] || return 0
   rev_tree .github/workflows "$wf_sha" "$dir/workflows.json"
-  jq -e '[.tree[].path | ascii_downcase] | length == (unique | length)' "$dir/workflows.json" >/dev/null 2>&1 ||
-    "$rev_stop" tree-.github/workflows-case-collision
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     case $name in */* | .* | *$'\t'*) "$rev_stop" "entry-.github/workflows/$name-unsupported" ;; esac
     rev_child "$dir/workflows.json" "$name" blob ".github/workflows/$name"
     [ -n "$rev_sha" ] || "$rev_stop" "entry-.github/workflows/$name-unsupported"
+    if [ -e "$dir/wf/$name" ] || [ -L "$dir/wf/$name" ]; then "$rev_stop" "entry-.github/workflows/$name-aliased"; fi
     rev_blob "$rev_sha" "$dir/wf/$name" "workflow-$name" || "$rev_stop" internal-error
     if [ -n "$hook" ]; then "$hook" "$name" "$dir/wf/$name"; fi
   done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)\\z"))' "$dir/workflows.json")
@@ -1532,7 +1532,10 @@ ev_policy() {
 # verifies its required checks against the base policy, and shape at the executed
 # revision holds every job to that revision's policy.
 IFS= read -r -d '' MQ_JOBS_JQ <<'JQ' || true
-def at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+# An exact UTC time that names a real instant: fromdate errors on month 13 and normalizes
+# February 31 to March, so the time must round-trip through fromdate | todate (verify 1).
+def at: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
+  and (. as $t | (try (fromdate | todate) catch null) == $t);
 def steps($j; $n): [$j.steps[] | select(.name == $n)];
 def step($j; $n; $want):
   steps($j; $n) as $s
@@ -1547,6 +1550,7 @@ def step($j; $n; $want):
    | if ($m | length) == 0 then "mismatch job \($c) missing"
      elif ($m | length) > 1 then "mismatch job \($c) appears \($m | length) times"
      elif $m[0].conclusion == null then "pending job \($c) has no conclusion"
+     elif $cutoff != "" and ($cutoff | at | not) then "pending job \($c): merge time \($cutoff | tojson) unreadable"
      elif $cutoff != "" and ($m[0].completed_at | type) == "string" and ($m[0].completed_at | at | not)
      then "pending job \($c): completion time \($m[0].completed_at | tojson) unreadable"
      elif $cutoff != "" and ($m[0].completed_at | type) == "string" and ($m[0].completed_at | fromdate) > ($cutoff | fromdate)
@@ -2701,6 +2705,32 @@ enq_cleanup_guarded() {
   fi
 }
 
+# One snapshot run's cleanup verdict, a fixed word decided inside jq (never after a $(...)
+# that strips a trailing newline; verify 1): completed (the run detail is the requested
+# run's, status completed), cancel (unfinished, and decision 6 (b) proven), unfinished or
+# unreadable (read again next round). Arguments: $id, $snap (the snapshot, slurped),
+# $entries (the queue entries now, or null when unread) and $body (the run detail).
+IFS= read -r -d '' MQ_CLEANUP_JQ <<'JQ' || true
+def sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
+($body | try fromjson catch null) as $r
+| if ($r | type) != "object" or $r.id != $id then "unreadable"
+  elif $r.status == "completed" then "completed"
+  elif (["in_progress", "queued", "waiting", "requested", "pending"] | any(. == $r.status)) | not then "unreadable"
+  elif ($entries | type) != "array" then "unfinished"
+  else [$snap[0].runs[] | select(.id == $id)] as $s
+    | if ($s | length) != 1 or ($s[0].head_sha | sha | not) or ($s[0].pr | type) != "number" then "unfinished"
+      else $s[0] as $run
+        | [$snap[0].entries[] | select(.head == $run.head_sha and .pr == $run.pr)] as $p
+        | if ($p | length) != 1 then "unfinished"
+          else [$entries[] | select(.id == $p[0].id)] as $n
+            # Both group commits 40-hex and distinct: a malformed commit proves no rebuild.
+            | if ($n | length) == 1 and ($n[0].head | sha) and $n[0].head != $run.head_sha then "cancel"
+              else "unfinished" end
+          end
+      end
+  end
+JQ
+
 # enq_cleanup: decision 6 (b) on the persisted snapshot: a snapshot run is cancelled only
 # when its status reads unfinished and the entry whose headCommit it ran on, and whose PR
 # its queue ref names, now reads a different headCommit, both 40-hex SHAs. Rounds every 120 s until every snapshot run
@@ -2709,7 +2739,7 @@ enq_cleanup_guarded() {
 # Admission never depends on it.
 enq_cleanup() {
   local snap="$enq_dir/snapshot-$enq_op.json" prog="$enq_dir/cleanup-$enq_op.json" state start pending id
-  local entries body status head run_pr proof_entry now_head left
+  local entries body verdict left
   [ -f "$snap" ] || die 2 "enqueue: snapshot-$enq_op.json is missing"
   if [ -f "$prog" ]; then
     state=$(jq -c 'if type == "object" and (.started | type) == "number" then . else error("schema") end' "$prog" 2>/dev/null) ||
@@ -2727,31 +2757,19 @@ enq_cleanup() {
     for id in $pending; do
       gh_call body api "repos/$mq_repo/actions/runs/$id"
       [ "$MQ_ERR" = ok ] || continue
-      status=$(jq -r '.status | strings' <<<"$body" 2>/dev/null) || status=''
-      if [ "$status" = completed ]; then
-        state=$(jq -c --argjson id "$id" '.finished += [$id]' <<<"$state")
-        continue
-      fi
-      # Only a status read as unfinished is cancellable; a missing or unknown one is read
-      # again next round (C-009).
-      case $status in in_progress | queued | waiting | requested | pending) ;; *) continue ;; esac
-      [ -n "$entries" ] || continue
-      head=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .head_sha' "$snap")
-      run_pr=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .pr | numbers | tostring' "$snap")
-      [ -n "$run_pr" ] || continue
-      proof_entry=$(jq -r --arg h "$head" --argjson pr "$run_pr" \
-        '[.entries[] | select(.head == $h and .pr == $pr)] | if length == 1 then .[0].id else "" end' "$snap")
-      [ -n "$proof_entry" ] || continue
-      now_head=$(jq -r --arg e "$proof_entry" '[.[] | select(.id == $e)] | if length == 1 then (.[0].head // "") else "" end' <<<"$entries")
-      # Both group commits 40-hex and distinct: a malformed commit proves no rebuild.
-      if [[ $head =~ ^[0-9a-f]{40}$ && $now_head =~ ^[0-9a-f]{40}$ ]] && [ "$now_head" != "$head" ]; then
-        gh_call body api -X POST "repos/$mq_repo/actions/runs/$id/cancel"
-        if [ "$MQ_ERR" = ok ]; then
-          state=$(jq -c --argjson id "$id" '.cancelled += [$id]' <<<"$state")
-        else
-          printf 'mq: enqueue: jump cleanup: cancelling run %s failed (%s)\n' "$id" "$(mq_status)" >&2
-        fi
-      fi
+      verdict=$(jq -rn --argjson id "$id" --slurpfile snap "$snap" --argjson entries "${entries:-null}" \
+        --arg body "$body" "$MQ_CLEANUP_JQ" 2>/dev/null) || verdict=unreadable
+      case $verdict in
+        completed) state=$(jq -c --argjson id "$id" '.finished += [$id]' <<<"$state") ;;
+        cancel)
+          gh_call body api -X POST "repos/$mq_repo/actions/runs/$id/cancel"
+          if [ "$MQ_ERR" = ok ]; then
+            state=$(jq -c --argjson id "$id" '.cancelled += [$id]' <<<"$state")
+          else
+            printf 'mq: enqueue: jump cleanup: cancelling run %s failed (%s)\n' "$id" "$(mq_status)" >&2
+          fi
+          ;;
+      esac
     done
     mq_write_json "$prog" "$state"
     mq_test_point in-cleanup
@@ -2779,7 +2797,12 @@ enq_bind_op() {
   (umask 077 && mkdir -p "$root/ops") || die 2 "enqueue: cannot create $root/ops"
   if ! ln -sn "$rel" "$root/ops/$enq_op" 2>/dev/null; then
     have=$(readlink "$root/ops/$enq_op" 2>/dev/null) || die 2 "enqueue: cannot read the binding ops/$enq_op"
-    [ "$have" = "$rel" ] || die 2 "enqueue: op $enq_op already names another request ($have)"
+    # Positively bound to other inputs: a fresh op recovers (as for an intent with other
+    # inputs).
+    [ "$have" = "$rel" ] || {
+      enq_exit_recovery=new-op
+      die 2 "enqueue: op $enq_op already names another request ($have)"
+    }
   fi
 }
 
@@ -3441,10 +3464,11 @@ mq_credit() {
 # credited attempt 1, in-process (a subshell), with the merge time as the jobs
 # predicate's cutoff (mq_evidence_merged_by; a standalone `mq evidence` has none): 0 ok,
 # 20 incomplete, 15 unverified; anything else is a local tooling failure (exit 2). A
-# merge time mq cannot read is incomplete.
+# merge time mq cannot read (not an exact UTC time that round-trips) is incomplete.
 mq_evidence_check() {
   local out rc
-  if ! [[ $5 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+  if ! jq -en --arg t "$5" '$t | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
+      and ((try (fromdate | todate) catch null) == $t)' >/dev/null 2>&1; then
     mq_verdict=incomplete mq_verdict_detail="merge time ${5:-missing} unreadable"
     return 0
   fi
