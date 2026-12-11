@@ -153,3 +153,23 @@ Not acted on (per synthesis): separate Claude/Codex watcher edits (symlinked), d
 | R22 | Cache rule applied through expression-selected runners; two fixtures |
 | R23 | Handle and op validation before any path or call |
 | R24 | Dotfiles PR depends on PR 3; Task 12 publication step; F1–F19 falsification tests listed |
+
+## Plan round 4: verification of the replacement review (`ras verify 20261210T234639-e5ad818d234477edeb6963c5`, plan `510d745`)
+
+36 resolved, 31 still open, 7 new (5 high, 2 medium), 1 coverage gap. This ends the bounded loop (fix, verify, one replacement review, fix, verify). Dispositions:
+
+Fixed now (commit after `510d745`): PR 5 proof arguments; canonical digest bytes; group evidence active-only; exclusive intent creation and forward-only state writes; final-read 20 keeps `prepared`; credited attempt only from the Q17 rule with attempt-scoped metadata; cross-host watcher transfer through the coordinator; PID file before launch for missing results; assessed-base `merge-tree` operands and contract check; escaped YAML and non-default zero-rule targets in `mq mode`; scratch rehearsal starts dormant and uses the approved matrix instead of production prerequisites; inventory identity by operation ID.
+
+Deferred (implementation detail, reviewed with real code and Phase 0 data in the named PR's own review loop):
+
+| Item | Destination |
+| --- | --- |
+| Candidate-tree mode command for host readiness; unresolvable `sending` owner decision transition; jump cleanup after `accepted`; promotion keeps handle when Q4 shows entry ID survives; F19 superseded-run fixture; canonical Windows setup and tool-report bodies (copy from GridCast `ci.yml` at a pinned SHA) | PR 1 |
+| Placeholder template drift audit; repair path for a content hold between activation and forward switch; shape change the old checks cannot pass | PR 2 (`migration.md`) |
+| Negative isolation cases; qualification repo creator and fork baseline; empty bypass in probe ruleset; unexpected entry that leaves before the canary; API request rate under many `mq` processes | Task 0 / Task 12 matrices, approved by Josh |
+| Job-token field gaps as a hard dependency before Task 2 | Task 0 Step 0 (already first); any gap goes to Josh |
+| Cloud sessions as participants | Task 13: only hosts that pass readiness participate; cloud sessions are not participants unless Josh adds one |
+
+Rejected: cross-host continuation of a `prepared` op without proof it was never sent. The plan deliberately never sends without proof (safety over liveness); the escalation path resolves it.
+
+Approach-stop note: attempt credit and cross-host ownership drew counterexamples in four rounds. They refine the approved mandatory-handle design and are bounded by "never send or credit without proof"; reported to Josh with the recommendation to settle the rest in PR 1 against Phase 0 observations.
