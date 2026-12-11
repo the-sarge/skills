@@ -118,3 +118,7 @@ other_workflow_job_name_not_string	others	-	others other_workflow_job_name_not_s
 ci_required_mapped_away	invalid-policy	.task_map["ci-required"] = "task ci-required"	task_map.ci-required: got "task ci-required", want "task ci"
 # task_map_substituted_pair: policy and workflow agree on a lane running another lane's task
 task_map_substituted_pair	invalid-pair	with(select(has("jobs")); .jobs["ci-desktop-windows"].steps[6].run = "task ci-desktop-web") | with(select(has("task_map")); .task_map["ci-desktop-windows"] = "task ci-desktop-web")	task_map.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"
+# ci_required_mapping_missing: the checks declare ci-required, the task map omits it (a schema error)
+ci_required_mapping_missing	invalid-policy	del(.task_map["ci-required"])	task_map.ci-required: missing, want "task ci"
+# two_policy_objects: the policy file holds two distinct policy objects (a schema error)
+two_policy_objects	invalid-policy	.version as $v | ., (. * {"lanes": {"ci-desktop-web": {"timeout_minutes": 61}}})	not one JSON object

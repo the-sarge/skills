@@ -336,6 +336,12 @@ mkrepo "$t/repo-candidate-pending" "$example" "$t/candidate.json" "$example"
 mkrepo "$t/repo-candidate-invalid" "$example" "$t/version-2.json"
 mkrepo "$t/repo-candidate-not-json" "$example" "$t/not-json.json"
 mkrepo "$t/repo-base-invalid" "$t/version-2.json" "$t/candidate.json"
+# A candidate without the ci-required mapping its checks declare (C-018), and one holding
+# two policy objects (C-002): each is rejected before the rules are read.
+jq 'del(.task_map["ci-required"])' "$example" >"$t/no-ci-required-map.json"
+{ cat "$example"; jq '.lanes["ci-desktop-web"].timeout_minutes += 1' "$example"; } >"$t/two-policies.json"
+mkrepo "$t/repo-candidate-no-ci-required-map" "$example" "$t/no-ci-required-map.json"
+mkrepo "$t/repo-candidate-two-policies" "$example" "$t/two-policies.json"
 base_of() { git -C "$1" rev-parse HEAD~1; }
 
 g_env() { # <repo>: the environment of the Queue policy step for that checkout
@@ -443,6 +449,9 @@ group_policy_case group_candidate_with_pending "$t/repo-candidate-pending" \
   '^ci-queue-policy: the candidate carries .github/merge-queue.pending.json$'
 group_policy_case group_invalid_candidate_policy "$t/repo-candidate-invalid" '^candidate policy: version: got 2, want 1$'
 group_policy_case group_candidate_not_json "$t/repo-candidate-not-json" '^candidate policy: not valid JSON$'
+group_policy_case group_candidate_no_ci_required_map "$t/repo-candidate-no-ci-required-map" \
+  '^candidate policy: task_map.ci-required: missing, want "task ci"$'
+group_policy_case group_candidate_two_policies "$t/repo-candidate-two-policies" '^candidate policy: not one JSON object$'
 g_env "$t/repo"
 
 mkdir -p "$t/path-jq"
@@ -485,6 +494,15 @@ schema_case schema_task_map_lane_substituted '.task_map["ci-desktop-windows"] = 
   '^task_map.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"$'
 schema_case schema_task_map_ci_required_mapped_away '.task_map["ci-required"] = "task ci-required"' \
   '^task_map.ci-required: got "task ci-required", want "task ci"$'
+# ci-required, when the checks declare it, must be mapped (C-018); a policy whose checks
+# omit it need not map it (R26 keeps the check names policy-owned).
+schema_case schema_task_map_ci_required_missing 'del(.task_map["ci-required"])' \
+  '^task_map.ci-required: missing, want "task ci"$'
+schema_case schema_task_map_no_ci_required_check_ok \
+  '.required_checks -= ["ci-required"] | del(.lanes["ci-required"]) | del(.task_map["ci-required"])' '^$'
+# Exactly one JSON document, an object (C-002): two objects are not one policy.
+{ cat "$example"; cat "$example"; } >"$t/schema-two-documents.json"
+lib schema_two_documents 0 '^not one JSON object$' "ciq_schema_errors '$t/schema-two-documents.json'"
 schema_case schema_task_map_canonical_override_ok '.task_map["ci-desktop-web"] = "task ci-desktop-web"' '^$'
 schema_case schema_duplicate_checks '.required_checks += ["ci-required"]' '^required_checks: want a non-empty list of distinct names$'
 schema_case schema_queue_key_missing 'del(.merge_queue.grouping_strategy)' '^merge_queue: missing key grouping_strategy$'

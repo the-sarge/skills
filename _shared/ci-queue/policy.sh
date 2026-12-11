@@ -104,6 +104,11 @@ else
           then "task_map.\($k): got \(.value | tojson), want \(if $k == "ci-required" then "task ci" else "task \($k)" end | tojson)"
           else empty end
       end),
+  # ci-required, when the checks declare it, runs `task ci`: a missing mapping is no
+  # version-1 policy (C-018). A policy whose checks omit ci-required need not map it.
+  (if ($checks | index("ci-required")) != null and (.task_map | type) == "object"
+      and (.task_map | has("ci-required") | not)
+    then "task_map.ci-required: missing, want \"task ci\"" else empty end),
   (.check_integration_id | pinned("check_integration_id"; 15368)),
   (.placeholder_label | if str then empty else "placeholder_label: want a runner label" end),
   (.workflow_contract_run | if str then empty else "workflow_contract_run: want a command" end),
@@ -271,6 +276,11 @@ end
 ciq_schema_errors() { # <policy-file>
   if ! jq -e . "$1" >/dev/null 2>&1; then
     printf 'not valid JSON\n'
+    return 0
+  fi
+  # Exactly one document: two objects in one file are not one policy (C-002).
+  if ! jq -en '[inputs] | length == 1' <"$1" >/dev/null 2>&1; then
+    printf 'not one JSON object\n'
     return 0
   fi
   jq -r "$CIQ_SCHEMA_JQ" "$1"
