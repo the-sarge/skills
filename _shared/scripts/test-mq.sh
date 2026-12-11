@@ -2787,6 +2787,13 @@ wnew wait_manual_by_queue_not_closed_20 unknown
 wtl wait_manual_by_queue_not_closed_20 timeline.json "[$(wremoved manual github-merge-queue)]"
 wrun wait_manual_by_queue_not_closed_20 20 "$(wout indeterminate)"
 qresult wait_manual_by_queue_not_closed_20 '.recovery == "escalate"'
+# A manual removal with a null actor is no person's withdrawal: decision 3's "manual
+# otherwise", 20 escalate (never 16).
+wnew wait_manual_null_actor_20 unknown
+wtl wait_manual_null_actor_20 timeline.json "[$(wremoved manual x | sed 's/actor: {login: "x"}/actor: null/')]"
+wrun wait_manual_null_actor_20 20 "$(wout indeterminate)"
+qresult wait_manual_null_actor_20 '.recovery == "escalate"'
+wno_outcome wait_manual_null_actor_20
 # failed_checks by anyone but the queue is not decision 3's 10.
 wnew wait_failed_checks_by_user_20 unknown
 wtl wait_failed_checks_by_user_20 timeline.json "[$(wremoved failed_checks the-sarge)]"
@@ -3472,11 +3479,74 @@ mjq "$n" mg-queued.json '.workflow_runs[0].path = ".github/workflows/other.yml"'
 wrun "$n" 0 "$S_HDR"
 assert_out_lines "$n" 2
 # A branch without a merge queue has no entries; its runs are still reported.
+# A branch without a merge queue has no entries (a stderr note says so); its active runs
+# are still listed and classed.
 n=status_no_merge_queue
 snew "$n"
 mjq "$n" queue.json '.data.repository.mergeQueue = null'
+cp "$wb/timeline.json" "$(mdir "$n")/"
+sk "$n" tl timeline
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
+wrun -e '^mq: status: no merge queue on main$' "$n" 0 "$S_HDR"
+assert_out_lines "$n" 3
+wrun_has "$n" "^unresolved $E_RUN 7 $W_G "
+# A null mergeQueue is accepted on the first page only: on a later page it is unreadable.
+snew status_unreadable_20/queue-null-later-page
+mjq status_unreadable_20/queue-null-later-page queue.json '.data.repository.mergeQueue.entries.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjI="}'
+jq '.data.repository.mergeQueue = null' "$(mdir status_unreadable_20/queue-null-later-page)/queue.json" \
+  >"$(mdir status_unreadable_20/queue-null-later-page)/queue-2.json"
+madd status_unreadable_20/queue-null-later-page queue2 'api graphql *mergeQueue(branch*-f after=Y3Vyc29yOjI=' queue-2.json
+mdrop status_unreadable_20/queue-null-later-page in_progress queued waiting requested pending
+wrun -e 'unreadable: queue of main' status_unreadable_20/queue-null-later-page 20 '^$'
+
+# Classification edges (decision 6). s_class <name> <timeline nodes> <class regex>: one run
+# of PR 7 on cccc… (W_G), the queue empty, PR 7's history the base admission plus the nodes.
+s_class() {
+  snew "$1"
+  mjq "$1" queue.json '.data.repository.mergeQueue.entries.nodes = []'
+  wtl "$1" timeline.json "$2"
+  sk "$1" tl timeline
+  sadd_run "$1" in_progress "$E_RUN" 7 "$W_G"
+  wrun "$1" 0 "$S_HDR"
+  wrun_has "$1" "^$3 $E_RUN 7 $W_G "
+}
+s_class status_class/withdrawn-orphan "[$(wremoved manual the-sarge)]" orphan
+s_class status_class/closed-orphan "[{__typename: \"ClosedEvent\", createdAt: \"2026-12-11T03:59:35Z\"}, $(wremoved manual github-merge-queue)]" orphan
+s_class status_class/unknown-reason-unresolved "[$(wremoved status_check_timeout github-merge-queue)]" unresolved
+s_class status_class/manual-null-actor-unresolved "[$(wremoved manual x | sed 's/actor: {login: "x"}/actor: null/')]" unresolved
+s_class status_class/two-removals-one-commit-unresolved "[$(wremoved failed_checks github-merge-queue),
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T04:10:00Z\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}},
+  $(wremoved failed_checks github-merge-queue)]" unresolved
+# Matched comes first: a live entry's headCommit equal to an old removal's beforeCommit
+# matches (no history is read).
+n=status_class/matched-before-orphan
+snew "$n"
+jq --arg e "$W_ENTRY" --arg g "$W_G" --arg h "$W_HEAD" '.data.repository.mergeQueue.entries.nodes = [.data.repository.mergeQueue.entries.nodes[0]
+  | .id = $e | .headCommit = {oid: $g} | .pullRequest = {number: 7, headRefOid: $h}]' "$(mdir "$n")/queue.json" >"$(mdir "$n")/q.json"
+mv "$(mdir "$n")/q.json" "$(mdir "$n")/queue.json"
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
 wrun "$n" 0 "$S_HDR"
-assert_out_lines "$n" 2
+wrun_has "$n" "^matched $E_RUN 7 $W_G $S_URL/$E_RUN entry $W_ENTRY\$"
+assert_calls "$n" 'REMOVED_FROM_MERGE_QUEUE_EVENT' 0
+
+# --attempt, merged: two ci.yml runs on the group commit after complete reads is stable
+# ambiguity (wait's 13: merged-unverified, escalate); an unreadable runs list is resume.
+n=status_attempt_merged_two_runs_unverified
+sattempt "$n" merged
+jq --argjson id "$R_X" '.workflow_runs += [.workflow_runs[0] | .id = $id] | .total_count = 2' "$(mdir "$n")/group-runs.json" \
+  >"$(mdir "$n")/g2.json"
+mv "$(mdir "$n")/g2.json" "$(mdir "$n")/group-runs.json"
+mdrop "$n" attempt1 run hroot hgithub hworkflows hci hnightly broot bgithub hactive bcommit bactive jobs landed hcommit
+wrun -e '2 ci.yml merge_group runs on' "$n" 0 '^\{.*\}$'
+sjson "$n" '.outcome == "merged-unverified" and .recovery == "escalate" and .run_id == null
+  and .unavailable == ["assessed_base","run_id","run_attempt","run_url","lanes"]'
+n=status_attempt_merged_runs_unreadable_resume
+sattempt "$n" merged
+mresp "$n" gruns 502
+mdrop "$n" attempt1 run hroot hgithub hworkflows hci hnightly broot bgithub hactive bcommit bactive jobs landed hcommit
+wrun -e 'runs on .* unreadable' "$n" 0 '^\{.*\}$'
+sjson "$n" '.outcome == null and .recovery == "resume"
+  and .unavailable == ["assessed_base","run_id","run_attempt","run_url","lanes","outcome"]'
 
 # Unreadable: 20, nothing on stdout (R11: 403 included; a later page failing too).
 n=status_unreadable_20

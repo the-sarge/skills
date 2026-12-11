@@ -2856,10 +2856,12 @@ IFS= read -r -d '' MQ_WAIT_JQ <<'JQ' || true
 | [$ev[] | select(.__typename == "AddedToMergeQueueEvent" and .i > $h)] as $adds
 | def rec($c): $c != null and any($commits[]; . == $c);
   def ending($r; $how):
-    {kind: "ended", how: $how, reason: ($r.reason // "null"), actor: ($r.actor.login? // "unknown"),
+    {kind: "ended", how: $how, reason: ($r.reason // "null"), actor: ($r.actor.login? // null),
      before: ($r.beforeCommit.oid? // ""), at: $r.createdAt, closed: ($all | mq_closed_before($r.i)),
      merge_commit: ($m.commit.oid? // ""), merge_at: ($m.createdAt? // "")}
-    | .class = mq_removal_class(.closed);
+    # A null actor is no person (mq_user) and not the queue: decision 3's "manual
+    # otherwise" (20 escalate); "unknown" is only its printed name.
+    | .class = mq_removal_class(.closed) | .actor //= "unknown";
   [$ev[] | select(.__typename == "RemovedFromMergeQueueEvent" and rec(.beforeCommit.oid? // null))] as $rc
 | if ($merges | length) > 1 then {kind: "unresolved", permanent: true, why: "the history has \($merges | length) merged events"}
   elif ($rc | length) > 1 then {kind: "unresolved", permanent: true, why: "\($rc | length) removals name recorded group commits"}
@@ -3452,8 +3454,9 @@ cmd_wait() {
 #   <position> <pr> <entry id> <state> <pr head> <group commit>   one line per live entry, by position
 #   class run pr group url detail                         the active runs' header
 #   <matched|orphan|unresolved> <run id> <pr> <head_sha> <url> <detail...>   one line per run
-# Reads, each to its last page: the queue's entries (GraphQL mergeQueue(branch:); a branch
-# without a merge queue has none), the ci.yml merge_group runs of that branch's queue refs
+# Reads, each to its last page: the queue's entries (GraphQL mergeQueue(branch:); a null
+# mergeQueue on the first page is a branch without a merge queue: no entries and a stderr
+# note; on a later page it is unreadable), the ci.yml merge_group runs of that branch's queue refs
 # in every unfinished status (mq_unfinished_group_runs), and the history of each PR with
 # a run no live entry matches; receipts on this host are read, never written.
 # Classification (decision 6), by run and entry, never by ref state:
@@ -3485,8 +3488,9 @@ cmd_wait() {
 #               10: merged event, landed SHA = group commit, one ci.yml run on it whose
 #               attempt 1 alone started before the merge, mq evidence on attempt 1, and
 #               compare <landed>...<base> ahead or identical, never the local checkout),
-#               merged-unverified when complete reads fail that; an unknown removal
-#               leaves outcome null.
+#               merged-unverified when complete reads fail that (more than one run on
+#               the group commit included); an unknown removal, a manual one by a null
+#               actor included, leaves outcome null (escalate).
 #   unresolved  outcome null (superseded when the PR head moved); the GitHub fields null.
 #   group_base  the group commit's single parent (commits API); for a failed attempt the
 #               same read on its beforeCommit.
@@ -3530,9 +3534,10 @@ def st_commit_owner($c):
   | [to_entries[] | select(.value.__typename == "RemovedFromMergeQueueEvent" and .value.beforeCommit.oid? == $c)] as $r
   | if ($r | length) != 1 then null
     else $r[0] as $e
-      | {reason: ($e.value.reason // "null"), actor: ($e.value.actor.login? // "unknown"), at: $e.value.createdAt}
+      | {reason: ($e.value.reason // "null"), actor: ($e.value.actor.login? // null), at: $e.value.createdAt}
       | .class = (if any($all[]; .__typename == "MergedEvent" and .commit.oid? == $c) then "merged"
-          else mq_removal_class($all | mq_closed_before($e.key)) end) end;
+          else mq_removal_class($all | mq_closed_before($e.key)) end)
+      | .actor //= "unknown" end;
 def st_unmerged: . == "failure" or . == "withdrawn" or . == "closed";
 [$runs[] | st_run_pr as $n | .head_sha as $c
  | ([$entries[] | select(.pr == $n and .group == $c)][0]) as $m
@@ -3588,7 +3593,8 @@ st_receipt_commits() {
 st_proofs() {
   local pr=$1 tl=$2 target=$3 root digest f commits ending class
   root=$(mq_state_root)
-  digest=$(mq_sha256_text "$mq_repo")
+  digest=$(mq_sha256_text "$mq_repo") || digest=''
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || die 2 "cannot hash the repository name (got '$digest')"
   for f in "$root/$digest/$pr"/*/receipt-*.json; do
     [ -f "$f" ] || continue
     if ! commits=$(st_receipt_commits "$f") || ! mq_handle_parse "$(jq -r .handle "$f")"; then
@@ -3616,10 +3622,17 @@ st_queue() {
   [ "$MQ_ERR" = ok ] || st_unreadable "repository ($(mq_status))"
   target=$(jq -r '.default_branch | strings' <<<"$body" 2>/dev/null) || target=''
   [ -n "$target" ] || st_unreadable 'repository (no default_branch)'
+  # A null mergeQueue (no queue on the branch) becomes one marker node; it is no queue
+  # only when it is the whole read (the first page), else the read is unreadable.
   gql_nodes nodes '.data.repository | if type == "object" then . else error("repository") end
-    | (.mergeQueue // {entries: {nodes: [], pageInfo: {hasNextPage: false}}}) | .entries' \
+    | if .mergeQueue == null then {nodes: [{mq_no_queue: true}], pageInfo: {hasNextPage: false}}
+      else .mergeQueue.entries end' \
     -f "query=$MQ_QUEUE_QUERY" -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -f "branch=$target"
   [ "$MQ_ERR" = ok ] || st_unreadable "queue of $target ($(mq_status))"
+  if [ "$(jq -c '.' <<<"$nodes")" = '[{"mq_no_queue":true}]' ]; then
+    st_note "no merge queue on $target"
+    nodes='[]'
+  fi
   entries=$(jq -c "$MQ_STATUS_ENTRIES_JQ" <<<"$nodes" 2>/dev/null) || st_unreadable "queue of $target (malformed)"
   mq_unfinished_group_runs runs "$target" || st_unreadable "merge_group runs ($mq_read_detail)"
   # The PRs with a run no live entry matches: their history, and this host's receipts.
@@ -3702,12 +3715,14 @@ st_report_run() {
 }
 
 # st_runs <group>: this PR's one ci.yml merge_group run on the group commit, at its latest
-# attempt. Sets st_run (the run's JSON) when there is exactly one.
+# attempt. Sets st_runs_read to none, one (st_run: the run's JSON), many (complete reads,
+# st_runs_detail names them: stable ambiguity) or unreadable (transient).
 st_runs() {
   local runs n
-  st_run=''
+  st_run='' st_runs_read=none st_runs_detail=''
   [ -n "$1" ] || return 0
   if ! mq_group_runs runs "$1" "$st_base" "$st_pr"; then
+    st_runs_read=unreadable
     st_unavail run_id run_attempt run_url lanes
     st_note "runs on $1 unreadable ($mq_read_detail)"
     return 0
@@ -3715,10 +3730,12 @@ st_runs() {
   n=$(jq length <<<"$runs")
   case $n in
     0) ;;
-    1) st_run=$(jq -c '.[0]' <<<"$runs") ;;
+    1) st_runs_read=one st_run=$(jq -c '.[0]' <<<"$runs") ;;
     *)
+      st_runs_read=many
+      st_runs_detail="$n ci.yml merge_group runs on group commit $1: $(jq -r 'map(.id | tostring) | join(" ")' <<<"$runs")"
       st_unavail run_id run_attempt run_url lanes
-      st_note "$n ci.yml merge_group runs on $1: $(jq -r 'map(.id | tostring) | join(" ")' <<<"$runs")"
+      st_note "$st_runs_detail"
       ;;
   esac
 }
@@ -3753,13 +3770,13 @@ st_merged() {
     return 0
   fi
   st_runs "$g"
-  if [ -z "$st_run" ]; then
-    case " $st_unav " in
-      *' run_id '*) st_untold resume "the runs on the group commit are unreadable or ambiguous" ;;
-      *) st_untold resume "no ci.yml merge_group run on group commit $g is listed" ;;
-    esac
-    return 0
-  fi
+  # As wait: more than one run on complete reads is 13; an unreadable list or none listed
+  # yet (the list can lag the merge) is read again.
+  case $st_runs_read in
+    many) st_outcome merged-unverified "$st_runs_detail"; return 0 ;;
+    unreadable) st_untold resume "the runs on group commit $g are unreadable"; return 0 ;;
+    none) st_untold resume "no ci.yml merge_group run on group commit $g is listed"; return 0 ;;
+  esac
   mq_credit "$(jq -r .id <<<"$st_run")" "$(jq -r .run_attempt <<<"$st_run")" "$mat"
   case $mq_verdict in
     incomplete | unverified)
