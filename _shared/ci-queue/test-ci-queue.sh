@@ -166,7 +166,7 @@ strict_on_in_second_rule	^rules: strict_required_status_checks_policy is true, w
 merge_methods_widened	^rules: pull_request allowed_merge_methods is \["merge","squash"\], want \["squash"\]$
 strict_field_missing	^rules: strict_required_status_checks_policy \(ruleset 101\) is missing from the rules response$
 merge_methods_field_missing	^rules: pull_request allowed_merge_methods \(ruleset 101\) is missing from the rules response$
-integration_id_missing	^rules: integration_id of required check ci-desktop-web is missing from the rules response$
+integration_id_missing	^rules: required check ci-desktop-web has no source pin, want integration_id 15368$
 queue_param_missing	^rules: merge_queue check_response_timeout_minutes is missing from the rules response$
 not_a_list	^ci-queue-policy: rules page 1 for main is not a list$'
 
@@ -467,7 +467,15 @@ check_response_timeout_minutes	.merge_queue.check_response_timeout_minutes = 60	
 check_integration_id	.check_integration_id = 12345	^check_integration_id: got 12345, want 15368$
 allowed_merge_methods	.pull_request.allowed_merge_methods = ["squash", "merge"]	^pull_request.allowed_merge_methods: got \["squash","merge"\], want \["squash"\]$
 allow_auto_merge	.repository.allow_auto_merge = true	^repository.allow_auto_merge: got true, want false$
+bypass_actors	.bypass_actors = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]	^bypass_actors: got \[\{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"\}\], want \[\]$
+queue_mode_strict	.queue_mode.strict_required_status_checks_policy = true	^queue_mode.strict_required_status_checks_policy: got true, want false$
+direct_mode_strict	.direct_mode.strict_required_status_checks_policy = false	^direct_mode.strict_required_status_checks_policy: got false, want true$
+protections_deletion	.protections = ["non_fast_forward", "pull_request"]	^protections: missing deletion$
+protections_non_fast_forward	.protections = ["deletion", "pull_request", "required_signatures"]	^protections: missing non_fast_forward$
+protections_pull_request	.protections = ["deletion", "non_fast_forward"]	^protections: missing pull_request$
 EOF
+# The legacy bypass may stay in the dormant baseline (it is today's live state).
+lib schema_dormant_bypass_allowed 0 '^$' "ciq_schema_errors '$example'"
 
 # The same normalization in direct mode (mq mode's direct readback): strict on and no
 # merge_queue rule.
@@ -477,6 +485,12 @@ lib rules_direct_mode_rejects_queue_rules 0 '^merge_queue rule present$' "ciq_ru
 lib rules_direct_mode_wants_strict 0 '^strict_required_status_checks_policy is false, want true$' \
   "ciq_rules_mismatches '$example' '$t/rules/ok.json' direct"
 lib rules_queue_mode_ok 0 '^$' "ciq_rules_mismatches '$example' '$t/rules/ok.json' queue"
+# The presence checks need no policy: mq mode runs them even when the policy is invalid.
+lib rules_missing_needs_no_policy 0 '^strict_required_status_checks_policy \(ruleset 101\) is missing from the rules response$' \
+  "ciq_rules_missing '$t/rules/strict_field_missing.json'"
+lib rules_missing_clean 0 '^$' "ciq_rules_missing '$t/rules/ok.json'"
+# An absent integration_id is no source pin: a mismatch in queue mode, never "missing".
+lib rules_missing_ignores_unpinned 0 '^$' "ciq_rules_missing '$t/rules/integration_id_missing.json'"
 
 # The example policy pins the digest of the committed placeholder.sh: any edit to the
 # script must update placeholder_sha256 (and the inline bodies in shape/canonical.yml).

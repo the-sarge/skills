@@ -541,9 +541,10 @@ cmd_shape() {
 # tree lists), then the effective rules for the target (every page). Absence is proven
 # only by a readable, untruncated parent tree; any failed read (403 and 404 included) or
 # truncated tree is `hold: indeterminate`. The target is plain when neither policy file
-# exists, no workflow text contains merge_group, no workflow has a backslash inside a
-# quoted scalar, and no rule is merge_queue: plain is `direct`, with no other read and
-# no yq. A non-default target with no rules at all is `direct` too.
+# exists, no workflow text contains merge_group, no workflow with a backslash parses
+# (yq) to a merge_group trigger, and no rule is merge_queue: plain is `direct`, with no
+# other read, and with no yq unless a workflow has a backslash (mode_text_signal). A
+# non-default target with no rules at all is `direct` too.
 #
 # Every other target is a variant (needs mikefarah yq v4). With no policy file the
 # workflows are parsed: a merge_group trigger, a queue rule or (default branch) a
@@ -558,67 +559,38 @@ MQ_RAW_ACCEPT='Accept: application/vnd.github.raw+json'
 # The target repository and the run's private directory (cmd_mode sets both).
 mode_repo=''
 mode_tmp=''
+# Whether a supported yq is on PATH: unknown (empty) until first needed, then ok or
+# unavailable.
+mode_yq=''
 
-# The quoted-escape lexer. Input: one workflow file. Exits 0 when a backslash appears
-# inside a single- or double-quoted scalar (YAML escapes can spell merge_group without
-# the literal text), else 1. Conservative for well-formed YAML: a quote opens a scalar
-# after a space, a flow indicator or `:` (in a plain scalar too, which only adds false
-# positives); comments are skipped outside quotes; a block scalar's body is skipped only
-# when its header line starts outside quotes and has the simple form
-# `[- ]key: |` / `- |` with at most a chomping indicator (an explicit indentation
-# indicator scans the body), and only while its lines are indented at least as deep as
-# its first content line, which must be deeper than the key.
-IFS= read -r -d '' MQ_QUOTED_ESCAPE_AWK <<'AWK' || true
-BEGIN { q = 0; blk = 0; found = 0 }
-{
-  line = $0
-  sub(/\r$/, "", line)
-  if (blk) {
-    if (!match(line, /[^ ]/)) next
-    ind = RSTART - 1
-    if (bind < 0) {
-      if (ind > bown) { bind = ind; next }
-      blk = 0
-    } else if (ind >= bind) next
-    else blk = 0
-  }
-  if (q == 0 && match(line, /^ *(- +)*(([A-Za-z0-9_][A-Za-z0-9_.-]*|"[^"\\]*"|'[^']*') *: +)?[|>][+-]?( +#.*)? *$/)) {
-    match(line, /^ *(- +)*/)
-    pre = RLENGTH
-    rest = substr(line, pre + 1)
-    if (rest ~ /^[|>]/) {
-      # `- |` or a bare `|`: the owner is the last `-`, else the indicator itself.
-      bown = pre
-      for (i = pre; i >= 1; i--) if (substr(line, i, 1) == "-") { bown = i - 1; break }
-    } else bown = pre
-    blk = 1
-    bind = -1
-    next
-  }
-  n = length(line)
-  for (i = 1; i <= n; i++) {
-    c = substr(line, i, 1)
-    if (q == 2) {
-      if (c == "\\") { found = 1; exit }
-      if (c == "\"") q = 0
-    } else if (q == 1) {
-      if (c == "\\") { found = 1; exit }
-      if (c == "'") { if (substr(line, i + 1, 1) == "'") i++; else q = 0 }
-    } else {
-      p = (i == 1) ? " " : substr(line, i - 1, 1)
-      if (c == "#" && (p == " " || p == "\t")) break
-      if ((c == "\"" || c == "'") && index(" \t[{,:", p) > 0) q = (c == "\"") ? 2 : 1
-    }
-  }
+# mode_have_yq: succeeds when mikefarah yq v4 is on PATH (probed once per run).
+mode_have_yq() {
+  if [ -z "$mode_yq" ]; then
+    if (shape_probe_yq) >/dev/null 2>&1; then mode_yq=ok; else mode_yq=unavailable; fi
+  fi
+  [ "$mode_yq" = ok ]
 }
-END { exit found ? 0 : 1 }
-AWK
 
-# mode_text_signal <file>: succeeds when the workflow text sends the target to variant
-# discovery (merge_group anywhere, or a backslash inside a quoted scalar).
+# mode_text_signal <file>: the plain-path text rule for one workflow file. Returns 0
+# when it sends the target to variant discovery, 1 when the file is plain, 2 when it
+# needs yq and no supported yq is available, 3 when yq cannot parse it. A literal
+# merge_group anywhere is a variant signal. Otherwise only a YAML escape (which needs a
+# backslash) could spell the trigger, so a file without a backslash is plain unparsed;
+# a file with one is parsed by yq, the authoritative parser, and is a signal only when
+# its parsed `on` has a merge_group trigger (string, list or map form).
 mode_text_signal() {
+  local j rc=1
   grep -q merge_group "$1" && return 0
-  awk "$MQ_QUOTED_ESCAPE_AWK" "$1"
+  grep -qF -e "\\" "$1" || return 1
+  mode_have_yq || return 2
+  j=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || return 3
+  if ! shape_json "$1" "$j"; then
+    rc=3
+  elif jq -e "$MQ_HAS_MERGE_GROUP_JQ"' if type == "object" then has_merge_group else false end' "$j" >/dev/null 2>&1; then
+    rc=0
+  fi
+  rm -f "$j" "$j.raw"
+  return "$rc"
 }
 
 # mode_find <reason> <detail>: records a finding; each reason keeps its first detail.
@@ -726,6 +698,20 @@ mode_merge_group_in_workflows() {
   return 1
 }
 
+# mode_parse_workflows: every workflow at the pinned commit parses with yq; one that
+# does not is unreadable (indeterminate), never a shape deviation.
+mode_parse_workflows() {
+  local f
+  for f in "$mode_tmp/wf"/*; do
+    [ -f "$f" ] || continue
+    shape_json "$f" "$mode_tmp/parsed.json" || mode_find indeterminate "workflow-${f##*/}-unparseable"
+  done
+}
+
+# MQ_VAR_JQ: the MERGE_QUEUE entries of a variables list. Actions compares variable
+# names case-insensitively.
+MQ_VAR_JQ='map(objects | select((.name | ascii_upcase?) == "MERGE_QUEUE"))'
+
 # mode_variables: reads the repository and organization variables (every page). Sets
 # mode_var (absent, present or unread), mode_var_value, and mode_org_var (absent,
 # present or unread). Names compare case-insensitively, as Actions does.
@@ -736,14 +722,13 @@ mode_variables() {
   if [ "$MQ_ERR" != ok ]; then
     mode_find indeterminate "variables-$(mode_status)"
   else
-    n=$(jq '[.[] | objects | select((.name | ascii_upcase?) == "MERGE_QUEUE")] | length' <<<"$list") ||
-      mode_stop variables-malformed
+    n=$(jq "$MQ_VAR_JQ | length" <<<"$list") || mode_stop variables-malformed
     if [ "$n" = 0 ]; then
       mode_var=absent
     else
       mode_var=present
       # More than one match, or a value that is not a string, never reads as "on".
-      mode_var_value=$(jq -j 'map(objects | select((.name | ascii_upcase?) == "MERGE_QUEUE"))
+      mode_var_value=$(jq -j "$MQ_VAR_JQ"'
         | if length == 1 and (.[0].value | type) == "string" then .[0].value else "(unusable)" end' <<<"$list")
     fi
   fi
@@ -751,8 +736,7 @@ mode_variables() {
   if [ "$MQ_ERR" != ok ]; then
     mode_find indeterminate "org-variables-$(mode_status)"
   else
-    n=$(jq '[.[] | objects | select((.name | ascii_upcase?) == "MERGE_QUEUE")] | length' <<<"$list") ||
-      mode_stop org-variables-malformed
+    n=$(jq "$MQ_VAR_JQ | length" <<<"$list") || mode_stop org-variables-malformed
     if [ "$n" = 0 ]; then mode_org_var=absent; else mode_org_var=present; fi
   fi
 }
@@ -769,8 +753,12 @@ mode_rulesets() {
     gh_call body api "repos/$mode_repo/rulesets/$id?includes_parents=true"
     if [ "$MQ_ERR" != ok ]; then
       mode_find indeterminate "ruleset-$id-$(mode_status)"
-    elif ! jq -ce '.bypass_actors | arrays' <<<"$body" >>"$mode_tmp/bypass.parts" 2>/dev/null; then
+    elif ! jq -e '.bypass_actors | arrays' <<<"$body" >/dev/null 2>&1; then
       mode_find indeterminate "ruleset-$id-bypass-hidden"
+    elif ! jq -ce '.bypass_actors
+      | if all(.[]; type == "object" and has("actor_id") and has("actor_type") and has("bypass_mode")) then . else false end' \
+      <<<"$body" >>"$mode_tmp/bypass.parts" 2>/dev/null; then
+      mode_find indeterminate "ruleset-$id-bypass-actor-incomplete"
     fi
   done
   jq -s 'add // []' "$mode_tmp/bypass.parts" >"$mode_tmp/bypass.json"
@@ -836,7 +824,7 @@ mode_shape() {
 
 mode_resolve() { # <base or empty>
   local base=$1 body default is_default=0 benc sha tree gh_sha='' wf_sha='' active_sha='' pending_sha=''
-  local name signal=0 queue_rules n_rules pol='' errors kind
+  local name signal=0 queue_rules n_rules pol='' errors kind rc line
   gh_call body api "repos/$mode_repo"
   [ "$MQ_ERR" = ok ] || mode_stop "repo-$(mode_status)"
   printf '%s\n' "$body" >"$mode_tmp/repo.json"
@@ -873,7 +861,14 @@ mode_resolve() { # <base or empty>
       mode_child "$mode_tmp/workflows.json" "$name" blob ".github/workflows/$name"
       [ -n "$mode_sha" ] || mode_stop "entry-.github/workflows/$name-unsupported"
       mode_blob "$mode_sha" "$mode_tmp/wf/$name" "workflow-$name" || mode_stop internal-error
-      if mode_text_signal "$mode_tmp/wf/$name"; then signal=1; fi
+      rc=0
+      mode_text_signal "$mode_tmp/wf/$name" || rc=$?
+      case $rc in
+        0) signal=1 ;;
+        1) ;;
+        2) mode_stop yq-unavailable ;;
+        *) mode_stop "workflow-$name-unparseable" ;;
+      esac
     done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)$"))' "$mode_tmp/workflows.json")
   fi
   gh_paginate body . "repos/$mode_repo/rules/branches/$benc"
@@ -890,7 +885,7 @@ mode_resolve() { # <base or empty>
   if [ "$is_default" = 0 ] && [ "$n_rules" = 0 ]; then mode_answer direct; fi
 
   # Variant discovery.
-  (shape_probe_yq) >/dev/null 2>&1 || mode_stop yq-unavailable
+  mode_have_yq || mode_stop yq-unavailable
   if [ -z "$active_sha$pending_sha" ]; then
     # No policy: an adopted repository that lost it, or a false alarm from the text.
     if mode_merge_group_in_workflows; then mode_find policy merge-group-without-policy; fi
@@ -923,6 +918,11 @@ mode_resolve() { # <base or empty>
       mode_find policy pending-with-variable
     fi
   fi
+  # Unreadable inputs are found whatever the policy says: every workflow must parse, and
+  # the rules must carry every field the comparison reads.
+  mode_parse_workflows
+  line=$(ciq_rules_missing "$mode_tmp/rules.json") || mode_stop rules-uncheckable
+  if [ -n "$line" ]; then mode_find indeterminate "rules: ${line%%$'\n'*}"; fi
   if [ -n "$pol" ]; then
     errors=$(ciq_schema_errors "$pol") || mode_stop policy-uncheckable
     if [ -n "$errors" ]; then

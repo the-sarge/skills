@@ -25,6 +25,8 @@
 #   ciq_schema_errors <policy-file>          version-1 schema errors, one per line
 #   ciq_rules_mismatches <policy-file> <rules-file> <queue|direct|dormant>
 #                                            effective-rules mismatches, one per line
+#   ciq_rules_missing <rules-file>           fields the comparison needs that the
+#                                            rules response lacks (needs no policy)
 #   ciq_placeholder_digest <file>            SHA-256 of <file> without its first line,
 #                                            with exactly one trailing newline
 #   ciq_sha256                               SHA-256 of stdin, lowercase hex
@@ -64,11 +66,12 @@ def repo_settings($where; $pin_auto_merge):
 def names_list($where):
   if type == "array" and length > 0 and all(.[]; str) and (unique | length) == length then empty
   else "\($where): want a non-empty list of distinct names" end;
-def strict_mode($where):
+def strict_mode($where; $want):
   if type != "object" then "\($where): want a mapping"
   else keys_exactly(["strict_required_status_checks_policy"]; "\($where): "),
     (.strict_required_status_checks_policy
-      | if isbool then empty else "\($where).strict_required_status_checks_policy: want true or false" end)
+      | if isbool then pinned("\($where).strict_required_status_checks_policy"; $want)
+        else "\($where).strict_required_status_checks_policy: want true or false" end)
   end;
 if type != "object" then "not a JSON object"
 else
@@ -119,8 +122,8 @@ else
         | keys_exactly($want | keys; "merge_queue: "),
           (to_entries[] | .key as $k | select($want | has($k)) | .value | pinned("merge_queue.\($k)"; $want[$k]))
       end),
-  (.queue_mode | strict_mode("queue_mode")),
-  (.direct_mode | strict_mode("direct_mode")),
+  (.queue_mode | strict_mode("queue_mode"; false)),
+  (.direct_mode | strict_mode("direct_mode"; true)),
   (.pull_request
     | if type != "object" then "pull_request: want a mapping"
       else keys_exactly(["allowed_merge_methods"]; "pull_request: "),
@@ -128,7 +131,9 @@ else
          else empty end)
       end),
   (.protections | names_list("protections")),
-  (.bypass_actors | if type == "array" then empty else "bypass_actors: want a list" end),
+  (.protections | arrays | ["deletion", "non_fast_forward", "pull_request"] - . | .[] | "protections: missing \(.)"),
+  # Queue and direct mode allow no bypass; only the dormant baseline records the legacy one.
+  (.bypass_actors | pinned("bypass_actors"; [])),
   (.repository | repo_settings("repository"; true)),
   (.dormant_baseline
     | if type != "object" then "dormant_baseline: want a mapping"
@@ -150,22 +155,50 @@ else
 end
 '
 
-# Effective-rules normalization. Input: the rules for a branch (GET
-# repos/{r}/rules/branches/{branch}, every page). Arguments: $p, a valid version-1
-# policy; $mode, queue, direct or dormant. Output: one string per mismatch. Required
-# checks are the union across contributing required_status_checks rules and must equal
-# required_checks, each from check_integration_id (dormant: dormant_baseline's checks,
-# each from its recorded integration_id, where null means no source pin); strictness is
-# true when any contributing rule sets it; queue mode needs exactly one merge_queue rule
-# with the policy's parameters, direct and dormant none; every pull_request rule allows
-# exactly the policy's merge methods; each protection (dormant: the baseline's) is
-# contributed by at least one rule. A field missing from the response is reported as
-# "... is missing from the rules response", never assumed.
+# Effective-rules normalization, in two parts sharing CIQ_RULES_DEFS. Input: the rules
+# for a branch (GET repos/{r}/rules/branches/{branch}, every page).
+#
+# rules_missing needs no policy: one line per field the comparison reads that the
+# response lacks ("... is missing from the rules response"; a field is never assumed):
+# each required_status_checks rule's list and strict flag, each merge_queue rule's
+# parameters, each pull_request rule's allowed_merge_methods. An absent integration_id
+# on a required check is not missing: it means the check has no source pin.
+#
+# CIQ_RULES_JQ, with $p (a valid version-1 policy) and $mode (queue, direct or dormant):
+# the rules_missing lines, then one line per mismatch. Required checks are the union
+# across contributing required_status_checks rules and must equal required_checks, each
+# from check_integration_id (dormant: dormant_baseline's checks, each from its recorded
+# integration_id, where null means no source pin); strictness is true when any
+# contributing rule sets it; queue mode needs exactly one merge_queue rule with the
+# policy's parameters, direct and dormant none; every pull_request rule allows exactly
+# the policy's merge methods; each protection (dormant: the baseline's) is contributed
+# by at least one rule.
+# shellcheck disable=SC2016 # a jq program: $ is jq's
+CIQ_RULES_DEFS='
+def missing($what): "\($what) is missing from the rules response";
+def rules_list: type == "array" and all(.[]; type == "object" and (.type | type) == "string");
+def queue_parameters: ["merge_method", "grouping_strategy", "max_entries_to_build", "min_entries_to_merge",
+  "max_entries_to_merge", "min_entries_to_merge_wait_minutes", "check_response_timeout_minutes"];
+def rules_missing:
+  if rules_list | not then "the rules response is not a list of rules"
+  else
+    (.[] | select(.type == "required_status_checks") | (.ruleset_id // "unknown") as $id
+      | (if (.parameters.required_status_checks | type) != "array"
+         then missing("required_status_checks list (ruleset \($id))") else empty end),
+        (if (.parameters.strict_required_status_checks_policy | type) != "boolean"
+         then missing("strict_required_status_checks_policy (ruleset \($id))") else empty end)),
+    (.[] | select(.type == "merge_queue") | .parameters as $q
+      | queue_parameters[] | . as $k
+      | select(($q | type) != "object" or ($q | has($k) | not)) | missing("merge_queue \($k)")),
+    (.[] | select(.type == "pull_request") | (.ruleset_id // "unknown") as $id
+      | if (.parameters.allowed_merge_methods | type) != "array"
+        then missing("pull_request allowed_merge_methods (ruleset \($id))") else empty end)
+  end;
+'
 # shellcheck disable=SC2016 # a jq program: $ is jq's
 CIQ_RULES_JQ='
-def missing($what): "\($what) is missing from the rules response";
 if (["queue", "direct", "dormant"] | index($mode)) == null then error("unknown mode \($mode)")
-elif type != "array" or any(.[]; type != "object" or (.type | type) != "string") then "the rules response is not a list of rules"
+elif rules_list | not then rules_missing
 else
   . as $rules
   | [.[] | select(.type == "required_status_checks")] as $rsc
@@ -173,38 +206,29 @@ else
   | [.[] | select(.type == "pull_request")] as $pr
   | (if $mode == "dormant" then $p.dormant_baseline.required_checks
      else [$p.required_checks[] | {context: ., integration_id: $p.check_integration_id}] end) as $want_checks
-  | ([$want_checks[] | select(.integration_id == null) | .context]) as $any_source
   | (if $mode == "queue" then $p.queue_mode.strict_required_status_checks_policy
      elif $mode == "direct" then $p.direct_mode.strict_required_status_checks_policy
      else $p.dormant_baseline.strict_required_status_checks_policy end) as $want_strict
   | (if $mode == "dormant" then $p.dormant_baseline.protections else $p.protections end) as $protections
-  | (if ($rsc | length) == 0 then "no required_status_checks rule"
+  | rules_missing,
+    (if ($rsc | length) == 0 then "no required_status_checks rule"
      else
-       ($rsc[] | (.ruleset_id // "unknown") as $id
-         | (if (.parameters.required_status_checks | type) != "array"
-            then missing("required_status_checks list (ruleset \($id))")
-            else .parameters.required_status_checks[]
-              | if type != "object" or (.context | type) != "string" then "a required status check without a context (ruleset \($id))"
-                elif (.integration_id | type) != "number" and (. as $c | $any_source | index($c.context)) == null
-                then missing("integration_id of required check \(.context)")
-                else empty end
-            end),
-           (if (.parameters.strict_required_status_checks_policy | type) != "boolean"
-            then missing("strict_required_status_checks_policy (ruleset \($id))") else empty end)),
+       ($rsc[] | (.ruleset_id // "unknown") as $id | .parameters.required_status_checks | arrays | .[]
+         | select(type != "object" or (.context | type) != "string")
+         | "a required status check without a context (ruleset \($id))"),
        ([$rsc[] | .parameters.required_status_checks | arrays | .[] | objects | select((.context | type) == "string")] as $checks
          | ([$checks[].context] | unique) as $ctx
          | [$want_checks[].context] as $want_ctx
          | ($want_ctx - $ctx | .[] | "required check \(.) is not required"),
            ($ctx - $want_ctx | .[] | "unexpected required check \(.)"),
-           ($checks[] | . as $c
+           # An absent integration_id reads as null: no source pin, never a missing field.
+           ($checks[] | . as $c | $c.integration_id as $got
              | ([$want_checks[] | select(.context == $c.context) | .integration_id]
                 | if length > 0 then .[0] else $p.check_integration_id end) as $want_id
-             | if $want_id == null then
-                 (if ($c.integration_id | type) == "number"
-                  then "required check \($c.context) has integration_id \($c.integration_id), want no source pin" else empty end)
-               elif ($c.integration_id | type) == "number" and $c.integration_id != $want_id
-               then "required check \($c.context) has integration_id \($c.integration_id), want \($want_id)"
-               else empty end)),
+             | if $got == $want_id then empty
+               elif $got == null then "required check \($c.context) has no source pin, want integration_id \($want_id)"
+               elif $want_id == null then "required check \($c.context) has integration_id \($got | tojson), want no source pin"
+               else "required check \($c.context) has integration_id \($got | tojson), want \($want_id)" end)),
        (if all($rsc[]; (.parameters.strict_required_status_checks_policy | type) == "boolean") then
           any($rsc[]; .parameters.strict_required_status_checks_policy) as $strict
           | if $strict != $want_strict then "strict_required_status_checks_policy is \($strict), want \($want_strict)" else empty end
@@ -216,17 +240,14 @@ else
        else $mq[0].parameters as $q
          | $p.merge_queue | to_entries[]
          | .key as $k
-         | if ($q | type) != "object" or ($q | has($k) | not) then missing("merge_queue \($k)")
-           elif $q[$k] != .value then "merge_queue \($k) is \($q[$k] | tojson), want \(.value | tojson)"
-           else empty end
+         | select(($q | type) == "object" and ($q | has($k)) and $q[$k] != .value)
+         | "merge_queue \($k) is \($q[$k] | tojson), want \(.value | tojson)"
        end
      elif ($mq | length) > 0 then "merge_queue rule present"
      else empty end),
-    ($pr[] | (.ruleset_id // "unknown") as $id
-      | if (.parameters.allowed_merge_methods | type) != "array" then missing("pull_request allowed_merge_methods (ruleset \($id))")
-        elif (.parameters.allowed_merge_methods | unique) != ($p.pull_request.allowed_merge_methods | unique)
-        then "pull_request allowed_merge_methods is \(.parameters.allowed_merge_methods | tojson), want \($p.pull_request.allowed_merge_methods | tojson)"
-        else empty end),
+    ($pr[] | select((.parameters.allowed_merge_methods | type) == "array"
+        and (.parameters.allowed_merge_methods | unique) != ($p.pull_request.allowed_merge_methods | unique))
+      | "pull_request allowed_merge_methods is \(.parameters.allowed_merge_methods | tojson), want \($p.pull_request.allowed_merge_methods | tojson)"),
     ($protections[] as $name | if any($rules[]; .type == $name) then empty else "no \($name) rule" end)
 end
 '
@@ -239,8 +260,12 @@ ciq_schema_errors() { # <policy-file>
   jq -r "$CIQ_SCHEMA_JQ" "$1"
 }
 
-ciq_rules_mismatches() { # <policy-file> <rules-file> <queue|direct>
-  jq -r --slurpfile p "$1" --arg mode "$3" "\$p[0] as \$p | $CIQ_RULES_JQ" "$2"
+ciq_rules_mismatches() { # <policy-file> <rules-file> <queue|direct|dormant>
+  jq -r --slurpfile p "$1" --arg mode "$3" "$CIQ_RULES_DEFS \$p[0] as \$p | $CIQ_RULES_JQ" "$2"
+}
+
+ciq_rules_missing() { # <rules-file>
+  jq -r "$CIQ_RULES_DEFS rules_missing" "$1"
 }
 
 ciq_sha256() {

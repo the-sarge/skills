@@ -24,8 +24,10 @@
 #               GitHub-style {"message","status"} body)
 #   NNN:FILE    status NNN, body FILE (a GraphQL errors payload is 200:FILE)
 #   transport   gh fails before any response: nothing on stdout, exit 1
-# Suffixes, in this order:
+# Suffixes (+next and +optional in either order, then *N):
 #   +next       adds a Link rel="next" header (a non-final page for gh_paginate)
+#   +optional   the line may stay unconsumed (an input the command may skip; a test
+#               asserts the reads it cares about with assert_calls)
 #   *N          the line answers N calls instead of one
 #
 # Example:
@@ -85,10 +87,11 @@ globs=()
 tokens=()
 responses=()
 nexts=()
+optionals=()
 counts=()
 load_calls() {
   [ -f "$calls_file" ] || return 0
-  local line n=0 glob resp token count next
+  local line n=0 glob resp token count next optional
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     line=${line//$'\t'/ }
@@ -106,8 +109,14 @@ load_calls() {
       count=${BASH_REMATCH[2]}
       [ "$count" -ge 1 ] || fixture_error "calls line $n: repeat count must be at least 1"
     fi
-    next=0
-    case $resp in *+next) next=1 resp=${resp%+next} ;; esac
+    next=0 optional=0
+    while :; do
+      case $resp in
+        *+next) next=1 resp=${resp%+next} ;;
+        *+optional) optional=1 resp=${resp%+optional} ;;
+        *) break ;;
+      esac
+    done
     case $resp in
       transport | [0-9][0-9][0-9]) ;;
       [0-9][0-9][0-9]:?*) [ -f "$scenario/${resp#*:}" ] || fixture_error "calls line $n: missing response file ${resp#*:}" ;;
@@ -119,6 +128,7 @@ load_calls() {
     tokens+=("$token")
     responses+=("$resp")
     nexts+=("$next")
+    optionals+=("$optional")
     counts+=("$count")
   done <"$calls_file"
 }
@@ -148,7 +158,7 @@ if [ "${1:-}" = __mq_unconsumed ]; then
   load_remaining
   i=0
   while [ "$i" -lt "${#globs[@]}" ]; do
-    if [ "${remaining[i]}" -gt 0 ]; then
+    if [ "${remaining[i]}" -gt 0 ] && [ "${optionals[i]}" = 0 ]; then
       printf 'unconsumed: line %s: %s %s (%s left)\n' "${linenos[i]}" "${globs[i]}" "${tokens[i]}" "${remaining[i]}"
     fi
     i=$((i + 1))

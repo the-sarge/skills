@@ -322,6 +322,7 @@ expect_harness_failure fake_gh_rejects_unconsumed_line 'unconsumed: line 3: api 
   -s fake_gh_rejects_unconsumed_line 0 '^ok$' -- 'gh_call x api repos/o/r/pulls/1; echo "$MQ_ERR"'
 expect_harness_failure fake_gh_rejects_unconsumed_repeat 'unconsumed: line 1: .* \(1 left\)$' \
   -s fake_gh_rejects_unconsumed_repeat 0 '' -- 'gh_call x api repos/o/r/pulls/1; gh_call x api repos/o/r/pulls/1'
+run_scenario -s fake_gh_optional_line 0 '^ok$' -- 'gh_call x api repos/o/r/pulls/1; echo "$MQ_ERR"'
 expect_harness_failure fake_gh_rejects_missing_response_file 'missing response file no-such.json' \
   -s fake_gh_rejects_missing_response_file 0 '' -- 'gh_call x api repos/o/r/pulls/1'
 expect_harness_failure fake_gh_rejects_wrong_exit 'exit 0, want 3' fake_gh_rejects_wrong_exit 3 '' -- --help
@@ -650,46 +651,66 @@ mresp mode_rules_500_indeterminate rules 500
 mrun mode_rules_500_indeterminate 3 '^hold: indeterminate rules-500$'
 
 # Every spelling of the trigger sends a plain-looking repository to variant discovery,
-# which finds merge_group without a policy. A backslash escape alone sends it there too,
-# and discovery then finds nothing (and reads the variables, as every variant does).
-spelling() { # <sub> <ci.yml text> <exit> <regex>
+# which finds merge_group without a policy. A file with a backslash is parsed with yq:
+# an escaped trigger is a variant, and a backslash without one stays plain. A literal
+# merge_group (even in a comment) is a variant, which then finds no trigger.
+spelling() { # <sub> <ci.yml text> <exit> <regex> [plain]: plain = no variant reads
   local n="mode_trigger_spellings_variant/$1"
   mnew "$n" plain
   mtext "$n" ci.yml "$2"
-  mjq "$n" variables.json "$no_vars"
-  mkeys "$n" vars orgvars
+  if [ "${5:-}" != plain ]; then
+    mjq "$n" variables.json "$no_vars"
+    mkeys "$n" vars orgvars
+  fi
   mrun "$n" "$3" "$4"
 }
 spelling scalar $'name: ci\non: merge_group\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
 spelling quoted $'name: ci\n"on": "merge_group"\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
 spelling flow $'name: ci\non: [pull_request, merge_group]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
 spelling escaped $'name: ci\non: [pull_request, "merge\\x5fgroup"]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
-spelling escape_only $'name: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: "printf \'%s\\\\n\' ok"\n' 0 '^direct$'
+spelling escape_only $'name: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: "printf \'%s\\\\n\' ok"\n' 0 '^direct$' plain
+# The reviewer's repros: a quote inside a plain scalar must not hide a later escape.
+spelling w1 $'name: ci\nenv:\n  X: a:"b\non: [pull_request, "merge\\x5fgroup"]\njobs: {}\n' 3 '^hold: policy merge-group-without-policy$'
+spelling w2 $'name: ci\nenv:\n  X: echo a,"b\non:\n  "merge\\x5fgroup": {}\njobs: {}\n' 3 '^hold: policy merge-group-without-policy$'
+spelling escaped_map $'name: ci\n"o\\x6e":\n  pull_request:\n  "merge\\x5fgroup":\njobs: {}\n' 3 '^hold: policy merge-group-without-policy$'
 spelling comment_only $'# no merge_group here yet\nname: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 0 '^direct$'
 mnew mode_escape_variant_needs_yq plain
 mtext mode_escape_variant_needs_yq ci.yml $'on: ["merge\\x5fgroup"]\n'
-mdrop mode_escape_variant_needs_yq nightly
+mdrop mode_escape_variant_needs_yq nightly rules
 mjq mode_escape_variant_needs_yq tree-workflows.json 'del(.tree[] | select(.path == "nightly.yml"))'
 mrun -p "$t/path-mode-no-yq" mode_escape_variant_needs_yq 3 '^hold: indeterminate yq-unavailable$'
+# A backslash without any trigger: plain with yq (no variant read), held without it.
+mnew mode_backslash_plain_direct plain
+mtext mode_backslash_plain_direct ci.yml $'name: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: "printf \'%s\\\\n\' ok"\n'
+mrun mode_backslash_plain_direct 0 '^direct$'
+assert_calls mode_backslash_plain_direct 'variables|rulesets' 0
+mnew mode_backslash_without_yq_indeterminate plain
+mtext mode_backslash_without_yq_indeterminate ci.yml $'name: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: "printf \'%s\\\\n\' ok"\n'
+mdrop mode_backslash_without_yq_indeterminate nightly rules
+mrun -p "$t/path-mode-no-yq" mode_backslash_without_yq_indeterminate 3 '^hold: indeterminate yq-unavailable$'
+mnew mode_backslash_unparseable_indeterminate plain
+mtext mode_backslash_unparseable_indeterminate ci.yml $'on: "\\q"\n'
+mdrop mode_backslash_unparseable_indeterminate nightly rules
+mrun mode_backslash_unparseable_indeterminate 3 '^hold: indeterminate workflow-ci\.yml-unparseable$'
 
-# The quoted-escape lexer: block scalar bodies and comments are not quoted scalars.
+# The text rule: 0 variant signal, 1 plain, 2 yq needed but unavailable, 3 unparseable.
+# Files without merge_group or a backslash are never parsed.
 mkdir -p "$t/sig"
-printf 'run: |\n  echo "a\\b"\n  x: "\\x41"\n' >"$t/sig/a_block"
-printf 'x: "a\\tb"\n' >"$t/sig/b_double"
-printf "x: 'a\\\\b'\n" >"$t/sig/c_single"
-printf 'x: "abc\n  d\\x41"\n' >"$t/sig/d_multiline"
-printf '# "a\\b"\nx: 1\n' >"$t/sig/e_comment"
-printf 'run: echo a\\b\n' >"$t/sig/f_plain"
-printf 'run: |\n  echo\nx: "\\x41"\n' >"$t/sig/g_after_block"
-printf -- '- run: >-\n    echo "q\\"\n  name: "\\x41"\n' >"$t/sig/h_seq_block_ends"
-printf 'a: |\nb: "\\x41"\n' >"$t/sig/i_empty_block"
-printf 'on: merge_group\n' >"$t/sig/j_trigger"
-printf 'run: |2\n    echo "a\\b"\n' >"$t/sig/k_indent_indicator"
-printf '{"on": ["merge\\x5fgroup"]}\n' >"$t/sig/l_flow"
-printf 'x: "multi\n  y: |\n    \\x41"\n' >"$t/sig/m_header_inside_quote"
+printf 'run: |\n  echo "a\\b"\n  x: "\\x41"\n' >"$t/sig/a_block_backslash"
+printf 'x: "a\\tb"\n' >"$t/sig/b_double_escape"
+printf 'on: merge_group\n' >"$t/sig/c_trigger"
+printf '{"on": ["merge\\x5fgroup"]}\n' >"$t/sig/d_flow_escape"
+printf 'name: ci\nenv:\n  X: a:"b\non: [pull_request, "merge\\x5fgroup"]\njobs: {}\n' >"$t/sig/e_w1"
+printf 'name: ci\nenv:\n  X: echo a,"b\non:\n  "merge\\x5fgroup": {}\njobs: {}\n' >"$t/sig/f_w2_map"
+printf '"o\\x6e": ["merge\\x5fgroup"]\n' >"$t/sig/g_escaped_on_key"
+printf 'on: [pull_request]\n# a comment naming merge_group\n' >"$t/sig/h_comment_literal"
+printf 'on: [pull_request]\n' >"$t/sig/i_plain"
+printf 'on: "\\q"\n' >"$t/sig/j_unparseable"
 run_scenario -s mode_text_signal_cases 0 \
-  '^a_block=0 b_double=1 c_single=1 d_multiline=1 e_comment=0 f_plain=0 g_after_block=1 h_seq_block_ends=1 i_empty_block=1 j_trigger=1 k_indent_indicator=1 l_flow=1 m_header_inside_quote=1 $' -- \
-  "for f in '$t'/sig/*; do if mode_text_signal \"\$f\"; then s=1; else s=0; fi; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
+  '^a_block_backslash=1 b_double_escape=1 c_trigger=0 d_flow_escape=0 e_w1=0 f_w2_map=0 g_escaped_on_key=0 h_comment_literal=0 i_plain=1 j_unparseable=3 $' -- \
+  "for f in '$t'/sig/*; do s=0; mode_text_signal \"\$f\" || s=\$?; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
+run_scenario -s -p "$t/path-mode-no-yq" mode_text_signal_without_yq 0 '^b_double_escape=2 c_trigger=0 i_plain=1 $' -- \
+  "for f in '$t'/sig/b_double_escape '$t'/sig/c_trigger '$t'/sig/i_plain; do s=0; mode_text_signal \"\$f\" || s=\$?; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
 
 # Absence is proven only by a readable, untruncated parent tree.
 mnew mode_plain_masked_404_holds/repo plain
@@ -743,7 +764,7 @@ mnew mode_adopted_policy_lost_policy unadopted
 mrun mode_adopted_policy_lost_policy 3 '^hold: policy merge-group-without-policy$'
 mnew mode_transition_missing_active_file_policy unadopted
 mjq mode_transition_missing_active_file_policy rules.json "$(jq -c . "$mb/rules.json")"
-mrun mode_transition_missing_active_file_policy 3 '^hold: policy (merge-group|rule)-without-policy$'
+mrun mode_transition_missing_active_file_policy 3 '^hold: policy merge-group-without-policy$'
 mnew mode_both_policy_files_policy queue
 cp "$example" "$(mdir mode_both_policy_files_policy)/pending.json"
 mjq mode_both_policy_files_policy tree-github.json '.tree += [{"path": "merge-queue.pending.json", "mode": "100644", "type": "blob", "sha": "8888888888888888888888888888888888888888"}]'
@@ -786,7 +807,32 @@ mnew mode_dormant_baseline_mismatch_policy/pin_added dormant
 mjq mode_dormant_baseline_mismatch_policy/pin_added pending.json '.dormant_baseline.required_checks[0].integration_id = null'
 mrun mode_dormant_baseline_mismatch_policy/pin_added 3 '^hold: policy rules: required check ci-required has integration_id 15368, want no source pin$'
 
+# R25: an absent integration_id is no source pin, a readable mismatch where a pin is wanted.
+mnew mode_queue_unpinned_check_policy queue
+mjq mode_queue_unpinned_check_policy rules.json 'map(if .type == "required_status_checks" then del(.parameters.required_status_checks[4].integration_id) else . end)'
+mrun mode_queue_unpinned_check_policy 3 '^hold: policy rules: required check ci-desktop-web has no source pin, want integration_id 15368$'
+
 # Bypass actors of every contributing ruleset, inherited ones included; nothing else.
+# R24: the policy itself cannot permit a bypass, even one the live ruleset matches.
+mnew mode_policy_bypass_matches_live_policy queue
+actor='[{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]'
+mjq mode_policy_bypass_matches_live_policy policy.json ".bypass_actors = $actor"
+mjq mode_policy_bypass_matches_live_policy ruleset.json ".bypass_actors = $actor"
+mrun mode_policy_bypass_matches_live_policy 3 '^hold: policy policy-schema: bypass_actors: got '
+# M3: a bypass actor that does not say who, what or how is unreadable.
+mnew mode_bypass_actor_incomplete_indeterminate transition
+mjq mode_bypass_actor_incomplete_indeterminate ruleset.json '.bypass_actors = [{"actor_type": "RepositoryRole", "bypass_mode": "always"}]'
+mrun mode_bypass_actor_incomplete_indeterminate 3 '^hold: indeterminate ruleset-100-bypass-actor-incomplete$'
+# M1: an invalid policy does not hide unreadable inputs.
+mnew mode_schema_invalid_rules_field_missing_indeterminate queue
+mjq mode_schema_invalid_rules_field_missing_indeterminate policy.json '.merge_queue.max_entries_to_build = 2'
+mjq mode_schema_invalid_rules_field_missing_indeterminate rules.json 'map(if .type == "required_status_checks" then del(.parameters.strict_required_status_checks_policy) else . end)'
+mrun mode_schema_invalid_rules_field_missing_indeterminate 3 '^hold: indeterminate rules: strict_required_status_checks_policy \(ruleset 100\) is missing from the rules response$'
+mnew mode_schema_invalid_unparseable_workflow_indeterminate queue
+mjq mode_schema_invalid_unparseable_workflow_indeterminate policy.json '.merge_queue.max_entries_to_build = 2'
+mtext mode_schema_invalid_unparseable_workflow_indeterminate nightly.yml $'jobs: [unclosed\n'
+mrun mode_schema_invalid_unparseable_workflow_indeterminate 3 '^hold: indeterminate workflow-nightly\.yml-unparseable$'
+
 mnew mode_transition_with_bypass_policy transition
 mjq mode_transition_with_bypass_policy ruleset.json '.bypass_actors = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]'
 mrun mode_transition_with_bypass_policy 3 '^hold: policy bypass-actors$'
@@ -806,12 +852,19 @@ inherited mode_inherited_bypass_hidden_indeterminate 'del(.bypass_actors)'
 mrun mode_inherited_bypass_hidden_indeterminate 3 '^hold: indeterminate ruleset-200-bypass-hidden$'
 inherited mode_inherited_bypass_empty_queue '.'
 mrun mode_inherited_bypass_empty_queue 0 '^queue$'
-# Only rulesets that contribute rules to the target are read: another ruleset's bypass
-# (one the rules response does not name) is never fetched.
+# Only rulesets that contribute rules to the target are read. Ruleset 300 (another
+# branch's, with a bypass) is offered on every endpoint that could reveal it, as optional
+# lines: reading it is harmless only if its bypass is ignored, and mq reads none of them.
 mnew mode_unrelated_bypass_ignored queue
+d=$(mdir mode_unrelated_bypass_ignored)
+jq '.id = 300 | .name = "release" | .conditions.ref_name.include = ["refs/heads/release"]
+  | .bypass_actors = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]' "$mb/ruleset.json" >"$d/ruleset-300.json"
+jq -s '[.[0], .[1]] | map({id, name, target, source_type, source, enforcement})' "$mb/ruleset.json" "$d/ruleset-300.json" >"$d/rulesets.json"
+madd mode_unrelated_bypass_ignored ruleset300 'api repos/o/r/rulesets/300*' ruleset-300.json+optional
+madd mode_unrelated_bypass_ignored rulesets 'api repos/o/r/rulesets\?*' rulesets.json+optional
 mrun mode_unrelated_bypass_ignored 0 '^queue$'
 assert_calls mode_unrelated_bypass_ignored 'rulesets' 1
-assert_calls mode_unrelated_bypass_ignored 'rulesets\?|rulesets$' 0
+assert_calls mode_unrelated_bypass_ignored 'rulesets/300|rulesets\?' 0
 mnew mode_inherited_rule_later_page queue
 d=$(mdir mode_inherited_rule_later_page)
 jq '[.[] | select(.type == "pull_request") | .ruleset_source_type = "Organization" | .ruleset_source = "o" | .ruleset_id = 200]' "$mb/rules.json" >"$d/rules-p2.json"
@@ -934,8 +987,13 @@ nondefault mode_non_default_target_direct queue
 mjq mode_non_default_target_direct rules.json '[]'
 mdrop mode_non_default_target_direct active ruleset vars orgvars
 mrun mode_non_default_target_direct 0 '^direct$' --base release
+# MERGE_QUEUE=on in the repository and an organization variable, offered as optional
+# reads: on the default branch either is a hold; here neither may matter.
 nondefault mode_non_default_target_with_variable_on direct
-mdrop mode_non_default_target_with_variable_on vars orgvars
+cp "$mb/variables.json" "$(mdir mode_non_default_target_with_variable_on)/variables.json"
+mjq mode_non_default_target_with_variable_on org-variables.json '.total_count = 1 | .variables = [{"name": "MERGE_QUEUE", "value": "on"}]'
+mresp mode_non_default_target_with_variable_on vars variables.json+optional
+mresp mode_non_default_target_with_variable_on orgvars org-variables.json+optional
 mrun mode_non_default_target_with_variable_on 0 '^direct variant$' --base release
 assert_calls mode_non_default_target_with_variable_on 'variables' 0
 nondefault mode_non_default_target_queue_rule transition
