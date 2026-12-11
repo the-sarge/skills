@@ -183,12 +183,12 @@ The close rule rests on one sample (PR 11); Task 12 qualification repeats it. A 
 
 | # | Design text | Resolved behaviour | Plan tasks | Josh |
 | --- | --- | --- | --- | --- |
-| DC1 | Lost response accepted from entry head and enqueue time | Only the persisted successful response proves ownership (decision 2) | 5 | pending |
-| DC2 | Cancel an obsolete run once its group ref is deleted, including a jump's displaced run | Ownership through proven group commits; matched, orphan, unresolved (decision 6) | 5, 11 | pending |
-| DC3 | Queue ref unique to an attempt | Ref reused; `merge_group` concurrency keyed on the group commit (decision 7) | 2, 7, 10 | pending |
-| DC4 | Risk table: the 180-minute timeout frees a stalled runner | Started lanes bounded by `timeout-minutes`; runner starvation diagnosed as today (decision 8) | design text, 12 | pending |
-| DC5 | Waiting-entry promotion left to observation | Josh's native dequeue and re-admission until Task 12 rehearses an `mq` path (decision 5) | 5, 12 | pending |
-| DC6 | Post-ready run created after the latest ready event | Ready event must also follow retarget, draft and the head becoming current (decision 9) | 4, 5 | pending |
-| DC7 | No per-PR armed check in `mq enqueue` | Refuse `armed` (`15`), unreadable `20` (decision 13) | 5 | pending |
+| DC1 | Lost response accepted from entry head and enqueue time | Only the persisted successful response proves ownership (decision 2) | 5 | approved 2026-12-11 |
+| DC2 | Cancel an obsolete run once its group ref is deleted, including a jump's displaced run | Ownership through proven group commits; matched, orphan, unresolved (decision 6) | 5, 11 | approved 2026-12-11 |
+| DC3 | Queue ref unique to an attempt | Ref reused; `merge_group` concurrency keyed on the group commit (decision 7) | 2, 7, 10 | approved 2026-12-11 |
+| DC4 | Risk table: the 180-minute timeout frees a stalled runner | Started lanes bounded by `timeout-minutes`; runner starvation diagnosed as today (decision 8) | design text, 12 | approved 2026-12-11 |
+| DC5 | Waiting-entry promotion left to observation | Josh's native dequeue and re-admission until Task 12 rehearses an `mq` path (decision 5) | 5, 12 | approved 2026-12-11 |
+| DC6 | Post-ready run created after the latest ready event | Ready event must also follow retarget, draft and the head becoming current (decision 9) | 4, 5 | approved 2026-12-11 |
+| DC7 | No per-PR armed check in `mq enqueue` | Refuse `armed` (`15`), unreadable `20` (decision 13) | 5 | approved 2026-12-11 |
 
 Already carried by the plan, no new approval: `withdrawn` with `--readmit`, including the rollback text (a withdrawn watcher returns `16`, and Task 7's owner procedure inventories ready heads and returns them to draft); unknown reasons to `20`; the single history-based infrastructure retry. The handle format is unchanged.
