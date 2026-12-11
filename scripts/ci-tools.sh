@@ -10,7 +10,8 @@
 #
 # install keeps only the binary in ROOT/<tool>-<version>/, removing anything else there,
 # and trusts that binary only as a regular file (not a symlink) whose SHA-256 matches the
-# pinned value below. With no trusted copy it uses the one on PATH when that reports the pinned version, else it
+# pinned value below; it replaces any other binary there with a downloaded copy, and on
+# failure removes it. With no trusted copy it uses the one on PATH when that reports the pinned version, else it
 # downloads the pinned release for this platform, checks the archive's and the
 # binary's SHA-256, and renames the binary into place, so concurrent runs sharing ROOT
 # never remove each other's copy. So putting the prefix first on
@@ -82,7 +83,7 @@ sha256() { # file
 #   unsupported platform.
 ensure() {
   local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7" binsum="$8"
-  local dir stage actual
+  local dir stage actual replace=0
   dir="$(tool_dir "$tool" "$version")"
 
   # The directory itself is kept: concurrent installers publish into it by renaming one
@@ -104,14 +105,17 @@ ensure() {
         && test "$(sha256 "$dir/$bin")" = "$binsum"; then
         return 0
       fi
-      printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
-      rm -rf "$dir/$bin"
+      # Replace it below by rename rather than delete it here: another run may have
+      # published the pinned copy since the check above.
+      printf 'ci-tools: replacing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
+      replace=1
     fi
   fi
-  if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
+  if test "$replace" = 0 && command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
     return 0
   fi
   if test -z "$url"; then
+    rm -rf "$dir/$bin"
     printf 'ci-tools: no pinned %s %s for %s/%s; put %s %s on PATH\n' "$tool" "$version" "$(uname -s)" "$(uname -m)" "$bin" "$version" >&2
     return 1
   fi
@@ -120,6 +124,7 @@ ensure() {
   stage="$(mktemp -d "$root/.stage.XXXXXX")"
   if ! fetch "$stage" "$url" "$sum" "$member" "$bin" "$binsum"; then
     rm -rf "$stage"
+    test "$replace" = 0 || rm -rf "$dir/$bin"
     return 1
   fi
   # Same filesystem, so mv is a rename(2): it replaces any copy another run published
@@ -127,6 +132,7 @@ ensure() {
   if ! { mkdir -p "$dir" && mv -f "$stage/bin/$bin" "$dir/$bin"; }; then
     printf 'ci-tools: cannot move %s into %s\n' "$bin" "$dir" >&2
     rm -rf "$stage"
+    test "$replace" = 0 || rm -rf "$dir/$bin"
     return 1
   fi
   rm -rf "$stage"
