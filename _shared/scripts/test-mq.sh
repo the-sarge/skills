@@ -791,6 +791,13 @@ for tool in jq git awk grep mktemp rm rmdir mv cat sed tr mkdir sleep sort head 
   if p=$(command -v "$tool"); then ln -s "$p" "$t/path-mode-no-yq/$tool"; fi
 done
 
+# A tip SHA with a trailing newline is malformed: it is validated inside jq, never after a
+# $(...) that strips the newline (verify 1).
+mnew mode_branch_tip_newline_holds plain
+mjq mode_branch_tip_newline_holds branch.json '.commit.sha += "\n"'
+mdrop mode_branch_tip_newline_holds root github workflows ci nightly rules
+mrun mode_branch_tip_newline_holds 3 '^hold: indeterminate branch-malformed$'
+
 # The plain path: REST tree and blob reads plus the rules, nothing else, and no yq.
 mnew mode_plain_direct_minimal_reads plain
 mrun -p "$t/path-mode-no-yq" mode_plain_direct_minimal_reads 0 '^direct$'
@@ -1565,7 +1572,9 @@ erun evidence_timeline_errors_20 20 '^unreadable: timeline-malformed$'
 # return would make cccc current after the ready event; the timeline is unreadable.
 FP_AWAY='{__typename: "HeadRefForcePushedEvent", createdAt: "2026-12-11T04:37:00Z", afterCommit: {oid: "dddddddddddddddddddddddddddddddddddddddd"}}'
 FP_BACK='{__typename: "HeadRefForcePushedEvent", createdAt: "2026-12-11T04:38:00Z"}'
-fp_cases='absent:{} null:{afterCommit:null} short:{afterCommit:{oid:"cccc"}} upper:{afterCommit:{oid:"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"}} commit-null:{commit:null}'
+# A newline after the 40 hex digits is malformed too: every jq regex anchors with \A…\z,
+# since Oniguruma's $ also matches before a final newline (verify 1).
+fp_cases='absent:{} null:{afterCommit:null} short:{afterCommit:{oid:"cccc"}} upper:{afterCommit:{oid:"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"}} newline:{afterCommit:{oid:"cccccccccccccccccccccccccccccccccccccccc\n"}} commit-null:{commit:null}'
 for c in $fp_cases; do
   k=${c%%:*}
   n=evidence_force_push_back_unreadable_oid_20/$k
@@ -2306,6 +2315,13 @@ qtl enqueue_ready_cycle_changed_at_history_15 timeline-recycled.json ". + [$RECY
 mresp enqueue_ready_cycle_changed_at_history_15 tl.2 timeline-recycled.json
 qrun enqueue_ready_cycle_changed_at_history_15 15 '^refused: ready-cycle-changed'
 no_mutation enqueue_ready_cycle_changed_at_history_15
+# The final tip read with a trailing newline after the SHA: unreadable, 20 resume, nothing
+# sent (validated inside jq, verify 1).
+qnew enqueue_final_tip_newline_20 final
+jq '.commit.sha += "\n"' "$(mdir enqueue_final_tip_newline_20)/branch.json" >"$(mdir enqueue_final_tip_newline_20)/branch-newline.json"
+mresp enqueue_final_tip_newline_20 tip branch-newline.json
+qrun enqueue_final_tip_newline_20 20 '^indeterminate: final reads: target tip unreadable \(branch-malformed\)$'
+no_mutation enqueue_final_tip_newline_20
 # During the final reads: mode still reads the assessed base, the tip read after it does not.
 qnew enqueue_base_move_during_final_read_14_zero_mutations final
 mresp enqueue_base_move_during_final_read_14_zero_mutations tip branch-moved.json
@@ -2452,6 +2468,11 @@ partial_case "$n/success-state-absent" enqueued.json 'del(.data.enqueuePullReque
 partial_case "$n/success-jump-absent" enqueued.json 'del(.data.enqueuePullRequest.mergeQueueEntry.jump)'
 partial_case "$n/success-head-commit-absent" enqueued.json 'del(.data.enqueuePullRequest.mergeQueueEntry.headCommit)'
 partial_case "$n/success-base-commit-malformed" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.baseCommit = {oid: 7}'
+partial_case "$n/success-head-commit-not-hex" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.headCommit = {oid: "not-a-commit"}'
+partial_case "$n/success-base-commit-not-hex" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.baseCommit = {oid: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"}'
+partial_case "$n/success-head-commit-newline" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.headCommit = {oid: "cccccccccccccccccccccccccccccccccccccccc\n"}'
+partial_case "$n/success-id-newline" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.id += "\n"'
+partial_case "$n/success-enqueued-at-newline" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.enqueuedAt += "\n"'
 
 lost_world() { # <name> <mutation response>: a lost response, then the live entry and admission seen
   qnew "$1" send
@@ -3151,6 +3172,12 @@ w_bad_handle op "$(henc "${w_payload/$Q_OP/op-1}")"
 # fields: no plausible branch name has a control character (C-005).
 w_bad_handle base-separator "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\u001fin\"}")"
 w_bad_handle base-newline "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\nin\"}")"
+# A field ending in a newline passes no anchored check: Oniguruma's $ matches before a
+# final newline, so every jq regex anchors with \A…\z (verify 1).
+w_bad_handle head-newline "$(henc "${w_payload/$W_HEAD/$W_HEAD\\n}")"
+w_bad_handle repo-newline "$(henc "${w_payload/\"repo\":\"o\/r\"/\"repo\":\"o/r\\n\"}")"
+w_bad_handle enqueued-at-newline "$(henc "${w_payload/$W_AT/$W_AT\\n}")"
+w_bad_handle op-newline "$(henc "${w_payload/$Q_OP/$Q_OP\\n}")"
 w_bad_handle missing ''
 run_scenario -e '^mq: wait: unknown option --frob' wait_usage_unknown_option 2 '^$' -- wait "$W_HANDLE" --frob
 run_scenario -e '^mq: wait: --result: no such directory' wait_usage_result_dir 2 '^$' -- wait "$W_HANDLE" --result nodir/r.json
@@ -3812,6 +3839,10 @@ s_bad_handle head "$(henc "${w_payload/$W_HEAD/abab}")"
 s_bad_handle op "$(henc "${w_payload/$Q_OP/op-1}")"
 s_bad_handle base-separator "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\u001fin\"}")"
 s_bad_handle base-newline "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\nin\"}")"
+s_bad_handle head-newline "$(henc "${w_payload/$W_HEAD/$W_HEAD\\n}")"
+s_bad_handle repo-newline "$(henc "${w_payload/\"repo\":\"o\/r\"/\"repo\":\"o/r\\n\"}")"
+s_bad_handle enqueued-at-newline "$(henc "${w_payload/$W_AT/$W_AT\\n}")"
+s_bad_handle op-newline "$(henc "${w_payload/$Q_OP/$Q_OP\\n}")"
 run_scenario -e '^mq: status: unknown option --frob' status_usage/unknown-option 2 '^$' -- status --frob
 run_scenario -e '^mq: status: unexpected argument 7' status_usage/argument 2 '^$' -- status --repo o/r 7
 run_scenario -e '^mq: status: --attempt given twice' status_usage/attempt-twice 2 '^$' -- status --attempt "$W_HANDLE" --attempt "$W_HANDLE"

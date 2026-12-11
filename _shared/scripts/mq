@@ -396,7 +396,7 @@ def CONCURRENCY: "ci-${{ github.event.pull_request.number || github.event.merge_
 def PR_TYPES: ["opened", "synchronize", "reopened", "ready_for_review"];
 def slabel:
   if type != "object" then "invalid step"
-  elif (.uses | type) == "string" then .uses | sub("@.*$"; "")
+  elif (.uses | type) == "string" then .uses | sub("@.*\\z"; "")
   elif (.name | type) == "string" then .name
   else "unnamed step" end;
 def wlabel: if (.uses | type) == "object" then .uses["$pinned"] else .name end;
@@ -409,7 +409,7 @@ def cmp($w; $g; $path; $dig):
     if ($g | type) == "string" and ($g | length) > 0 then empty
     else "\($path): got \($g | tojson), want a non-empty string" end
   elif ($w | type) == "object" and ($w | has("$pinned")) then
-    if ($g | type) == "string" and ($g | test("^" + $w["$pinned"] + "@[0-9a-f]{40}$")) then empty
+    if ($g | type) == "string" and ($g | test("\\A" + $w["$pinned"] + "@[0-9a-f]{40}\\z")) then empty
     else "\($path): got \($g | tojson), want \($w["$pinned"])@<40-hex commit SHA>" end
   elif ($w | type) == "object" and ($w | has("$sha256")) then
     if ($g | type) == "string" and $dig == $w["$sha256"] then empty
@@ -769,8 +769,9 @@ rev_branch_tip() {
   benc=$(jq -rn --arg b "$1" '$b | @uri')
   gh_call body api "repos/$mq_repo/branches/$benc"
   [ "$MQ_ERR" = ok ] || "$rev_stop" "branch-$(mq_status)"
-  rev_tip_sha=$(jq -r '.commit.sha | strings' <<<"$body" 2>/dev/null) || rev_tip_sha=''
-  rev_tip_tree=$(jq -r '.commit.commit.tree.sha | strings' <<<"$body" 2>/dev/null) || rev_tip_tree=''
+  # Validated inside jq: $(...) would strip a trailing newline before the bash check.
+  rev_tip_sha=$(jq -r "$MQ_SHA_SELECT"' .commit.sha | sha_only' <<<"$body" 2>/dev/null) || rev_tip_sha=''
+  rev_tip_tree=$(jq -r "$MQ_SHA_SELECT"' .commit.commit.tree.sha | sha_only' <<<"$body" 2>/dev/null) || rev_tip_tree=''
   if ! [[ $rev_tip_sha =~ ^[0-9a-f]{40}$ && $rev_tip_tree =~ ^[0-9a-f]{40}$ ]]; then "$rev_stop" branch-malformed; fi
 }
 
@@ -794,7 +795,7 @@ rev_child() {
     [.tree[] | select(.path == $n)] as $e
     | if ($e | length) == 0 then "absent"
       elif ($e | length) == 1 and $e[0].type == $k
-        and ($e[0].sha | type == "string" and test("^[0-9a-f]{40}$"))
+        and ($e[0].sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
         and (if $k == "tree" then $e[0].mode == "040000" else ($e[0].mode == "100644" or $e[0].mode == "100755") end)
       then $e[0].sha
       else "unsupported" end' "$1") || "$rev_stop" "tree-$4-malformed"
@@ -855,7 +856,7 @@ rev_snapshot() {
     [ -n "$rev_sha" ] || "$rev_stop" "entry-.github/workflows/$name-unsupported"
     rev_blob "$rev_sha" "$dir/wf/$name" "workflow-$name" || "$rev_stop" internal-error
     if [ -n "$hook" ]; then "$hook" "$name" "$dir/wf/$name"; fi
-  done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)$"))' "$dir/workflows.json")
+  done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)\\z"))' "$dir/workflows.json")
 }
 
 # mode_merge_group_in_workflows: parses every workflow; 0 when one has a merge_group
@@ -1227,9 +1228,9 @@ GQL
 # "no-ready" (no ReadyForReviewEvent after the head became current, the latest
 # BaseRefChangedEvent and the latest ConvertToDraftEvent) or "ok <its createdAt>".
 IFS= read -r -d '' MQ_READY_DEFS <<'JQ' || true
-def mq_at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+def mq_at: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
 def mq_last_index(f): [to_entries[] | select(.value | f) | .key] | if length == 0 then -1 else max end;
-def mq_oid: type == "string" and test("^[0-9a-f]{40}$");
+def mq_oid: type == "string" and test("\\A[0-9a-f]{40}\\z");
 def mq_timeline_ok: type == "array" and all(.[]; type == "object" and (.__typename | type) == "string"
   and (if .__typename == "PullRequestCommit" then true else .createdAt | mq_at end)
   and (if .__typename == "PullRequestCommit" then [.commit.oid?][0] | mq_oid
@@ -1354,7 +1355,7 @@ ev_commit() {
   local body r
   gh_call body api "repos/$mq_repo/commits/$1"
   [ "$MQ_ERR" = ok ] || ev_stop "commit-$1-$(mq_status)"
-  r=$(jq -r --arg s "$1" 'def h: type == "string" and test("^[0-9a-f]{40}$");
+  r=$(jq -r --arg s "$1" 'def h: type == "string" and test("\\A[0-9a-f]{40}\\z");
     if type == "object" and .sha == $s and (.commit.tree.sha | h) and (.parents | type) == "array"
       and all(.parents[]; type == "object" and (.sha | h))
     then "\(.commit.tree.sha) \([.parents[].sha] | join(" "))" else error("malformed") end' <<<"$body" 2>/dev/null) ||
@@ -1370,7 +1371,7 @@ ev_run() {
   r=$(jq -r --argjson id "$ev_id" --argjson n "$ev_attempt" 'def s: type == "string";
     if type == "object" and .id == $id and .run_attempt == $n and (.path | s) and (.event | s)
       and (.head_sha | s) and (.head_branch | s) and (.status | s) and (.conclusion | s or . == null)
-      and (.created_at | s and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+      and (.created_at | s and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
     then [.path, .event, .head_sha, .head_branch, .status, (.conclusion // ""), .created_at,
       (.head_repository.full_name? // "" | strings)] | join("\u001f")
     else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop run-malformed
@@ -1726,7 +1727,15 @@ cmd_evidence() {
 # Result file (--result FILE, temp file and mv before exit): mq_result_write.
 MQ_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 MQ_SHA_RE='^[0-9a-f]{40}$'
-MQ_ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+# Patterns for jq. Oniguruma's $ also matches before a final newline ("a\n" |
+# test("^a$") is true), so every jq regex anchors with \A and \z; bash's [[ =~ ]] (POSIX
+# ERE) anchors exactly with ^ and $, but sees a value only after $(...) has stripped its
+# trailing newlines, so a value read from JSON is validated inside jq.
+MQ_UUID_JQ='\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z'
+MQ_ISO_JQ='\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z'
+# sha_only: the value when it is exactly 40 lowercase hex digits, else nothing (the bash
+# check after it then fails on the empty word).
+MQ_SHA_SELECT='def sha_only: select(type == "string" and test("\\A[0-9a-f]{40}\\z"));'
 
 # mq_capture <out-var> <rc-var> <function> [args...]: runs the function in a subshell
 # with errexit on and captures its stdout and exit status. Run the function through this,
@@ -1778,7 +1787,7 @@ mq_handle_parse() {
   esac
   p=${h#mq1.}
   if ! [[ $p =~ ^[A-Za-z0-9_-]+$ ]]; then mqh_error='schema: not unpadded base64url'; return 1; fi
-  r=$(jq -rn --arg p "$p" --arg h "$h" --arg uuid "$MQ_UUID_RE" --arg iso "$MQ_ISO_RE" '
+  r=$(jq -rn --arg p "$p" --arg h "$h" --arg uuid "$MQ_UUID_JQ" --arg iso "$MQ_ISO_JQ" '
     def str: type == "string" and length > 0;
     def enc: {v, repo, base, pr, head, entry, enqueued_at, op} | tojson | @base64
       | gsub("\\+"; "-") | gsub("/"; "_") | gsub("="; "") | "mq1." + .;
@@ -1792,10 +1801,10 @@ mq_handle_parse() {
           elif ($j | keys) != (["base", "entry", "enqueued_at", "head", "op", "pr", "repo", "v"] | sort)
           then "schema: keys \($j | keys | join(",")), want v,repo,base,pr,head,entry,enqueued_at,op"
           elif $j.v != 1 then "version: v is \($j.v | tojson), want 1"
-          elif ($j.repo | type == "string" and test("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")) | not then "schema: repo"
+          elif ($j.repo | type == "string" and test("\\A[A-Za-z0-9-]+/[A-Za-z0-9._-]+\\z")) | not then "schema: repo"
           elif ($j.base | str and (explode | all(. >= 32 and . != 127))) | not then "schema: base"
           elif ($j.pr | type == "number" and . == floor and . > 0 and . < 10000000000) | not then "pr: want a positive integer"
-          elif ($j.head | type == "string" and test("^[0-9a-f]{40}$")) | not then "head: want 40 lowercase hex"
+          elif ($j.head | type == "string" and test("\\A[0-9a-f]{40}\\z")) | not then "head: want 40 lowercase hex"
           elif ($j.entry | str and (explode | all(. >= 32 and . != 127))) | not then "schema: entry"
           elif ($j.enqueued_at | type == "string" and test($iso)) | not then "schema: enqueued_at"
           elif ($j.op | type == "string" and test($uuid)) | not then "op: want a lowercase UUID"
@@ -2053,7 +2062,7 @@ def mq_removal_class($closed):
 def mq_queue_run($p; $t; $pr):
   .path == $p and .event == "merge_group"
   and (("gh-readonly-queue/" + $t + "/pr-") as $prefix | .head_branch | startswith($prefix)
-    and (.[($prefix | length):] | test("^" + (if $pr == "" then "[1-9][0-9]*" else $pr end) + "-[0-9a-f]{40}$")));
+    and (.[($prefix | length):] | test("\\A" + (if $pr == "" then "[1-9][0-9]*" else $pr end) + "-[0-9a-f]{40}\\z")));
 JQ
 IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
 . as $all
@@ -2502,7 +2511,7 @@ enq_snapshot() {
   enq_queue_entries entries || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
   mq_unfinished_group_runs runs "$enq_target" || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
   enq_snap=$(jq -cn --argjson e "$entries" --argjson r "$runs" --arg at "$(mq_iso)" '{taken_at: $at, entries: $e,
-    runs: [$r[] | {id, head_sha, pr: (.head_branch | capture("/pr-(?<n>[1-9][0-9]*)-[0-9a-f]{40}$").n | tonumber)}]}') ||
+    runs: [$r[] | {id, head_sha, pr: (.head_branch | capture("/pr-(?<n>[1-9][0-9]*)-[0-9a-f]{40}\\z").n | tonumber)}]}') ||
     die 2 "enqueue: internal error: snapshot"
 }
 
@@ -2527,23 +2536,24 @@ enq_final_reads() {
   [ "$enq_mode_line" = queue ] || enq_fail 15 "mode $enq_mode_line"
   gh_call body api "repos/$mq_repo/branches/$(jq -rn --arg b "$enq_target" '$b | @uri')"
   [ "$MQ_ERR" = ok ] || enq_end 20 resume "final reads: target tip unreadable (branch-$(mq_status))"
-  tip=$(jq -r '.commit.sha | strings' <<<"$body" 2>/dev/null) || tip=''
+  tip=$(jq -r "$MQ_SHA_SELECT"' .commit.sha | sha_only' <<<"$body" 2>/dev/null) || tip=''
   [[ $tip =~ $MQ_SHA_RE ]] || enq_end 20 resume "final reads: target tip unreadable (branch-malformed)"
   [ "$tip" = "$enq_assessed" ] || enq_fail 14 "base-moved $tip"
 }
 
 # Steps 7 and 8: claim, send once, reconcile ------------------------------------------------
-# The enqueue response's verdict (step 7; R5). Arguments: $iso (MQ_ISO_RE) and $pr (the
+# The enqueue response's verdict (step 7; R5). Arguments: $iso (MQ_ISO_JQ) and $pr (the
 # request). A refusal is recognised only in its recorded shape: data.enqueuePullRequest
 # present and null, exactly one UNPROCESSABLE error at path ["enqueuePullRequest"], and
 # the complete message. Recorded in Phase 0 (Q13): the stale head (naming the request's
 # PR) and the duplicate. Assumed (synthetic fixtures): not mergeable and the queue
 # policy. A success needs no errors and every field the mutation selects, with its
-# recorded type: id (non-empty string), position (number or null), state (string),
-# enqueuedAt (ISO), jump (boolean), headCommit and baseCommit (null or {oid: string}).
+# recorded type: id (a string of one or more non-space characters), position (number or
+# null), state (string), enqueuedAt (ISO), jump (boolean), headCommit and baseCommit (null
+# or {oid: 40 lowercase hex}).
 # Anything else is "unknown": the op stays sending and reconciles read-only (C-021).
 IFS= read -r -d '' MQ_ENQUEUE_VERDICT_JQ <<'JQ' || true
-def commit: . == null or (type == "object" and (.oid | type) == "string");
+def commit: . == null or (type == "object" and (.oid | type == "string" and test("\\A[0-9a-f]{40}\\z")));
 if type != "object" then "unknown"
 elif has("errors") then
   if (.errors | type) == "array" and (.errors | length) == 1 and (.errors[0] | type) == "object"
@@ -2559,7 +2569,7 @@ elif has("errors") then
   else "unknown" end
 elif (.data.enqueuePullRequest?.mergeQueueEntry? | type) == "object"
   and (.data.enqueuePullRequest.mergeQueueEntry
-    | (.id | type == "string" and length > 0) and (.enqueuedAt | type == "string" and test($iso))
+    | (.id | type == "string" and test("\\A\\S+\\z")) and (.enqueuedAt | type == "string" and test($iso))
       and has("position") and (.position == null or (.position | type) == "number")
       and (.state | type) == "string" and (.jump | type) == "boolean"
       and has("headCommit") and (.headCommit | commit) and has("baseCommit") and (.baseCommit | commit))
@@ -2582,7 +2592,7 @@ enq_send() {
   mq_test_point after-response
   verdict=unknown
   if [ "$MQ_ERR" = ok ]; then
-    verdict=$(jq -r --arg iso "$MQ_ISO_RE" --arg pr "$enq_pr" "$MQ_ENQUEUE_VERDICT_JQ" <<<"$body" 2>/dev/null) || verdict=unknown
+    verdict=$(jq -r --arg iso "$MQ_ISO_JQ" --arg pr "$enq_pr" "$MQ_ENQUEUE_VERDICT_JQ" <<<"$body" 2>/dev/null) || verdict=unknown
   fi
   case $verdict in
     accepted)
@@ -3023,7 +3033,7 @@ GQL
 # NOT_FOUND error on node; any other error is unreadable.
 IFS= read -r -d '' MQ_WAIT_READ_JQ <<'JQ' || true
 def s: type == "string" and length > 0;
-def sha: type == "string" and test("^[0-9a-f]{40}$");
+def sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
 if type != "object" or (.data | type) != "object" then error("malformed") else . end
 | .data.repository.pullRequest as $p
 | if ($p | type) != "object" or ($p.state | s | not) or ($p.headRefOid | sha | not) or ($p.baseRefName | s | not)
@@ -3402,7 +3412,7 @@ mq_credit() {
       mq_verdict=incomplete mq_verdict_detail="run-$id-attempt-$k-$(mq_status)"
       return 0
     fi
-    if ! v=$(jq -r --argjson id "$id" --argjson k "$k" --arg m "$mat" --arg iso "$MQ_ISO_RE" '
+    if ! v=$(jq -r --argjson id "$id" --argjson k "$k" --arg m "$mat" --arg iso "$MQ_ISO_JQ" '
       if type == "object" and .id == $id and .run_attempt == $k and (.run_started_at | type == "string" and test($iso))
       then "\(if (.run_started_at | fromdate) < ($m | fromdate) then "before" else "after" end) \(.run_started_at)"
       else error("malformed") end' <<<"$body" 2>/dev/null); then
@@ -3673,7 +3683,7 @@ cmd_wait() {
     jq -e --arg h "$wt_handle" '
       def known: . == "merged" or . == "removed" or . == "closed" or . == "superseded" or . == "merged-unverified" or . == "withdrawn";
       type == "object" and .handle == $h
-      and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("^[0-9a-f]{40}$")))
+      and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("\\A[0-9a-f]{40}\\z")))
       and ((.cancelled_runs // []) | type == "array" and all(.[]; type == "number"))
       and (.outcome == null or (.outcome | type == "string" and known))' "$wt_receipt" >/dev/null 2>&1 ||
       die 2 "wait: ${wt_receipt##*/} is not a receipt of this handle"
@@ -3767,8 +3777,8 @@ MQ_STATUS_KEYS='v handle op recovery pr certified_head entry enqueued_at assesse
 # The queue's entries (MQ_QUEUE_QUERY nodes), validated, by position: an entry without a
 # field the report reads makes the queue unreadable.
 IFS= read -r -d '' MQ_STATUS_ENTRIES_JQ <<'JQ' || true
-def sha: type == "string" and test("^[0-9a-f]{40}$");
-def word: type == "string" and test("^[^\\s]+$");
+def sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
+def word: type == "string" and test("\\A[^\\s]+\\z");
 if type == "array" and all(.[]; type == "object" and (.id | word) and (.state | word)
     and (.position == null or (.position | type) == "number") and (.enqueuedAt | type) == "string"
     and (.pullRequest | type) == "object" and (.pullRequest.number | type) == "number"
@@ -3784,7 +3794,7 @@ JQ
 # run) and $proofs ([{pr, entry, commits, unmerged, ending}] from this host's receipts).
 # Prefix MQ_ATTEMPT_DEFS. Output: [{class, id, pr, sha, url, detail}].
 IFS= read -r -d '' MQ_STATUS_CLASSIFY_JQ <<'JQ' || true
-def st_run_pr: .head_branch | capture("/pr-(?<n>[0-9]+)-[0-9a-f]{40}$").n | tonumber;
+def st_run_pr: .head_branch | capture("/pr-(?<n>[0-9]+)-[0-9a-f]{40}\\z").n | tonumber;
 # The ending of the one removal naming $c as its beforeCommit (null when none or more
 # than one); a MergedEvent naming $c makes it merged whatever the removal says.
 def st_commit_owner($c):
@@ -3842,7 +3852,7 @@ st_timeline() {
 # receipt is not one.
 st_receipt_commits() {
   jq -c --arg h "${2:-}" 'if type == "object" and (.handle | type) == "string" and ($h == "" or .handle == $h)
-    and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("^[0-9a-f]{40}$")))
+    and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("\\A[0-9a-f]{40}\\z")))
     then (.group_commits // []) else error("receipt") end' "$1" 2>/dev/null
 }
 
@@ -3939,7 +3949,7 @@ st_group_base() {
     return 0
   fi
   p=$(jq -r 'if type == "object" and (.parents | type) == "array" and (.parents | length) == 1
-      and (.parents[0].sha | type == "string" and test("^[0-9a-f]{40}$")) then .parents[0].sha
+      and (.parents[0].sha | type == "string" and test("\\A[0-9a-f]{40}\\z")) then .parents[0].sha
     elif type == "object" and (.parents | type) == "array" then "parents \(.parents | length)" else error("malformed") end' \
     <<<"$body" 2>/dev/null) || p='malformed'
   case $p in
@@ -4071,7 +4081,7 @@ st_attempt() {
   intent="$dir/intent-$st_op.json"
   if [ -f "$intent" ] && r=$(jq -r --arg op "$st_op" --arg repo "$mq_repo" --argjson pr "$st_pr" --arg head "$st_head" '
       if type == "object" and .op == $op and .repo == $repo and .pr == $pr and .head == $head
-        and (.assessed_base | type == "string" and test("^[0-9a-f]{40}$")) then .assessed_base else error("intent") end' \
+        and (.assessed_base | type == "string" and test("\\A[0-9a-f]{40}\\z")) then .assessed_base else error("intent") end' \
     "$intent" 2>/dev/null); then
     st_str sv_assessed_base "$r"
   else

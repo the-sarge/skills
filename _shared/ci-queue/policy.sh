@@ -56,7 +56,7 @@ def envmap($where; $job_env_keys):
   if type != "object" then "\($where): want a mapping of variable names to strings"
   else
     (to_entries[]
-      | if (.key | test("^[A-Za-z_][A-Za-z0-9_]*$") | not) then "\($where): \(.key) is not an environment variable name"
+      | if (.key | test("\\A[A-Za-z_][A-Za-z0-9_]*\\z") | not) then "\($where): \(.key) is not an environment variable name"
         elif .key == "CI_BASE_SHA" then "\($where): CI_BASE_SHA is reserved"
         elif (.value | type) != "string" then "\($where).\(.key): want a string"
         else empty end),
@@ -108,7 +108,7 @@ else
   (.placeholder_label | if str then empty else "placeholder_label: want a runner label" end),
   (.workflow_contract_run | if str then empty else "workflow_contract_run: want a command" end),
   (.placeholder_sha256
-    | if type == "string" and test("^[0-9a-f]{64}$") then empty else "placeholder_sha256: want 64 lowercase hex digits" end),
+    | if type == "string" and test("\\A[0-9a-f]{64}\\z") then empty else "placeholder_sha256: want 64 lowercase hex digits" end),
   (if has("job_env") then .job_env | envmap("job_env"; []) else empty end),
   (.lanes
     | if type != "object" then "lanes: want a mapping of required checks to lanes"
