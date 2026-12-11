@@ -22,6 +22,12 @@
 #   no other *.yml/*.yaml file in <dir> (the checked file itself is skipped) may have a
 #   merge_group trigger or a job whose ID or name is a required check.
 #
+# mq mode [--repo OWNER/NAME] [--base BRANCH]
+#   Prints the merge mode of the target branch (default: the repository's default
+#   branch), one line: queue, direct, direct variant (exit 0) or
+#   hold: <reason> <detail> (exit 3). The reads, the reasons and their precedence are
+#   documented in the mode section below.
+#
 # Building blocks for the commands:
 #   gh_call <out-var> api <gh api args...>
 #       Runs `gh api -i` once. Sets <out-var> to the response body (also on errors,
@@ -74,6 +80,8 @@ Commands:
   status     report the queue, or one attempt
 
 Usage of shape: mq shape <workflow-file> --policy <policy-file> [--others <dir>]
+Usage of mode:  mq mode [--repo OWNER/NAME] [--base BRANCH]
+  prints queue, direct, direct variant (exit 0) or hold: <reason> <detail> (exit 3)
 
 Without --repo, the repository comes from the checkout's origin remote.
 Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
@@ -410,12 +418,13 @@ policy_problems,
 JQ
 
 # Another workflow in --others. Arguments: $names (required checks), $file (its name).
-IFS= read -r -d '' MQ_OTHERS_JQ <<'JQ' || true
-def has_merge_group:
+# has_merge_group: the workflow (a mapping) has a merge_group trigger, in any spelling.
+MQ_HAS_MERGE_GROUP_JQ='def has_merge_group:
   .on | if type == "string" then . == "merge_group"
         elif type == "array" then any(.[]; . == "merge_group")
         elif type == "object" then has("merge_group")
-        else false end;
+        else false end;'
+IFS= read -r -d '' MQ_OTHERS_JQ <<'JQ' || true
 if type != "object" then empty
 else
   (if has_merge_group then "others \($file): merge_group trigger" else empty end),
@@ -425,6 +434,8 @@ else
        then "others \($file): job \(.key) name \(.value.name) is a required check name" else empty end))
 end
 JQ
+MQ_OTHERS_JQ="$MQ_HAS_MERGE_GROUP_JQ
+$MQ_OTHERS_JQ"
 
 # shape_probe_yq: exits 2 unless yq is mikefarah v4 and reads an `on:` key as "on".
 shape_probe_yq() {
@@ -517,8 +528,460 @@ cmd_shape() {
   rm -rf "$tmp"
 }
 
+# --- mode ---------------------------------------------------------------------------
+# mq mode [--repo OWNER/NAME] [--base BRANCH] prints exactly one line: queue, direct,
+# direct variant, or hold: <reason> <detail>, where <reason> is indeterminate, policy,
+# value, unsafe or transition and <detail> names the decisive input (for example
+# rules-500, both-policy-files, bypass-actors, rules: <normalization mismatch> or
+# shape: <first deviation>). Every read is a live REST read; nothing is cached.
+#
+# Step 1, every target: the repository record (default branch, settings), the target's
+# tip commit and root tree, then .github/ and .github/workflows/ when the parent tree
+# lists them, then the text of every *.yml/*.yaml file there (blobs read by the SHA the
+# tree lists), then the effective rules for the target (every page). Absence is proven
+# only by a readable, untruncated parent tree; any failed read (403 and 404 included) or
+# truncated tree is `hold: indeterminate`. The target is plain when neither policy file
+# exists, no workflow text contains merge_group, no workflow has a backslash inside a
+# quoted scalar, and no rule is merge_queue: plain is `direct`, with no other read and
+# no yq. A non-default target with no rules at all is `direct` too.
+#
+# Every other target is a variant (needs mikefarah yq v4). With no policy file the
+# workflows are parsed: a merge_group trigger, a queue rule or (default branch) a
+# MERGE_QUEUE variable is `hold: policy`; otherwise `direct`. With a policy file the
+# variant reads the policy at the pinned commit, the detail (includes_parents=true) of
+# every ruleset that contributes a rule, and (default branch only) the repository and
+# organization variables, every page; it compares them with the policy through
+# policy.sh's schema and normalization (queue, direct or dormant), the union of bypass
+# actors, the repository settings and `mq shape ci.yml --others` on the workflows at
+# the pinned commit. Precedence: indeterminate, policy, value, unsafe, transition.
+MQ_RAW_ACCEPT='Accept: application/vnd.github.raw+json'
+# The target repository and the run's private directory (cmd_mode sets both).
+mode_repo=''
+mode_tmp=''
+
+# The quoted-escape lexer. Input: one workflow file. Exits 0 when a backslash appears
+# inside a single- or double-quoted scalar (YAML escapes can spell merge_group without
+# the literal text), else 1. Conservative for well-formed YAML: a quote opens a scalar
+# after a space, a flow indicator or `:` (in a plain scalar too, which only adds false
+# positives); comments are skipped outside quotes; a block scalar's body is skipped only
+# when its header line starts outside quotes and has the simple form
+# `[- ]key: |` / `- |` with at most a chomping indicator (an explicit indentation
+# indicator scans the body), and only while its lines are indented at least as deep as
+# its first content line, which must be deeper than the key.
+IFS= read -r -d '' MQ_QUOTED_ESCAPE_AWK <<'AWK' || true
+BEGIN { q = 0; blk = 0; found = 0 }
+{
+  line = $0
+  sub(/\r$/, "", line)
+  if (blk) {
+    if (!match(line, /[^ ]/)) next
+    ind = RSTART - 1
+    if (bind < 0) {
+      if (ind > bown) { bind = ind; next }
+      blk = 0
+    } else if (ind >= bind) next
+    else blk = 0
+  }
+  if (q == 0 && match(line, /^ *(- +)*(([A-Za-z0-9_][A-Za-z0-9_.-]*|"[^"\\]*"|'[^']*') *: +)?[|>][+-]?( +#.*)? *$/)) {
+    match(line, /^ *(- +)*/)
+    pre = RLENGTH
+    rest = substr(line, pre + 1)
+    if (rest ~ /^[|>]/) {
+      # `- |` or a bare `|`: the owner is the last `-`, else the indicator itself.
+      bown = pre
+      for (i = pre; i >= 1; i--) if (substr(line, i, 1) == "-") { bown = i - 1; break }
+    } else bown = pre
+    blk = 1
+    bind = -1
+    next
+  }
+  n = length(line)
+  for (i = 1; i <= n; i++) {
+    c = substr(line, i, 1)
+    if (q == 2) {
+      if (c == "\\") { found = 1; exit }
+      if (c == "\"") q = 0
+    } else if (q == 1) {
+      if (c == "\\") { found = 1; exit }
+      if (c == "'") { if (substr(line, i + 1, 1) == "'") i++; else q = 0 }
+    } else {
+      p = (i == 1) ? " " : substr(line, i - 1, 1)
+      if (c == "#" && (p == " " || p == "\t")) break
+      if ((c == "\"" || c == "'") && index(" \t[{,:", p) > 0) q = (c == "\"") ? 2 : 1
+    }
+  }
+}
+END { exit found ? 0 : 1 }
+AWK
+
+# mode_text_signal <file>: succeeds when the workflow text sends the target to variant
+# discovery (merge_group anywhere, or a backslash inside a quoted scalar).
+mode_text_signal() {
+  grep -q merge_group "$1" && return 0
+  awk "$MQ_QUOTED_ESCAPE_AWK" "$1"
+}
+
+# mode_find <reason> <detail>: records a finding; each reason keeps its first detail.
+mode_find() {
+  local d=${2//$'\n'/ }
+  case $1 in
+    indeterminate) [ -n "$mf_indeterminate" ] || mf_indeterminate=$d ;;
+    policy) [ -n "$mf_policy" ] || mf_policy=$d ;;
+    value) [ -n "$mf_value" ] || mf_value=$d ;;
+    unsafe) [ -n "$mf_unsafe" ] || mf_unsafe=$d ;;
+    transition) [ -n "$mf_transition" ] || mf_transition=$d ;;
+    *) die 2 "mode: internal error: unknown reason $1" ;;
+  esac
+}
+
+# mode_answer <result>: prints the highest-precedence hold, else <result>, and exits.
+mode_answer() {
+  local reason='' detail=''
+  if [ -n "$mf_indeterminate" ]; then reason=indeterminate detail=$mf_indeterminate
+  elif [ -n "$mf_policy" ]; then reason=policy detail=$mf_policy
+  elif [ -n "$mf_value" ]; then reason=value detail=$mf_value
+  elif [ -n "$mf_unsafe" ]; then reason=unsafe detail=$mf_unsafe
+  elif [ -n "$mf_transition" ]; then reason=transition detail=$mf_transition
+  fi
+  if [ -n "$reason" ]; then
+    printf 'hold: %s %s\n' "$reason" "$detail"
+    exit 3
+  fi
+  printf '%s\n' "$1"
+  exit 0
+}
+
+# mode_stop <detail>: an unreadable input that ends the run (nothing outranks it). It
+# also ends paths that should be unreachable: an earlier indeterminate detail is kept.
+mode_stop() {
+  mode_find indeterminate "$1"
+  mode_answer never-printed
+}
+
+# mode_status: the failed read for a detail: the HTTP status, malformed for a 2xx
+# (a page gh_paginate could not use), transport without a status.
+mode_status() {
+  case $MQ_HTTP in
+    '') printf 'transport' ;;
+    2??) printf 'malformed' ;;
+    *) printf '%s' "$MQ_HTTP" ;;
+  esac
+}
+
+# mode_tree <label> <tree-sha> <out-file>: one readable, untruncated tree, or a stop.
+mode_tree() {
+  local body
+  gh_call body api "repos/$mode_repo/git/trees/$2"
+  [ "$MQ_ERR" = ok ] || mode_stop "tree-$1-$(mode_status)"
+  printf '%s\n' "$body" >"$3"
+  jq -e 'type == "object" and (.tree | type) == "array"
+    and all(.tree[]; type == "object" and (.path | type) == "string" and (.type | type) == "string")' \
+    "$3" >/dev/null 2>&1 || mode_stop "tree-$1-malformed"
+  jq -e '.truncated == false' "$3" >/dev/null 2>&1 || mode_stop "tree-$1-truncated"
+}
+
+# mode_child <tree-file> <name> <tree|blob> <path>: sets mode_sha to the entry's SHA,
+# or to empty when the readable tree has no such entry; any other kind of entry stops.
+mode_child() {
+  local r
+  r=$(jq -r --arg n "$2" --arg k "$3" '
+    [.tree[] | select(.path == $n)] as $e
+    | if ($e | length) == 0 then "absent"
+      elif ($e | length) == 1 and $e[0].type == $k
+        and ($e[0].sha | type == "string" and test("^[0-9a-f]{40}$"))
+        and (if $k == "tree" then $e[0].mode == "040000" else ($e[0].mode == "100644" or $e[0].mode == "100755") end)
+      then $e[0].sha
+      else "unsupported" end' "$1") || mode_stop "tree-$4-malformed"
+  case $r in
+    absent) mode_sha='' ;;
+    unsupported) mode_stop "entry-$4-unsupported" ;;
+    *) mode_sha=$r ;;
+  esac
+}
+
+# mode_blob <sha> <out-file> <detail-prefix>: the blob's bytes (one trailing newline),
+# or a finding (indeterminate) and failure.
+mode_blob() {
+  local body
+  gh_call body api -H "$MQ_RAW_ACCEPT" "repos/$mode_repo/git/blobs/$1"
+  if [ "$MQ_ERR" != ok ]; then
+    mode_find indeterminate "$3-$(mode_status)"
+    return 1
+  fi
+  printf '%s\n' "$body" >"$2"
+}
+
+# mode_merge_group_in_workflows: parses every workflow; 0 when one has a merge_group
+# trigger, 1 when none has, and a stop when one cannot be parsed.
+mode_merge_group_in_workflows() {
+  local f
+  for f in "$mode_tmp/wf"/*; do
+    [ -f "$f" ] || continue
+    shape_json "$f" "$mode_tmp/parsed.json" || mode_stop "workflow-${f##*/}-unparseable"
+    if jq -e "$MQ_HAS_MERGE_GROUP_JQ"' if type == "object" then has_merge_group else false end' \
+      "$mode_tmp/parsed.json" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# mode_variables: reads the repository and organization variables (every page). Sets
+# mode_var (absent, present or unread), mode_var_value, and mode_org_var (absent,
+# present or unread). Names compare case-insensitively, as Actions does.
+mode_variables() {
+  local list n
+  mode_var=unread mode_var_value='' mode_org_var=unread
+  gh_paginate list .variables "repos/$mode_repo/actions/variables"
+  if [ "$MQ_ERR" != ok ]; then
+    mode_find indeterminate "variables-$(mode_status)"
+  else
+    n=$(jq '[.[] | objects | select((.name | ascii_upcase?) == "MERGE_QUEUE")] | length' <<<"$list") ||
+      mode_stop variables-malformed
+    if [ "$n" = 0 ]; then
+      mode_var=absent
+    else
+      mode_var=present
+      # More than one match, or a value that is not a string, never reads as "on".
+      mode_var_value=$(jq -j 'map(objects | select((.name | ascii_upcase?) == "MERGE_QUEUE"))
+        | if length == 1 and (.[0].value | type) == "string" then .[0].value else "(unusable)" end' <<<"$list")
+    fi
+  fi
+  gh_paginate list .variables "repos/$mode_repo/actions/organization-variables"
+  if [ "$MQ_ERR" != ok ]; then
+    mode_find indeterminate "org-variables-$(mode_status)"
+  else
+    n=$(jq '[.[] | objects | select((.name | ascii_upcase?) == "MERGE_QUEUE")] | length' <<<"$list") ||
+      mode_stop org-variables-malformed
+    if [ "$n" = 0 ]; then mode_org_var=absent; else mode_org_var=present; fi
+  fi
+}
+
+# mode_rulesets: the bypass actors of every ruleset that contributes a rule, read
+# with includes_parents=true; writes their union to $mode_tmp/bypass.json.
+mode_rulesets() {
+  local ids id body
+  : >"$mode_tmp/bypass.parts"
+  ids=$(jq -r 'if all(.[]; .ruleset_id | type == "number" and . == floor and . > 0)
+    then [.[].ruleset_id] | unique | .[] else "missing" end' "$mode_tmp/rules.json") || mode_stop rules-malformed
+  case $ids in *missing*) mode_find indeterminate rules-ruleset_id-missing; return 0 ;; esac
+  for id in $ids; do
+    gh_call body api "repos/$mode_repo/rulesets/$id?includes_parents=true"
+    if [ "$MQ_ERR" != ok ]; then
+      mode_find indeterminate "ruleset-$id-$(mode_status)"
+    elif ! jq -ce '.bypass_actors | arrays' <<<"$body" >>"$mode_tmp/bypass.parts" 2>/dev/null; then
+      mode_find indeterminate "ruleset-$id-bypass-hidden"
+    fi
+  done
+  jq -s 'add // []' "$mode_tmp/bypass.parts" >"$mode_tmp/bypass.json"
+}
+
+# mode_settings: every repository setting the policy names must read as a boolean.
+mode_settings() {
+  local f
+  for f in allow_auto_merge allow_forking allow_squash_merge allow_merge_commit allow_rebase_merge; do
+    jq -e --arg f "$f" '.[$f] | type == "boolean"' "$mode_tmp/repo.json" >/dev/null 2>&1 ||
+      mode_find indeterminate "settings-$f-missing"
+  done
+}
+
+# mode_compare <policy-file> <queue|direct|dormant>: the readable comparisons of the
+# rules (policy.sh's normalization), the bypass actors and the repository settings.
+mode_compare() {
+  local pol=$1 kind=$2 lines line f
+  lines=$(ciq_rules_mismatches "$pol" "$mode_tmp/rules.json" "$kind") || mode_stop rules-uncomparable
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case $line in
+      *' is missing from the rules response' | 'the rules response is not a list of rules')
+        mode_find indeterminate "rules: $line" ;;
+      *) mode_find policy "rules: $line" ;;
+    esac
+  done <<<"$lines"
+  if [ -f "$mode_tmp/bypass.json" ]; then
+    jq -e --slurpfile p "$pol" --arg kind "$kind" '
+      def norm: map(if type == "object" then {actor_id, actor_type, bypass_mode} else . end) | unique;
+      norm == ($p[0] | if $kind == "dormant" then .dormant_baseline.bypass_actors else .bypass_actors end | norm)' \
+      "$mode_tmp/bypass.json" >/dev/null || mode_find policy bypass-actors
+  fi
+  # The repository block names auto-merge and forking; the pull_request block's merge
+  # methods name the squash-only settings. Unreadable settings are mode_settings' finding.
+  for f in $(jq -r --slurpfile p "$pol" --arg kind "$kind" '
+    . as $live
+    | ($p[0] | if $kind == "dormant" then .dormant_baseline.repository else .repository end) as $r
+    | $p[0].pull_request.allowed_merge_methods as $m
+    | {allow_auto_merge: $r.allow_auto_merge, allow_forking: $r.allow_forking,
+       allow_squash_merge: ($m | index("squash") != null), allow_merge_commit: ($m | index("merge") != null),
+       allow_rebase_merge: ($m | index("rebase") != null)}
+    | to_entries[] | select(($live[.key] | type) == "boolean" and $live[.key] != .value) | .key' "$mode_tmp/repo.json"); do
+    mode_find policy "settings-$f"
+  done
+}
+
+# mode_shape <policy-file>: mq shape on ci.yml at the pinned commit, every other
+# workflow there as --others.
+mode_shape() {
+  local out rc=0
+  if [ ! -f "$mode_tmp/wf/ci.yml" ]; then
+    mode_find policy "shape: no .github/workflows/ci.yml"
+    return 0
+  fi
+  out=$( (cmd_shape "$mode_tmp/wf/ci.yml" --policy "$1" --others "$mode_tmp/wf") 2>"$mode_tmp/shape.err") || rc=$?
+  case $rc in
+    0) ;;
+    15) mode_find policy "shape: ${out%%$'\n'*}" ;;
+    *) mode_find indeterminate shape-error ;;
+  esac
+}
+
+mode_resolve() { # <base or empty>
+  local base=$1 body default is_default=0 benc sha tree gh_sha='' wf_sha='' active_sha='' pending_sha=''
+  local name signal=0 queue_rules n_rules pol='' errors kind
+  gh_call body api "repos/$mode_repo"
+  [ "$MQ_ERR" = ok ] || mode_stop "repo-$(mode_status)"
+  printf '%s\n' "$body" >"$mode_tmp/repo.json"
+  default=$(jq -r '.default_branch | strings' "$mode_tmp/repo.json" 2>/dev/null) || default=''
+  [ -n "$default" ] || mode_stop repo-default_branch-missing
+  [ -n "$base" ] || base=$default
+  if [ "$base" = "$default" ]; then is_default=1; fi
+  benc=$(jq -rn --arg b "$base" '$b | @uri')
+
+  # Step 1: pin the tip, then the trees and the workflow texts at it.
+  gh_call body api "repos/$mode_repo/branches/$benc"
+  [ "$MQ_ERR" = ok ] || mode_stop "branch-$(mode_status)"
+  sha=$(jq -r '.commit.sha | strings' <<<"$body" 2>/dev/null) || sha=''
+  tree=$(jq -r '.commit.commit.tree.sha | strings' <<<"$body" 2>/dev/null) || tree=''
+  if ! [[ $sha =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]]; then mode_stop branch-malformed; fi
+  mkdir "$mode_tmp/wf"
+  mode_tree root "$tree" "$mode_tmp/root.json"
+  mode_child "$mode_tmp/root.json" .github tree .github
+  gh_sha=$mode_sha
+  if [ -n "$gh_sha" ]; then
+    mode_tree .github "$gh_sha" "$mode_tmp/github.json"
+    mode_child "$mode_tmp/github.json" merge-queue.json blob .github/merge-queue.json
+    active_sha=$mode_sha
+    mode_child "$mode_tmp/github.json" merge-queue.pending.json blob .github/merge-queue.pending.json
+    pending_sha=$mode_sha
+    mode_child "$mode_tmp/github.json" workflows tree .github/workflows
+    wf_sha=$mode_sha
+  fi
+  if [ -n "$wf_sha" ]; then
+    mode_tree .github/workflows "$wf_sha" "$mode_tmp/workflows.json"
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      case $name in */* | .* | *$'\t'*) mode_stop "entry-.github/workflows/$name-unsupported" ;; esac
+      mode_child "$mode_tmp/workflows.json" "$name" blob ".github/workflows/$name"
+      [ -n "$mode_sha" ] || mode_stop "entry-.github/workflows/$name-unsupported"
+      mode_blob "$mode_sha" "$mode_tmp/wf/$name" "workflow-$name" || mode_stop internal-error
+      if mode_text_signal "$mode_tmp/wf/$name"; then signal=1; fi
+    done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)$"))' "$mode_tmp/workflows.json")
+  fi
+  gh_paginate body . "repos/$mode_repo/rules/branches/$benc"
+  [ "$MQ_ERR" = ok ] || mode_stop "rules-$(mode_status)"
+  printf '%s\n' "$body" >"$mode_tmp/rules.json"
+  jq -e 'type == "array" and all(.[]; type == "object" and (.type | type) == "string")' "$mode_tmp/rules.json" \
+    >/dev/null 2>&1 || mode_stop rules-malformed
+  queue_rules=$(jq '[.[] | select(.type == "merge_queue")] | length' "$mode_tmp/rules.json")
+  n_rules=$(jq length "$mode_tmp/rules.json")
+
+  # Plain: no policy, no trigger text, no queue rule. No yq, no further read.
+  if [ -z "$active_sha$pending_sha" ] && [ "$signal" = 0 ] && [ "$queue_rules" = 0 ]; then mode_answer direct; fi
+  # A non-default target with no rules at all stays direct.
+  if [ "$is_default" = 0 ] && [ "$n_rules" = 0 ]; then mode_answer direct; fi
+
+  # Variant discovery.
+  (shape_probe_yq) >/dev/null 2>&1 || mode_stop yq-unavailable
+  if [ -z "$active_sha$pending_sha" ]; then
+    # No policy: an adopted repository that lost it, or a false alarm from the text.
+    if mode_merge_group_in_workflows; then mode_find policy merge-group-without-policy; fi
+    if [ "$queue_rules" != 0 ]; then mode_find policy rule-without-policy; fi
+    if [ "$is_default" = 1 ]; then
+      mode_variables
+      if [ "$mode_var" = present ] || [ "$mode_org_var" = present ]; then mode_find policy variable-without-policy; fi
+    fi
+    mode_answer direct
+  fi
+  if [ -n "$active_sha" ] && [ -n "$pending_sha" ]; then mode_find policy both-policy-files; fi
+  if [ -n "$pending_sha" ] && mode_blob "$pending_sha" "$mode_tmp/pending.json" policy-merge-queue.pending.json; then
+    pol=$mode_tmp/pending.json
+  fi
+  if [ -n "$active_sha" ]; then
+    pol=''
+    if mode_blob "$active_sha" "$mode_tmp/active.json" policy-merge-queue.json; then pol=$mode_tmp/active.json; fi
+  fi
+  if [ -n "$active_sha" ]; then
+    if [ "$queue_rules" != 0 ]; then kind=queue; else kind=direct; fi
+  else
+    kind=dormant
+    if [ "$queue_rules" != 0 ]; then mode_find policy pending-with-rule; fi
+  fi
+  mode_rulesets
+  mode_settings
+  if [ "$is_default" = 1 ]; then
+    mode_variables
+    if [ "$kind" = dormant ] && { [ "$mode_var" = present ] || [ "$mode_org_var" = present ]; }; then
+      mode_find policy pending-with-variable
+    fi
+  fi
+  if [ -n "$pol" ]; then
+    errors=$(ciq_schema_errors "$pol") || mode_stop policy-uncheckable
+    if [ -n "$errors" ]; then
+      mode_find policy "policy-schema: ${errors%%$'\n'*}"
+    else
+      mode_compare "$pol" "$kind"
+      mode_shape "$pol"
+    fi
+  fi
+
+  # Every input read and compared; the mode itself.
+  if [ "$kind" = dormant ]; then mode_answer 'direct variant'; fi
+  if [ "$is_default" = 0 ]; then
+    # The placeholder predicate never fires off the default branch: the variable has
+    # no effect there, and the queue rule alone is the queue.
+    if [ "$queue_rules" != 0 ]; then mode_answer queue; fi
+    mode_answer 'direct variant'
+  fi
+  if [ "$mode_org_var" = present ]; then mode_find value org-variable; fi
+  case $mode_var in
+    absent)
+      if [ "$queue_rules" != 0 ]; then mode_find transition variable-absent; fi
+      mode_answer 'direct variant'
+      ;;
+    present)
+      if [ "$mode_var_value" != on ]; then mode_find value variable-not-on; fi
+      if [ "$queue_rules" = 0 ]; then mode_find unsafe variable-on-without-rule; fi
+      mode_answer queue
+      ;;
+  esac
+  # The variables could not be read: their indeterminate finding decides.
+  mode_stop internal-error
+}
+
+cmd_mode() {
+  local repo_flag='' base='' have_base=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --repo | --base)
+        [ $# -ge 2 ] || die 2 "mode: $1 needs a value"
+        if [ "$1" = --repo ]; then repo_flag=$2; else base=$2 have_base=1; fi
+        shift 2
+        ;;
+      --repo=*) repo_flag=${1#*=}; shift ;;
+      --base=*) base=${1#*=} have_base=1; shift ;;
+      *) die 2 "mode: unknown option $1 (usage: mq mode [--repo OWNER/NAME] [--base BRANCH])" ;;
+    esac
+  done
+  base=${base#refs/heads/}
+  if [ "$have_base" = 1 ] && [ -z "$base" ]; then die 2 "mode: --base needs a branch name"; fi
+  mq_load_ciq
+  resolve_repo mode_repo "$repo_flag"
+  mf_indeterminate='' mf_policy='' mf_value='' mf_unsafe='' mf_transition=''
+  mode_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "mode: cannot create a temporary directory"
+  trap 'rm -rf "$mode_tmp"' EXIT
+  mode_resolve "$base"
+}
+
 # --- commands ---------------------------------------------------------------------
-cmd_mode() { die 2 "mode: not implemented"; }
 cmd_evidence() { die 2 "evidence: not implemented"; }
 cmd_enqueue() { die 2 "enqueue: not implemented"; }
 cmd_wait() { die 2 "wait: not implemented"; }

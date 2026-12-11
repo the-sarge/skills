@@ -1,0 +1,2 @@
+{"id": 100, "name": "main", "target": "branch", "source_type": "Repository", "source": "o/r", "enforcement": "active",
+ "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}, "bypass_actors": []}

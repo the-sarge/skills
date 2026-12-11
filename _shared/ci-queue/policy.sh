@@ -23,7 +23,7 @@
 # Sourcing this file defines the functions without running a command; mq uses it as
 # the one copy of the policy schema, the rules normalization and the placeholder digest:
 #   ciq_schema_errors <policy-file>          version-1 schema errors, one per line
-#   ciq_rules_mismatches <policy-file> <rules-file> <queue|direct>
+#   ciq_rules_mismatches <policy-file> <rules-file> <queue|direct|dormant>
 #                                            effective-rules mismatches, one per line
 #   ciq_placeholder_digest <file>            SHA-256 of <file> without its first line,
 #                                            with exactly one trailing newline
@@ -152,23 +152,32 @@ end
 
 # Effective-rules normalization. Input: the rules for a branch (GET
 # repos/{r}/rules/branches/{branch}, every page). Arguments: $p, a valid version-1
-# policy; $mode, queue or direct. Output: one string per mismatch. Required checks are
-# the union across contributing required_status_checks rules and must equal
-# required_checks, each from check_integration_id; strictness is true when any
-# contributing rule sets it; queue mode needs exactly one merge_queue rule with the
-# policy's parameters, direct mode none; every pull_request rule allows exactly the
-# policy's merge methods; each protection is contributed by at least one rule. A field
-# missing from the response is reported as missing, never assumed.
+# policy; $mode, queue, direct or dormant. Output: one string per mismatch. Required
+# checks are the union across contributing required_status_checks rules and must equal
+# required_checks, each from check_integration_id (dormant: dormant_baseline's checks,
+# each from its recorded integration_id, where null means no source pin); strictness is
+# true when any contributing rule sets it; queue mode needs exactly one merge_queue rule
+# with the policy's parameters, direct and dormant none; every pull_request rule allows
+# exactly the policy's merge methods; each protection (dormant: the baseline's) is
+# contributed by at least one rule. A field missing from the response is reported as
+# "... is missing from the rules response", never assumed.
 # shellcheck disable=SC2016 # a jq program: $ is jq's
 CIQ_RULES_JQ='
 def missing($what): "\($what) is missing from the rules response";
-if type != "array" or any(.[]; type != "object" or (.type | type) != "string") then "the rules response is not a list of rules"
+if (["queue", "direct", "dormant"] | index($mode)) == null then error("unknown mode \($mode)")
+elif type != "array" or any(.[]; type != "object" or (.type | type) != "string") then "the rules response is not a list of rules"
 else
   . as $rules
   | [.[] | select(.type == "required_status_checks")] as $rsc
   | [.[] | select(.type == "merge_queue")] as $mq
   | [.[] | select(.type == "pull_request")] as $pr
-  | (if $mode == "queue" then $p.queue_mode else $p.direct_mode end).strict_required_status_checks_policy as $want_strict
+  | (if $mode == "dormant" then $p.dormant_baseline.required_checks
+     else [$p.required_checks[] | {context: ., integration_id: $p.check_integration_id}] end) as $want_checks
+  | ([$want_checks[] | select(.integration_id == null) | .context]) as $any_source
+  | (if $mode == "queue" then $p.queue_mode.strict_required_status_checks_policy
+     elif $mode == "direct" then $p.direct_mode.strict_required_status_checks_policy
+     else $p.dormant_baseline.strict_required_status_checks_policy end) as $want_strict
+  | (if $mode == "dormant" then $p.dormant_baseline.protections else $p.protections end) as $protections
   | (if ($rsc | length) == 0 then "no required_status_checks rule"
      else
        ($rsc[] | (.ruleset_id // "unknown") as $id
@@ -176,17 +185,26 @@ else
             then missing("required_status_checks list (ruleset \($id))")
             else .parameters.required_status_checks[]
               | if type != "object" or (.context | type) != "string" then "a required status check without a context (ruleset \($id))"
-                elif (.integration_id | type) != "number" then missing("integration_id of required check \(.context)")
+                elif (.integration_id | type) != "number" and (. as $c | $any_source | index($c.context)) == null
+                then missing("integration_id of required check \(.context)")
                 else empty end
             end),
            (if (.parameters.strict_required_status_checks_policy | type) != "boolean"
             then missing("strict_required_status_checks_policy (ruleset \($id))") else empty end)),
        ([$rsc[] | .parameters.required_status_checks | arrays | .[] | objects | select((.context | type) == "string")] as $checks
          | ([$checks[].context] | unique) as $ctx
-         | ($p.required_checks - $ctx | .[] | "required check \(.) is not required"),
-           ($ctx - $p.required_checks | .[] | "unexpected required check \(.)"),
-           ($checks[] | select((.integration_id | type) == "number" and .integration_id != $p.check_integration_id)
-             | "required check \(.context) has integration_id \(.integration_id), want \($p.check_integration_id)")),
+         | [$want_checks[].context] as $want_ctx
+         | ($want_ctx - $ctx | .[] | "required check \(.) is not required"),
+           ($ctx - $want_ctx | .[] | "unexpected required check \(.)"),
+           ($checks[] | . as $c
+             | ([$want_checks[] | select(.context == $c.context) | .integration_id]
+                | if length > 0 then .[0] else $p.check_integration_id end) as $want_id
+             | if $want_id == null then
+                 (if ($c.integration_id | type) == "number"
+                  then "required check \($c.context) has integration_id \($c.integration_id), want no source pin" else empty end)
+               elif ($c.integration_id | type) == "number" and $c.integration_id != $want_id
+               then "required check \($c.context) has integration_id \($c.integration_id), want \($want_id)"
+               else empty end)),
        (if all($rsc[]; (.parameters.strict_required_status_checks_policy | type) == "boolean") then
           any($rsc[]; .parameters.strict_required_status_checks_policy) as $strict
           | if $strict != $want_strict then "strict_required_status_checks_policy is \($strict), want \($want_strict)" else empty end
@@ -209,7 +227,7 @@ else
         elif (.parameters.allowed_merge_methods | unique) != ($p.pull_request.allowed_merge_methods | unique)
         then "pull_request allowed_merge_methods is \(.parameters.allowed_merge_methods | tojson), want \($p.pull_request.allowed_merge_methods | tojson)"
         else empty end),
-    ($p.protections[] as $name | if any($rules[]; .type == $name) then empty else "no \($name) rule" end)
+    ($protections[] as $name | if any($rules[]; .type == $name) then empty else "no \($name) rule" end)
 end
 '
 

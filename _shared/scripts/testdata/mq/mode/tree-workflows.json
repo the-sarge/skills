@@ -1,0 +1,9 @@
+{
+  "sha": "4444444444444444444444444444444444444444",
+  "truncated": false,
+  "tree": [
+    {"path": "ci.yml", "mode": "100644", "type": "blob", "sha": "5555555555555555555555555555555555555555"},
+    {"path": "nightly.yml", "mode": "100644", "type": "blob", "sha": "6666666666666666666666666666666666666666"},
+    {"path": "README.md", "mode": "100644", "type": "blob", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  ]
+}

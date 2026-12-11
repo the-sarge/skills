@@ -1,0 +1,9 @@
+{
+  "sha": "3333333333333333333333333333333333333333",
+  "truncated": false,
+  "tree": [
+    {"path": "CODEOWNERS", "mode": "100644", "type": "blob", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"path": "merge-queue.json", "mode": "100644", "type": "blob", "sha": "7777777777777777777777777777777777777777"},
+    {"path": "workflows", "mode": "040000", "type": "tree", "sha": "4444444444444444444444444444444444444444"}
+  ]
+}

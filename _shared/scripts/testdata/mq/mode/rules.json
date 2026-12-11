@@ -1,0 +1,20 @@
+[
+  {"type": "deletion", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 100},
+  {"type": "non_fast_forward", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 100},
+  {"type": "pull_request", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 100,
+   "parameters": {"required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false, "require_code_owner_review": false,
+     "require_last_push_approval": false, "required_review_thread_resolution": false, "allowed_merge_methods": ["squash"]}},
+  {"type": "required_status_checks", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 100,
+   "parameters": {"strict_required_status_checks_policy": false, "do_not_enforce_on_create": false,
+     "required_status_checks": [
+       {"context": "ci-required", "integration_id": 15368},
+       {"context": "ci-native-linux-arm64", "integration_id": 15368},
+       {"context": "ci-native-macos-arm64", "integration_id": 15368},
+       {"context": "ci-native-windows", "integration_id": 15368},
+       {"context": "ci-desktop-web", "integration_id": 15368},
+       {"context": "ci-desktop-macos", "integration_id": 15368},
+       {"context": "ci-desktop-windows", "integration_id": 15368}]}},
+  {"type": "merge_queue", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 100,
+   "parameters": {"check_response_timeout_minutes": 180, "grouping_strategy": "ALLGREEN", "max_entries_to_build": 1,
+     "max_entries_to_merge": 1, "merge_method": "SQUASH", "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0}}
+]

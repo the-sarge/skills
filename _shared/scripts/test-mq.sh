@@ -15,12 +15,14 @@
 #       stdout is one empty line, so '^$' asserts it and '' accepts anything), an
 #       unexpected gh call, a fixture error, or a calls line left unconsumed.
 #     -C <dir>    run in <dir> instead of an empty directory
+#     -d <dir>    use <dir> as the fake's scenario directory instead of
+#                 testdata/mq/<name>/ (scenarios generated at test time)
 #     -e <regex>  stderr must match <regex> too
 #     -p <path>   PATH after the fake's bin directory (default: this script's PATH)
 #     -s          the single word after -- is a bash snippet, run with mq sourced
 #                 (its functions loaded, main not run) instead of mq arguments
 #
-#   scenario_start <name>; scenario_run [options] <exit> <stdout-regex> -- <args...>
+#   scenario_start <name> [<scenario-dir>]; scenario_run [options] <exit> <stdout-regex> -- <args...>
 #   (repeatable); scenario_end
 #       run_scenario split into steps that share one sandbox: fake gh consumption,
 #       fake clock and state directories persist between steps.
@@ -94,12 +96,14 @@ matches() {
 
 sb=
 sb_name=
+sb_data=
 sb_now=
 sb_step=0
 problem() { printf '%s\n' "$*" >>"$sb/problems"; }
 
-scenario_start() { # <name>
+scenario_start() { # <name> [<scenario-dir>]
   sb_name=$1
+  sb_data=${2:-$data/$1}
   sb="$t/s/$1"
   [ ! -e "$sb" ] || harness_bug "duplicate scenario name: $1"
   mkdir -p "$sb/bin" "$sb/fake" "$sb/home" "$sb/cwd"
@@ -108,7 +112,7 @@ scenario_start() { # <name>
   printf "#!/bin/sh\nexec '%s' '%s' \"\$@\"\n" "$BASH" "$fake_gh" >"$sb/bin/gh"
   chmod +x "$sb/bin/gh"
   sb_now=$default_now
-  if [ -f "$data/$1/now" ]; then read -r sb_now <"$data/$1/now"; fi
+  if [ -f "$sb_data/now" ]; then read -r sb_now <"$sb_data/now"; fi
   sb_step=0
 }
 
@@ -136,7 +140,7 @@ scenario_run() { # [-C dir] [-e stderr-regex] [-p path] [-s] <exit> <stdout-rege
   sb_step=$((sb_step + 1))
   (cd "$cwd" && env PATH="$sb/bin:$path" HOME="$sb/home" XDG_STATE_HOME="$sb/home/.local/state" \
     MQ_SLEEP=fake MQ_TEST_NOW="$sb_now" MQ_TEST_STATE="$sb/fake" MQ_TEST_CALLS="$sb/calls.log" \
-    MQ_TEST_SCENARIO="$data/$sb_name" "$BASH" "$@" >"$sb/out" 2>"$sb/err" </dev/null) || rc=$?
+    MQ_TEST_SCENARIO="$sb_data" "$BASH" "$@" >"$sb/out" 2>"$sb/err" </dev/null) || rc=$?
   local before
   before=$(wc -l <"$sb/problems")
   [ "$rc" = "$want_rc" ] || problem "step $sb_step: exit $rc, want $want_rc"
@@ -152,7 +156,7 @@ scenario_run() { # [-C dir] [-e stderr-regex] [-p path] [-s] <exit> <stdout-rege
 scenario_end() {
   local unconsumed
   if [ -s "$sb/fake/errors" ]; then sed 's/^/fake gh: /' "$sb/fake/errors" >>"$sb/problems"; fi
-  if unconsumed=$(MQ_TEST_SCENARIO="$data/$sb_name" MQ_TEST_STATE="$sb/fake" MQ_TEST_CALLS=/dev/null \
+  if unconsumed=$(MQ_TEST_SCENARIO="$sb_data" MQ_TEST_STATE="$sb/fake" MQ_TEST_CALLS=/dev/null \
     "$BASH" "$fake_gh" __mq_unconsumed 2>&1); then
     [ -z "$unconsumed" ] || printf '%s\n' "$unconsumed" | sed 's/^/fake gh: /' >>"$sb/problems"
   else
@@ -163,17 +167,18 @@ scenario_end() {
 }
 
 run_scenario() { # [options] <name> <exit> <stdout-regex> -- <args...>
-  local opts=()
+  local opts=() dir=''
   while :; do
     case ${1:-} in
       -C | -e | -p) opts+=("$1" "$2"); shift 2 ;;
+      -d) dir=$2; shift 2 ;;
       -s) opts+=("$1"); shift ;;
       *) break ;;
     esac
   done
   local name=$1
   shift
-  scenario_start "$name"
+  scenario_start "$name" ${dir:+"$dir"}
   scenario_run ${opts[@]+"${opts[@]}"} "$@"
   scenario_end
 }
@@ -210,7 +215,7 @@ run_scenario usage_help 0 '^usage: mq ' -- --help
 run_scenario usage_help_short 0 '^usage: mq ' -- -h
 run_scenario usage_help_word 0 '^usage: mq ' -- help
 run_scenario usage_subcommand_help 0 '^usage: mq ' -- enqueue --help
-for sub in mode evidence enqueue wait status; do
+for sub in evidence enqueue wait status; do
   run_scenario -e "^mq: $sub: not implemented" "stub_$sub" 2 '^$' -- "$sub"
 done
 
@@ -490,6 +495,459 @@ run_scenario shape_setup_differs_between_lanes 15 '^job ci-desktop-web: step act
 yq '.jobs["ci-required"].steps[1].uses = "actions/checkout@v7"' "$canonical" >"$t/tagpin.yml"
 run_scenario shape_checkout_tag_pin 15 '^job ci-required: step actions/checkout: uses: got "actions/checkout@v7", want actions/checkout@<40-hex commit SHA>$' -- \
   shape "$t/tagpin.yml" --policy "$example"
+
+# --- mq mode -------------------------------------------------------------------------
+# Scenarios are generated at test time in $t/mode/<name>/ from the base fixtures in
+# testdata/mq/mode/ (repository o/r in queue mode at main), the canonical workflow and
+# the example policy, with a small edit or two per scenario. Every read mq mode is
+# expected to make is one keyed line of <dir>/keys (key TAB glob TAB response); mrun
+# renders them as the fake's calls file, so a read mq skips is an unconsumed line and a
+# read it adds is an unexpected call.
+mb="$data/mode"
+raw='api -H Accept: application/vnd.github.raw+json'
+mkey() { # <key>: the standard glob TAB response of one read
+  case $1 in
+    repo) printf 'api repos/o/r\trepo.json' ;;
+    branch) printf 'api repos/o/r/branches/main\tbranch.json' ;;
+    root) printf 'api repos/o/r/git/trees/2222222222222222222222222222222222222222\ttree-root.json' ;;
+    github) printf 'api repos/o/r/git/trees/3333333333333333333333333333333333333333\ttree-github.json' ;;
+    workflows) printf 'api repos/o/r/git/trees/4444444444444444444444444444444444444444\ttree-workflows.json' ;;
+    ci) printf '%s repos/o/r/git/blobs/5555555555555555555555555555555555555555\tci.yml' "$raw" ;;
+    nightly) printf '%s repos/o/r/git/blobs/6666666666666666666666666666666666666666\tnightly.yml' "$raw" ;;
+    rules) printf 'api repos/o/r/rules/branches/main?per_page=100&page=1\trules.json' ;;
+    active) printf '%s repos/o/r/git/blobs/7777777777777777777777777777777777777777\tpolicy.json' "$raw" ;;
+    pending) printf '%s repos/o/r/git/blobs/8888888888888888888888888888888888888888\tpending.json' "$raw" ;;
+    ruleset) printf 'api repos/o/r/rulesets/100?includes_parents=true\truleset.json' ;;
+    vars) printf 'api repos/o/r/actions/variables?per_page=100&page=1\tvariables.json' ;;
+    orgvars) printf 'api repos/o/r/actions/organization-variables?per_page=100&page=1\torg-variables.json' ;;
+    *) harness_bug "mkey: unknown key $1" ;;
+  esac
+}
+mdir() { printf '%s/mode/%s' "$t" "$1"; }
+mkeys() { # <name> <key...>: adds standard reads
+  local d n=$1
+  d=$(mdir "$n")
+  shift
+  for k in "$@"; do printf '%s\t%s\n' "$k" "$(mkey "$k")" >>"$d/keys"; done
+}
+madd() { printf '%s\t%s\t%s\n' "$2" "$3" "$4" >>"$(mdir "$1")/keys"; } # <name> <key> <glob> <response>
+medit() { # <name> <key> <field 2=glob 3=response> <value>
+  local d
+  d=$(mdir "$1")
+  awk -F'\t' -v OFS='\t' -v k="$2" -v f="$3" -v v="$4" '$1 == k { $f = v; hit = 1 } { print } END { exit !hit }' \
+    "$d/keys" >"$d/keys.tmp" || harness_bug "medit: $1 has no key $2"
+  mv "$d/keys.tmp" "$d/keys"
+}
+mresp() { medit "$1" "$2" 3 "$3"; }
+mdrop() { # <name> <key...>
+  local d n=$1 k
+  d=$(mdir "$n")
+  shift
+  for k in "$@"; do
+    awk -F'\t' -v k="$k" '$1 == k { hit = 1; next } { print } END { exit !hit }' "$d/keys" >"$d/keys.tmp" ||
+      harness_bug "mdrop: $n has no key $k"
+    mv "$d/keys.tmp" "$d/keys"
+  done
+}
+mjq() { # <name> <file> <jq program>: edits a fixture file in place
+  local d
+  d=$(mdir "$1")
+  jq "$3" "$d/$2" >"$d/$2.tmp" || harness_bug "mjq: $1 $2: $3"
+  mv "$d/$2.tmp" "$d/$2"
+}
+mtext() { printf '%s' "$3" >"$(mdir "$1")/$2"; } # <name> <file> <text>
+mrun() { # [run_scenario options] <name> <exit> <stdout-regex> [mq mode args...]
+  local opts=()
+  while :; do
+    case ${1:-} in
+      -e | -p | -C) opts+=("$1" "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  local n=$1 rc=$2 re=$3 d
+  shift 3
+  d=$(mdir "$n")
+  cut -f2,3 "$d/keys" | tr '\t' ' ' >"$d/calls"
+  run_scenario ${opts[@]+"${opts[@]}"} -d "$d" "$n" "$rc" "$re" -- mode --repo o/r "$@"
+}
+
+no_queue_rule='map(select(.type != "merge_queue"))'
+strict_on='map(if .type == "required_status_checks" then .parameters.strict_required_status_checks_policy = true else . end)'
+strict_off='map(if .type == "required_status_checks" then .parameters.strict_required_status_checks_policy = false else . end)'
+four_checks='map(if .type == "required_status_checks" then .parameters.required_status_checks |= .[0:4] else . end)'
+no_vars='.total_count = 0 | .variables = []'
+step1_keys='repo branch root github workflows ci nightly rules'
+# mnew <name> <state>: a fresh scenario in one of the reference states.
+#   plain       no policy, workflows without merge_group, no queue rule
+#   unadopted   the canonical (merge_group) workflow without any policy file
+#   queue       active policy, queue rule, MERGE_QUEUE=on, everything matching
+#   transition  queue without the variable
+#   direct      active policy, no queue rule, the full direct policy, no variable
+#   dormant     pending policy only, the policy's dormant_baseline, no variable
+mnew() {
+  local n=$1 d
+  d=$(mdir "$n")
+  [ ! -e "$d" ] || harness_bug "mnew: duplicate scenario $n"
+  mkdir -p "$d"
+  cp "$mb"/* "$d/"
+  cp "$canonical" "$d/ci.yml"
+  cp "$example" "$d/policy.json"
+  : >"$d/keys"
+  # shellcheck disable=SC2086 # a key list
+  mkeys "$n" $step1_keys
+  case $2 in
+    plain)
+      cp "$mb/nightly.yml" "$d/ci.yml"
+      mjq "$n" tree-github.json 'del(.tree[] | select(.path == "merge-queue.json"))'
+      mjq "$n" rules.json "$no_queue_rule | $strict_on"
+      ;;
+    unadopted)
+      mjq "$n" tree-github.json 'del(.tree[] | select(.path == "merge-queue.json"))'
+      mjq "$n" rules.json "$no_queue_rule | $strict_on"
+      mjq "$n" variables.json "$no_vars"
+      mkeys "$n" vars orgvars
+      ;;
+    queue | transition | direct)
+      mkeys "$n" active ruleset vars orgvars
+      [ "$2" = queue ] || mjq "$n" variables.json "$no_vars"
+      [ "$2" != direct ] || mjq "$n" rules.json "$no_queue_rule | $strict_on"
+      ;;
+    dormant)
+      cp "$example" "$d/pending.json"
+      mjq "$n" tree-github.json '(.tree[] | select(.path == "merge-queue.json")) |= (.path = "merge-queue.pending.json" | .sha = "8888888888888888888888888888888888888888")'
+      mjq "$n" rules.json "$no_queue_rule | $strict_on | $four_checks"
+      mjq "$n" ruleset.json ".bypass_actors = $(jq -c .dormant_baseline.bypass_actors "$example")"
+      mjq "$n" variables.json "$no_vars"
+      mkeys "$n" pending ruleset vars orgvars
+      ;;
+    *) harness_bug "mnew: unknown state $2" ;;
+  esac
+}
+
+# Tools for runs that must not find yq (and the plain path needs nothing else).
+mkdir -p "$t/path-mode-no-yq"
+for tool in jq git awk grep mktemp rm rmdir mv cat sed tr mkdir sleep sort head tail wc cut date dirname basename; do
+  if p=$(command -v "$tool"); then ln -s "$p" "$t/path-mode-no-yq/$tool"; fi
+done
+
+# The plain path: REST tree and blob reads plus the rules, nothing else, and no yq.
+mnew mode_plain_direct_minimal_reads plain
+mrun -p "$t/path-mode-no-yq" mode_plain_direct_minimal_reads 0 '^direct$'
+assert_calls mode_plain_direct_minimal_reads '^gh ' 8
+assert_calls mode_plain_direct_minimal_reads 'actions/(organization-)?variables' 0
+assert_calls mode_plain_direct_minimal_reads 'rulesets' 0
+assert_calls mode_plain_direct_minimal_reads 'graphql' 0
+mnew mode_plain_no_github_dir plain
+mjq mode_plain_no_github_dir tree-root.json 'del(.tree[] | select(.path == ".github"))'
+mdrop mode_plain_no_github_dir github workflows ci nightly
+mrun -p "$t/path-mode-no-yq" mode_plain_no_github_dir 0 '^direct$'
+mnew mode_plain_no_workflows_dir plain
+mjq mode_plain_no_workflows_dir tree-github.json 'del(.tree[] | select(.path == "workflows"))'
+mdrop mode_plain_no_workflows_dir workflows ci nightly
+mrun -p "$t/path-mode-no-yq" mode_plain_no_workflows_dir 0 '^direct$'
+mnew mode_rules_500_indeterminate plain
+mresp mode_rules_500_indeterminate rules 500
+mrun mode_rules_500_indeterminate 3 '^hold: indeterminate rules-500$'
+
+# Every spelling of the trigger sends a plain-looking repository to variant discovery,
+# which finds merge_group without a policy. A backslash escape alone sends it there too,
+# and discovery then finds nothing (and reads the variables, as every variant does).
+spelling() { # <sub> <ci.yml text> <exit> <regex>
+  local n="mode_trigger_spellings_variant/$1"
+  mnew "$n" plain
+  mtext "$n" ci.yml "$2"
+  mjq "$n" variables.json "$no_vars"
+  mkeys "$n" vars orgvars
+  mrun "$n" "$3" "$4"
+}
+spelling scalar $'name: ci\non: merge_group\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
+spelling quoted $'name: ci\n"on": "merge_group"\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
+spelling flow $'name: ci\non: [pull_request, merge_group]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
+spelling escaped $'name: ci\non: [pull_request, "merge\\x5fgroup"]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 3 '^hold: policy merge-group-without-policy$'
+spelling escape_only $'name: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: "printf \'%s\\\\n\' ok"\n' 0 '^direct$'
+spelling comment_only $'# no merge_group here yet\nname: ci\non: [pull_request]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: task ci\n' 0 '^direct$'
+mnew mode_escape_variant_needs_yq plain
+mtext mode_escape_variant_needs_yq ci.yml $'on: ["merge\\x5fgroup"]\n'
+mdrop mode_escape_variant_needs_yq nightly
+mjq mode_escape_variant_needs_yq tree-workflows.json 'del(.tree[] | select(.path == "nightly.yml"))'
+mrun -p "$t/path-mode-no-yq" mode_escape_variant_needs_yq 3 '^hold: indeterminate yq-unavailable$'
+
+# The quoted-escape lexer: block scalar bodies and comments are not quoted scalars.
+mkdir -p "$t/sig"
+printf 'run: |\n  echo "a\\b"\n  x: "\\x41"\n' >"$t/sig/a_block"
+printf 'x: "a\\tb"\n' >"$t/sig/b_double"
+printf "x: 'a\\\\b'\n" >"$t/sig/c_single"
+printf 'x: "abc\n  d\\x41"\n' >"$t/sig/d_multiline"
+printf '# "a\\b"\nx: 1\n' >"$t/sig/e_comment"
+printf 'run: echo a\\b\n' >"$t/sig/f_plain"
+printf 'run: |\n  echo\nx: "\\x41"\n' >"$t/sig/g_after_block"
+printf -- '- run: >-\n    echo "q\\"\n  name: "\\x41"\n' >"$t/sig/h_seq_block_ends"
+printf 'a: |\nb: "\\x41"\n' >"$t/sig/i_empty_block"
+printf 'on: merge_group\n' >"$t/sig/j_trigger"
+printf 'run: |2\n    echo "a\\b"\n' >"$t/sig/k_indent_indicator"
+printf '{"on": ["merge\\x5fgroup"]}\n' >"$t/sig/l_flow"
+printf 'x: "multi\n  y: |\n    \\x41"\n' >"$t/sig/m_header_inside_quote"
+run_scenario -s mode_text_signal_cases 0 \
+  '^a_block=0 b_double=1 c_single=1 d_multiline=1 e_comment=0 f_plain=0 g_after_block=1 h_seq_block_ends=1 i_empty_block=1 j_trigger=1 k_indent_indicator=1 l_flow=1 m_header_inside_quote=1 $' -- \
+  "for f in '$t'/sig/*; do if mode_text_signal \"\$f\"; then s=1; else s=0; fi; printf '%s=%s ' \"\${f##*/}\" \"\$s\"; done; echo"
+
+# Absence is proven only by a readable, untruncated parent tree.
+mnew mode_plain_masked_404_holds/repo plain
+mdrop mode_plain_masked_404_holds/repo branch root github workflows ci nightly rules
+mresp mode_plain_masked_404_holds/repo repo 404
+mrun mode_plain_masked_404_holds/repo 3 '^hold: indeterminate repo-404$'
+mnew mode_plain_masked_404_holds/github_tree plain
+mdrop mode_plain_masked_404_holds/github_tree workflows ci nightly rules
+mresp mode_plain_masked_404_holds/github_tree github 404
+mrun mode_plain_masked_404_holds/github_tree 3 '^hold: indeterminate tree-\.github-404$'
+mnew mode_plain_masked_404_holds/workflow plain
+mdrop mode_plain_masked_404_holds/workflow nightly rules
+mresp mode_plain_masked_404_holds/workflow ci 404
+mrun mode_plain_masked_404_holds/workflow 3 '^hold: indeterminate workflow-ci\.yml-404$'
+mnew mode_plain_masked_404_holds/forbidden plain
+mdrop mode_plain_masked_404_holds/forbidden rules
+mresp mode_plain_masked_404_holds/forbidden nightly 403
+mrun mode_plain_masked_404_holds/forbidden 3 '^hold: indeterminate workflow-nightly\.yml-403$'
+mnew mode_tree_truncated_holds/workflows plain
+mjq mode_tree_truncated_holds/workflows tree-workflows.json '.truncated = true'
+mdrop mode_tree_truncated_holds/workflows ci nightly rules
+mrun mode_tree_truncated_holds/workflows 3 '^hold: indeterminate tree-\.github/workflows-truncated$'
+mnew mode_tree_truncated_holds/root plain
+mjq mode_tree_truncated_holds/root tree-root.json 'del(.truncated)'
+mdrop mode_tree_truncated_holds/root github workflows ci nightly rules
+mrun mode_tree_truncated_holds/root 3 '^hold: indeterminate tree-root-truncated$'
+mnew mode_policy_unreadable_tree_ok_holds/500 queue
+mresp mode_policy_unreadable_tree_ok_holds/500 active 500
+mrun mode_policy_unreadable_tree_ok_holds/500 3 '^hold: indeterminate policy-merge-queue\.json-500$'
+mnew mode_policy_unreadable_tree_ok_holds/404 queue
+mresp mode_policy_unreadable_tree_ok_holds/404 active 404
+mrun mode_policy_unreadable_tree_ok_holds/404 3 '^hold: indeterminate policy-merge-queue\.json-404$'
+
+# The reference states.
+mnew mode_queue_ok queue
+mrun mode_queue_ok 0 '^queue$'
+mnew mode_transition transition
+mrun mode_transition 3 '^hold: transition variable-absent$'
+mnew mode_direct_variant_ok direct
+mrun mode_direct_variant_ok 0 '^direct variant$'
+mnew mode_dormant_direct_variant dormant
+mrun mode_dormant_direct_variant 0 '^direct variant$'
+mnew mode_unsafe direct
+mjq mode_unsafe variables.json '.total_count = 1 | .variables = [{"name": "MERGE_QUEUE", "value": "on"}]'
+mrun mode_unsafe 3 '^hold: unsafe variable-on-without-rule$'
+mnew mode_queue_explicit_default_base queue
+mrun mode_queue_explicit_default_base 0 '^queue$' --base refs/heads/main
+
+# Policy files: lost, doubled, pending with a live signal.
+mnew mode_adopted_policy_lost_policy unadopted
+mrun mode_adopted_policy_lost_policy 3 '^hold: policy merge-group-without-policy$'
+mnew mode_transition_missing_active_file_policy unadopted
+mjq mode_transition_missing_active_file_policy rules.json "$(jq -c . "$mb/rules.json")"
+mrun mode_transition_missing_active_file_policy 3 '^hold: policy (merge-group|rule)-without-policy$'
+mnew mode_both_policy_files_policy queue
+cp "$example" "$(mdir mode_both_policy_files_policy)/pending.json"
+mjq mode_both_policy_files_policy tree-github.json '.tree += [{"path": "merge-queue.pending.json", "mode": "100644", "type": "blob", "sha": "8888888888888888888888888888888888888888"}]'
+mkeys mode_both_policy_files_policy pending
+mrun mode_both_policy_files_policy 3 '^hold: policy both-policy-files$'
+mnew mode_pending_with_rule_policy dormant
+mjq mode_pending_with_rule_policy rules.json ". + [$(jq -c '.[] | select(.type == "merge_queue")' "$mb/rules.json")]"
+mrun mode_pending_with_rule_policy 3 '^hold: policy pending-with-rule$'
+mnew mode_pending_with_variable_policy dormant
+mjq mode_pending_with_variable_policy variables.json '.total_count = 1 | .variables = [{"name": "MERGE_QUEUE", "value": "off"}]'
+mrun mode_pending_with_variable_policy 3 '^hold: policy pending-with-variable$'
+mnew mode_policy_schema_invalid_policy queue
+mjq mode_policy_schema_invalid_policy policy.json '.merge_queue.max_entries_to_build = 2'
+mrun mode_policy_schema_invalid_policy 3 '^hold: policy policy-schema: merge_queue\.max_entries_to_build: got 2, want 1$'
+
+# The dormant baseline: strictness, one context, bypass scope, ruleset absent.
+mnew mode_dormant_baseline_mismatch_policy/strictness dormant
+mjq mode_dormant_baseline_mismatch_policy/strictness rules.json "$strict_off"
+mrun mode_dormant_baseline_mismatch_policy/strictness 3 '^hold: policy rules: strict_required_status_checks_policy is false, want true$'
+mnew mode_dormant_baseline_mismatch_policy/one_context dormant
+mjq mode_dormant_baseline_mismatch_policy/one_context rules.json 'map(if .type == "required_status_checks" then .parameters.required_status_checks |= .[0:3] else . end)'
+mrun mode_dormant_baseline_mismatch_policy/one_context 3 '^hold: policy rules: required check ci-native-windows is not required$'
+mnew mode_dormant_baseline_mismatch_policy/bypass_scope dormant
+mjq mode_dormant_baseline_mismatch_policy/bypass_scope ruleset.json '.bypass_actors[0].bypass_mode = "pull_request"'
+mrun mode_dormant_baseline_mismatch_policy/bypass_scope 3 '^hold: policy bypass-actors$'
+mnew mode_dormant_baseline_mismatch_policy/ruleset_absent dormant
+mjq mode_dormant_baseline_mismatch_policy/ruleset_absent rules.json '[]'
+mdrop mode_dormant_baseline_mismatch_policy/ruleset_absent ruleset
+mrun mode_dormant_baseline_mismatch_policy/ruleset_absent 3 '^hold: policy rules: no required_status_checks rule$'
+mnew mode_dormant_baseline_mismatch_policy/source_pin dormant
+mjq mode_dormant_baseline_mismatch_policy/source_pin rules.json 'map(if .type == "required_status_checks" then .parameters.required_status_checks[1].integration_id = 57789 else . end)'
+mrun mode_dormant_baseline_mismatch_policy/source_pin 3 '^hold: policy rules: required check ci-native-linux-arm64 has integration_id 57789, want 15368$'
+# A baseline check recorded without a source pin (integration_id null) matches only a
+# live check without one.
+mnew mode_dormant_unpinned_check_direct_variant dormant
+mjq mode_dormant_unpinned_check_direct_variant pending.json '.dormant_baseline.required_checks[0].integration_id = null'
+mjq mode_dormant_unpinned_check_direct_variant rules.json 'map(if .type == "required_status_checks" then del(.parameters.required_status_checks[0].integration_id) else . end)'
+mrun mode_dormant_unpinned_check_direct_variant 0 '^direct variant$'
+mnew mode_dormant_baseline_mismatch_policy/pin_added dormant
+mjq mode_dormant_baseline_mismatch_policy/pin_added pending.json '.dormant_baseline.required_checks[0].integration_id = null'
+mrun mode_dormant_baseline_mismatch_policy/pin_added 3 '^hold: policy rules: required check ci-required has integration_id 15368, want no source pin$'
+
+# Bypass actors of every contributing ruleset, inherited ones included; nothing else.
+mnew mode_transition_with_bypass_policy transition
+mjq mode_transition_with_bypass_policy ruleset.json '.bypass_actors = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]'
+mrun mode_transition_with_bypass_policy 3 '^hold: policy bypass-actors$'
+mnew mode_transition_hidden_bypass_indeterminate transition
+mjq mode_transition_hidden_bypass_indeterminate ruleset.json 'del(.bypass_actors)'
+mrun mode_transition_hidden_bypass_indeterminate 3 '^hold: indeterminate ruleset-100-bypass-hidden$'
+inherited() { # <name> <ruleset-200 jq edit>: queue with a deletion rule also from org ruleset 200
+  mnew "$1" queue
+  mjq "$1" rules.json '. + [{"type": "deletion", "ruleset_source_type": "Organization", "ruleset_source": "o", "ruleset_id": 200}]'
+  jq '.id = 200 | .source_type = "Organization" | .source = "o"' "$mb/ruleset.json" >"$(mdir "$1")/ruleset-200.json"
+  mjq "$1" ruleset-200.json "$2"
+  madd "$1" ruleset200 'api repos/o/r/rulesets/200?includes_parents=true' ruleset-200.json
+}
+inherited mode_inherited_bypass_policy '.bypass_actors = [{"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"}]'
+mrun mode_inherited_bypass_policy 3 '^hold: policy bypass-actors$'
+inherited mode_inherited_bypass_hidden_indeterminate 'del(.bypass_actors)'
+mrun mode_inherited_bypass_hidden_indeterminate 3 '^hold: indeterminate ruleset-200-bypass-hidden$'
+inherited mode_inherited_bypass_empty_queue '.'
+mrun mode_inherited_bypass_empty_queue 0 '^queue$'
+# Only rulesets that contribute rules to the target are read: another ruleset's bypass
+# (one the rules response does not name) is never fetched.
+mnew mode_unrelated_bypass_ignored queue
+mrun mode_unrelated_bypass_ignored 0 '^queue$'
+assert_calls mode_unrelated_bypass_ignored 'rulesets' 1
+assert_calls mode_unrelated_bypass_ignored 'rulesets\?|rulesets$' 0
+mnew mode_inherited_rule_later_page queue
+d=$(mdir mode_inherited_rule_later_page)
+jq '[.[] | select(.type == "pull_request") | .ruleset_source_type = "Organization" | .ruleset_source = "o" | .ruleset_id = 200]' "$mb/rules.json" >"$d/rules-p2.json"
+mjq mode_inherited_rule_later_page rules.json 'map(select(.type != "pull_request"))'
+jq '.id = 200 | .source_type = "Organization" | .source = "o"' "$mb/ruleset.json" >"$d/ruleset-200.json"
+mresp mode_inherited_rule_later_page rules rules.json+next
+madd mode_inherited_rule_later_page rules2 'api repos/o/r/rules/branches/main?per_page=100&page=2' rules-p2.json
+madd mode_inherited_rule_later_page ruleset200 'api repos/o/r/rulesets/200?includes_parents=true' ruleset-200.json
+mrun mode_inherited_rule_later_page 0 '^queue$'
+
+# Variables: every page, exact value, no organization variable.
+mnew mode_variable_later_page queue
+d=$(mdir mode_variable_later_page)
+printf '{"total_count": 101, "variables": [{"name": "OTHER", "value": "x"}]}\n' >"$d/variables-p1.json"
+mresp mode_variable_later_page vars variables-p1.json+next
+madd mode_variable_later_page vars2 'api repos/o/r/actions/variables?per_page=100&page=2' variables.json
+mrun mode_variable_later_page 0 '^queue$'
+mnew mode_org_variable_later_page_value queue
+d=$(mdir mode_org_variable_later_page_value)
+printf '{"total_count": 101, "variables": [{"name": "OTHER", "value": "x", "visibility": "all"}]}\n' >"$d/org-p1.json"
+printf '{"total_count": 101, "variables": [{"name": "merge_queue", "value": "on", "visibility": "all"}]}\n' >"$d/org-p2.json"
+mresp mode_org_variable_later_page_value orgvars org-p1.json+next
+madd mode_org_variable_later_page_value orgvars2 'api repos/o/r/actions/organization-variables?per_page=100&page=2' org-p2.json
+mrun mode_org_variable_later_page_value 3 '^hold: value org-variable$'
+mnew mode_value_uppercase queue
+mjq mode_value_uppercase variables.json '.variables[0].value = "ON"'
+mrun mode_value_uppercase 3 '^hold: value variable-not-on$'
+mnew mode_value_off_transition_state queue
+mjq mode_value_off_transition_state variables.json '.variables[0].value = "off"'
+mrun mode_value_off_transition_state 3 '^hold: value variable-not-on$'
+mnew mode_variables_forbidden_indeterminate queue
+mresp mode_variables_forbidden_indeterminate vars 403
+mrun mode_variables_forbidden_indeterminate 3 '^hold: indeterminate variables-403$'
+
+# Precedence: indeterminate, then policy, value, unsafe, transition.
+mnew mode_precedence_unreadable_over_mismatch queue
+mjq mode_precedence_unreadable_over_mismatch rules.json "$strict_on"
+mresp mode_precedence_unreadable_over_mismatch orgvars 500
+mrun mode_precedence_unreadable_over_mismatch 3 '^hold: indeterminate org-variables-500$'
+mnew mode_precedence_policy_over_value queue
+mjq mode_precedence_policy_over_value rules.json "$strict_on"
+mjq mode_precedence_policy_over_value variables.json '.variables[0].value = "On"'
+mrun mode_precedence_policy_over_value 3 '^hold: policy rules: strict_required_status_checks_policy is true, want false$'
+mnew mode_precedence_value_over_unsafe direct
+mjq mode_precedence_value_over_unsafe variables.json '.total_count = 1 | .variables = [{"name": "MERGE_QUEUE", "value": "on"}]'
+mjq mode_precedence_value_over_unsafe org-variables.json '.total_count = 1 | .variables = [{"name": "MERGE_QUEUE", "value": "on"}]'
+mrun mode_precedence_value_over_unsafe 3 '^hold: value org-variable$'
+
+# Readable mismatches of the effective rules against the policy.
+mismatch() { # <name> <state> <rules jq edit> <detail regex>
+  mnew "$1" "$2"
+  mjq "$1" rules.json "$3"
+  mrun "$1" 3 "^hold: policy $4\$"
+}
+mismatch mode_direct_variant_strict_off_policy direct "$strict_off" 'rules: strict_required_status_checks_policy is false, want true'
+mismatch mode_direct_variant_four_checks_policy direct "$four_checks" 'rules: required check ci-desktop-web is not required'
+mismatch mode_queue_four_checks_policy queue "$four_checks" 'rules: required check ci-desktop-web is not required'
+mismatch mode_wrong_integration_policy queue 'map(if .type == "required_status_checks" then .parameters.required_status_checks[3].integration_id = 57789 else . end)' \
+  'rules: required check ci-native-windows has integration_id 57789, want 15368'
+mismatch mode_queue_params_policy queue 'map(if .type == "merge_queue" then .parameters.max_entries_to_build = 5 else . end)' \
+  'rules: merge_queue max_entries_to_build is 5, want 1'
+mismatch mode_queue_strict_on_policy queue "$strict_on" 'rules: strict_required_status_checks_policy is true, want false'
+mismatch mode_missing_deletion_policy queue 'map(select(.type != "deletion"))' 'rules: no deletion rule'
+mismatch mode_missing_non_fast_forward_policy queue 'map(select(.type != "non_fast_forward"))' 'rules: no non_fast_forward rule'
+mismatch mode_missing_pull_request_rule_policy queue 'map(select(.type != "pull_request"))' 'rules: no pull_request rule'
+mismatch mode_two_queue_rules_policy queue '. + [.[] | select(.type == "merge_queue")]' 'rules: 2 merge_queue rules, want 1'
+mismatch mode_squash_only_policy/rule queue 'map(if .type == "pull_request" then .parameters.allowed_merge_methods = ["squash", "merge"] else . end)' \
+  'rules: pull_request allowed_merge_methods is \["squash","merge"\], want \["squash"\]'
+mnew mode_rules_field_missing_indeterminate queue
+mjq mode_rules_field_missing_indeterminate rules.json 'map(if .type == "pull_request" then del(.parameters.allowed_merge_methods) else . end)'
+mrun mode_rules_field_missing_indeterminate 3 '^hold: indeterminate rules: pull_request allowed_merge_methods \(ruleset 100\) is missing from the rules response$'
+mnew mode_direct_variant_bypass_policy direct
+mjq mode_direct_variant_bypass_policy ruleset.json '.bypass_actors = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]'
+mrun mode_direct_variant_bypass_policy 3 '^hold: policy bypass-actors$'
+
+# Repository settings.
+setting() { # <name> <state> <repo.json edit> <exit> <regex>
+  mnew "$1" "$2"
+  mjq "$1" repo.json "$3"
+  mrun "$1" "$4" "$5"
+}
+setting mode_forking_policy queue '.allow_forking = true' 3 '^hold: policy settings-allow_forking$'
+setting mode_auto_merge_policy queue '.allow_auto_merge = true' 3 '^hold: policy settings-allow_auto_merge$'
+setting mode_squash_only_policy/settings queue '.allow_merge_commit = true' 3 '^hold: policy settings-allow_merge_commit$'
+setting mode_squash_only_policy/rebase transition '.allow_rebase_merge = true' 3 '^hold: policy settings-allow_rebase_merge$'
+setting mode_settings_field_missing_indeterminate/null queue '.allow_auto_merge = null' 3 '^hold: indeterminate settings-allow_auto_merge-missing$'
+setting mode_settings_field_missing_indeterminate/absent transition 'del(.allow_squash_merge)' 3 '^hold: indeterminate settings-allow_squash_merge-missing$'
+
+# The shape check at the pinned revision: guard changed, lane removed, task substituted,
+# validator step removed (the shared corpus supplies three of them).
+drift() { # <sub> <ci.yml file> <detail regex>
+  local n="mode_shape_drift_policy/$1"
+  mnew "$n" queue
+  cp "$2" "$(mdir "$n")/ci.yml"
+  mrun "$n" 3 "^hold: policy shape: $3"
+}
+drift guard_changed "$corpus/job_guard_altered.yml" 'job ci-native-windows: if: got '
+yq 'del(.jobs["ci-desktop-web"])' "$canonical" >"$t/mode-lane-removed.yml"
+drift lane_removed "$t/mode-lane-removed.yml" 'workflow: missing job ci-desktop-web$'
+drift task_substituted "$corpus/task_substituted.yml" 'job ci-desktop-windows: step Task: run: got "task ci-desktop-web"'
+drift validator_step_removed "$corpus/workflow_contract_missing.yml" 'job ci-required: missing step Workflow contract$'
+mnew mode_shape_drift_policy/other_workflow queue
+mtext mode_shape_drift_policy/other_workflow nightly.yml $'on: [merge_group]\njobs:\n  x:\n    runs-on: y\n'
+mrun mode_shape_drift_policy/other_workflow 3 '^hold: policy shape: others nightly\.yml: merge_group trigger$'
+mnew mode_shape_no_ci_yml_policy direct
+mjq mode_shape_no_ci_yml_policy tree-workflows.json 'del(.tree[] | select(.path == "ci.yml"))'
+mdrop mode_shape_no_ci_yml_policy ci
+mrun mode_shape_no_ci_yml_policy 3 '^hold: policy shape: no \.github/workflows/ci\.yml$'
+mnew mode_yq_missing_variant_indeterminate queue
+mdrop mode_yq_missing_variant_indeterminate active ruleset vars orgvars
+mrun -p "$t/path-mode-no-yq" mode_yq_missing_variant_indeterminate 3 '^hold: indeterminate yq-unavailable$'
+
+# Non-default targets: rules and policy at the target, the variable ignored.
+nondefault() { # <name> <state>
+  mnew "$1" "$2"
+  medit "$1" branch 2 'api repos/o/r/branches/release'
+  medit "$1" rules 2 'api repos/o/r/rules/branches/release?per_page=100&page=1'
+}
+nondefault mode_non_default_target_direct queue
+mjq mode_non_default_target_direct rules.json '[]'
+mdrop mode_non_default_target_direct active ruleset vars orgvars
+mrun mode_non_default_target_direct 0 '^direct$' --base release
+nondefault mode_non_default_target_with_variable_on direct
+mdrop mode_non_default_target_with_variable_on vars orgvars
+mrun mode_non_default_target_with_variable_on 0 '^direct variant$' --base release
+assert_calls mode_non_default_target_with_variable_on 'variables' 0
+nondefault mode_non_default_target_queue_rule transition
+mdrop mode_non_default_target_queue_rule vars orgvars
+mrun mode_non_default_target_queue_rule 0 '^queue$' --base release
+nondefault mode_non_default_target_plain plain
+mrun mode_non_default_target_plain 0 '^direct$' --base release
+
+# Usage.
+run_scenario -e '^mq: mode: unknown option --frob' mode_usage_unknown_option 2 '^$' -- mode --repo o/r --frob
+run_scenario -e '^mq: mode: ' mode_usage_positional 2 '^$' -- mode --repo o/r main
+run_scenario -e '^mq: mode: --base needs a value' mode_usage_base_value 2 '^$' -- mode --repo o/r --base
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1

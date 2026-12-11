@@ -1,0 +1,16 @@
+# A workflow outside the queue: no queue trigger and no required check name.
+name: nightly
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000
+      - name: Fuzz
+        run: |
+          printf 'fuzzing "%s"\n' "$GITHUB_SHA"
+          task fuzz -- -parallel=4 \
+            -timeout=30m
