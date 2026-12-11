@@ -1740,6 +1740,11 @@ MQ_ISO_JQ='\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z'
 # sha_only: the value when it is exactly 40 lowercase hex digits, else nothing (the bash
 # check after it then fails on the empty word).
 MQ_SHA_SELECT='def sha_only: select(type == "string" and test("\\A[0-9a-f]{40}\\z"));'
+# mq_entry_id: a merge queue entry ID mq can rely on, the one rule for every read of one
+# (queue entries, the jump cleanup's proof, the enqueue response, the handle): a
+# nonempty string of printable non-space characters (every code point >= 33 and not
+# 127). An empty ID identifies nothing, so it never proves an entry's continuity.
+MQ_ENTRY_ID_DEF='def mq_entry_id: type == "string" and length > 0 and (explode | all(. >= 33 and . != 127));'
 
 # mq_capture <out-var> <rc-var> <function> [args...]: runs the function in a subshell
 # with errexit on and captures its stdout and exit status. Run the function through this,
@@ -1791,7 +1796,7 @@ mq_handle_parse() {
   esac
   p=${h#mq1.}
   if ! [[ $p =~ ^[A-Za-z0-9_-]+$ ]]; then mqh_error='schema: not unpadded base64url'; return 1; fi
-  r=$(jq -rn --arg p "$p" --arg h "$h" --arg uuid "$MQ_UUID_JQ" --arg iso "$MQ_ISO_JQ" '
+  r=$(jq -rn --arg p "$p" --arg h "$h" --arg uuid "$MQ_UUID_JQ" --arg iso "$MQ_ISO_JQ" "$MQ_ENTRY_ID_DEF"'
     def str: type == "string" and length > 0;
     def enc: {v, repo, base, pr, head, entry, enqueued_at, op} | tojson | @base64
       | gsub("\\+"; "-") | gsub("/"; "_") | gsub("="; "") | "mq1." + .;
@@ -1809,7 +1814,7 @@ mq_handle_parse() {
           elif ($j.base | str and (explode | all(. >= 32 and . != 127))) | not then "schema: base"
           elif ($j.pr | type == "number" and . == floor and . > 0 and . < 10000000000) | not then "pr: want a positive integer"
           elif ($j.head | type == "string" and test("\\A[0-9a-f]{40}\\z")) | not then "head: want 40 lowercase hex"
-          elif ($j.entry | str and (explode | all(. >= 32 and . != 127))) | not then "schema: entry"
+          elif ($j.entry | mq_entry_id) | not then "schema: entry"
           elif ($j.enqueued_at | type == "string" and test($iso)) | not then "schema: enqueued_at"
           elif ($j.op | type == "string" and test($uuid)) | not then "op: want a lowercase UUID"
           elif ($j | enc) != $h then "schema: not the canonical encoding"
@@ -2459,7 +2464,7 @@ enq_queue_entries() {
   gql_nodes _qe_body '.data.repository.mergeQueue.entries' -f "query=$MQ_QUEUE_QUERY" \
     -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -f "branch=$enq_target"
   if [ "$MQ_ERR" != ok ]; then mq_read_detail="queue-$(mq_status)"; return 1; fi
-  if ! _qe_r=$(jq -c 'if all(.[]; type == "object" and (.id | type) == "string"
+  if ! _qe_r=$(jq -c "$MQ_ENTRY_ID_DEF"'if all(.[]; type == "object" and (.id | mq_entry_id)
       and (.headCommit == null or (.headCommit.oid | type) == "string")
       and (.pullRequest.number? | type) == "number")
     then map({id, head: .headCommit.oid?, pr: .pullRequest.number}) else error("malformed") end' <<<"$_qe_body" 2>/dev/null); then
@@ -2552,10 +2557,10 @@ enq_final_reads() {
 # the complete message. Recorded in Phase 0 (Q13): the stale head (naming the request's
 # PR) and the duplicate. Assumed (synthetic fixtures): not mergeable and the queue
 # policy. A success needs no errors and every field the mutation selects, with its
-# recorded type: id (a string of one or more non-space characters), position (number or
-# null), state (string), enqueuedAt (ISO), jump (boolean), headCommit and baseCommit (null
-# or {oid: 40 lowercase hex}).
-# Anything else is "unknown": the op stays sending and reconciles read-only (C-021).
+# recorded type: id (mq_entry_id), position (number or null), state (string), enqueuedAt
+# (ISO), jump (boolean), headCommit and baseCommit (null or {oid: 40 lowercase hex}). The
+# body must be exactly one JSON document (enq_send). Anything else is "unknown": the op
+# stays sending and reconciles read-only (C-021).
 IFS= read -r -d '' MQ_ENQUEUE_VERDICT_JQ <<'JQ' || true
 def commit: . == null or (type == "object" and (.oid | type == "string" and test("\\A[0-9a-f]{40}\\z")));
 if type != "object" then "unknown"
@@ -2573,7 +2578,7 @@ elif has("errors") then
   else "unknown" end
 elif (.data.enqueuePullRequest?.mergeQueueEntry? | type) == "object"
   and (.data.enqueuePullRequest.mergeQueueEntry
-    | (.id | type == "string" and test("\\A\\S+\\z")) and (.enqueuedAt | type == "string" and test($iso))
+    | (.id | mq_entry_id) and (.enqueuedAt | type == "string" and test($iso))
       and has("position") and (.position == null or (.position | type) == "number")
       and (.state | type) == "string" and (.jump | type) == "boolean"
       and has("headCommit") and (.headCommit | commit) and has("baseCommit") and (.baseCommit | commit))
@@ -2596,7 +2601,12 @@ enq_send() {
   mq_test_point after-response
   verdict=unknown
   if [ "$MQ_ERR" = ok ]; then
-    verdict=$(jq -r --arg iso "$MQ_ISO_JQ" --arg pr "$enq_pr" "$MQ_ENQUEUE_VERDICT_JQ" <<<"$body" 2>/dev/null) || verdict=unknown
+    # Exactly one JSON document, as for a page (mq_one_json): jq would judge each of two
+    # documents and print a verdict per document (verify 2).
+    if mq_one_json "$body"; then
+      verdict=$(jq -r --arg iso "$MQ_ISO_JQ" --arg pr "$enq_pr" "$MQ_ENTRY_ID_DEF$MQ_ENQUEUE_VERDICT_JQ" <<<"$body" 2>/dev/null) ||
+        verdict=unknown
+    fi
   fi
   case $verdict in
     accepted)
@@ -2721,15 +2731,19 @@ def sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
     | if ($s | length) != 1 or ($s[0].head_sha | sha | not) or ($s[0].pr | type) != "number" then "unfinished"
       else $s[0] as $run
         | [$snap[0].entries[] | select(.head == $run.head_sha and .pr == $run.pr)] as $p
-        | if ($p | length) != 1 then "unfinished"
+        # The proof entry is identified (mq_entry_id) in the snapshot and in the live read
+        # alike: an unreadable ID proves nothing (verify 2).
+        | if ($p | length) != 1 or ($p[0].id | mq_entry_id | not) then "unfinished"
           else [$entries[] | select(.id == $p[0].id)] as $n
             # Both group commits 40-hex and distinct: a malformed commit proves no rebuild.
-            | if ($n | length) == 1 and ($n[0].head | sha) and $n[0].head != $run.head_sha then "cancel"
+            | if ($n | length) == 1 and ($n[0].id | mq_entry_id) and ($n[0].head | sha)
+                and $n[0].head != $run.head_sha then "cancel"
               else "unfinished" end
           end
       end
   end
 JQ
+MQ_CLEANUP_JQ="$MQ_ENTRY_ID_DEF$MQ_CLEANUP_JQ"
 
 # enq_cleanup: decision 6 (b) on the persisted snapshot: a snapshot run is cancelled only
 # when its status reads unfinished and the entry whose headCommit it ran on, and whose PR

@@ -2510,6 +2510,12 @@ partial_case "$n/success-head-commit-not-hex" enqueued.json '.data.enqueuePullRe
 partial_case "$n/success-base-commit-not-hex" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.baseCommit = {oid: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"}'
 partial_case "$n/success-head-commit-newline" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.headCommit = {oid: "cccccccccccccccccccccccccccccccccccccccc\n"}'
 partial_case "$n/success-id-newline" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.id += "\n"'
+# The entry ID passes the shared entry-ID predicate (no space or control character) and the
+# body is exactly one JSON document (verify 2).
+partial_case "$n/success-id-control" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.id += "\u0001"'
+partial_case "$n/success-id-space" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.id += " x"'
+partial_case "$n/two-documents" enqueued.json '., .'
+partial_case "$n/refusal-two-documents" refusal-already-queued.json '., .'
 partial_case "$n/success-enqueued-at-newline" enqueued.json '.data.enqueuePullRequest.mergeQueueEntry.enqueuedAt += "\n"'
 
 lost_world() { # <name> <mutation response>: a lost response, then the live entry and admission seen
@@ -2995,6 +3001,33 @@ qrun "$n" 0 "$ok_handle"
 assert_calls "$n" 'cancel' 0
 qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
 
+# Entry identity is part of the proof (verify 2): an entry ID that is empty or holds a
+# space or control character fails the shared entry-ID predicate. In the snapshot's
+# queue read it makes the snapshot unreadable (20, nothing sent); in the cleanup verdict,
+# on both sides alike, it proves no rebuild (unfinished, no cancel). A valid ID still
+# proves one (cancel).
+for c in empty:'""' control:'"MQE_\u0001x"' space:'"MQE\u0020x"'; do
+  n=jump_snapshot_entry_id_unreadable_20/${c%%:*}
+  qnew "$n" snap jump
+  mjq "$n" queue.json ".data.repository.mergeQueue.entries.nodes[0].id = ${c#*:}"
+  mdrop "$n" mgruns mgqueued mgwaiting mgrequested mgpending
+  qrun "$n" 20 '^indeterminate: jump snapshot unreadable \(queue-malformed\)$'
+  no_mutation "$n"
+done
+cleanup_id_case() { # <case> <entry ID, JSON> <verdict>
+  local f="$t/cleanup-ids/$1.json" live
+  mkdir -p "$t/cleanup-ids"
+  jq -n --argjson e "$2" --arg a "$A_OLD" \
+    '{taken_at: "2026-12-11T04:40:00Z", entries: [{id: $e, head: $a, pr: 3}], runs: [{id: 9, head_sha: $a, pr: 3}]}' >"$f"
+  live=$(jq -cn --argjson e "$2" '[{id: $e, head: "94e9bda9000000000000000000000000000000aa", pr: 3}]')
+  run_scenario -s "jump_cleanup_entry_id_verdict/$1" 0 "^$3\$" -- \
+    "jq -rn --argjson id 9 --slurpfile snap '$f' --argjson entries '$live' --arg body '{\"id\": 9, \"status\": \"in_progress\"}' \"\$MQ_CLEANUP_JQ\""
+}
+cleanup_id_case empty '""' unfinished
+cleanup_id_case control '"MQE_\u0001x"' unfinished
+cleanup_id_case space '"MQE x"' unfinished
+cleanup_id_case valid '"MQE_lQDOWO_DNs8AAAABV9X3J84ABiX2zgTLiok"' cancel
+
 # Killed after the first cleanup round: the resume finishes the cleanup from the persisted
 # snapshot (no new snapshot read, no second mutation).
 jump_world enqueue_jump_cleanup_interrupted_resumes_from_snapshot
@@ -3233,6 +3266,9 @@ w_bad_handle head-newline "$(henc "${w_payload/$W_HEAD/$W_HEAD\\n}")"
 w_bad_handle repo-newline "$(henc "${w_payload/\"repo\":\"o\/r\"/\"repo\":\"o/r\\n\"}")"
 w_bad_handle enqueued-at-newline "$(henc "${w_payload/$W_AT/$W_AT\\n}")"
 w_bad_handle op-newline "$(henc "${w_payload/$Q_OP/$Q_OP\\n}")"
+# The entry passes the shared entry-ID predicate: no space or control character (verify 2).
+w_bad_handle entry-space "$(henc "${w_payload/$W_ENTRY/MQE x}")"
+w_bad_handle entry-empty "$(henc "${w_payload/$W_ENTRY/}")"
 w_bad_handle missing ''
 run_scenario -e '^mq: wait: unknown option --frob' wait_usage_unknown_option 2 '^$' -- wait "$W_HANDLE" --frob
 run_scenario -e '^mq: wait: --result: no such directory' wait_usage_result_dir 2 '^$' -- wait "$W_HANDLE" --result nodir/r.json
@@ -3912,6 +3948,8 @@ s_bad_handle head-newline "$(henc "${w_payload/$W_HEAD/$W_HEAD\\n}")"
 s_bad_handle repo-newline "$(henc "${w_payload/\"repo\":\"o\/r\"/\"repo\":\"o/r\\n\"}")"
 s_bad_handle enqueued-at-newline "$(henc "${w_payload/$W_AT/$W_AT\\n}")"
 s_bad_handle op-newline "$(henc "${w_payload/$Q_OP/$Q_OP\\n}")"
+s_bad_handle entry-space "$(henc "${w_payload/$W_ENTRY/MQE x}")"
+s_bad_handle entry-empty "$(henc "${w_payload/$W_ENTRY/}")"
 run_scenario -e '^mq: status: unknown option --frob' status_usage/unknown-option 2 '^$' -- status --frob
 run_scenario -e '^mq: status: unexpected argument 7' status_usage/argument 2 '^$' -- status --repo o/r 7
 run_scenario -e '^mq: status: --attempt given twice' status_usage/attempt-twice 2 '^$' -- status --attempt "$W_HANDLE" --attempt "$W_HANDLE"
