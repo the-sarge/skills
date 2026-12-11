@@ -10,8 +10,8 @@
 #
 # install keeps only the binary in ROOT/<tool>-<version>/, removing anything else there,
 # and trusts that binary only as a regular file (not a symlink) whose SHA-256 matches the
-# pinned value below; it replaces any other binary there with a downloaded copy, and on
-# failure removes it. With no trusted copy it uses the one on PATH when that reports the pinned version, else it
+# pinned value below. A stale binary there gives way to the pinned copy on PATH, or is
+# replaced by a downloaded copy. With no trusted copy it uses the one on PATH when that reports the pinned version, else it
 # downloads the pinned release for this platform, checks the archive's and the
 # binary's SHA-256, and renames the binary into place, so concurrent runs sharing ROOT
 # never remove each other's copy. So putting the prefix first on
@@ -83,7 +83,7 @@ sha256() { # file
 #   unsupported platform.
 ensure() {
   local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7" binsum="$8"
-  local dir stage actual replace=0
+  local dir stage actual stale=0
   dir="$(tool_dir "$tool" "$version")"
 
   # The directory itself is kept: concurrent installers publish into it by renaming one
@@ -100,22 +100,27 @@ ensure() {
         rm -rf "$entry"
       fi
     done
-    if test -e "$dir/$bin" || test -L "$dir/$bin"; then
-      if test -n "$binsum" && test -f "$dir/$bin" && ! test -L "$dir/$bin" && test -x "$dir/$bin" \
-        && test "$(sha256 "$dir/$bin")" = "$binsum"; then
+    if test -L "$dir/$bin" || { test -e "$dir/$bin" && ! test -f "$dir/$bin"; }; then
+      printf 'ci-tools: removing %s, which is not a regular file\n' "$dir/$bin" >&2
+      rm -rf "$dir/$bin"
+    elif test -f "$dir/$bin"; then
+      if test -n "$binsum" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
         return 0
       fi
-      # Replace it below by rename rather than delete it here: another run may have
-      # published the pinned copy since the check above.
-      printf 'ci-tools: replacing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
-      replace=1
+      stale=1
     fi
   fi
-  if test "$replace" = 0 && command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
+  if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
+    # The copy on PATH is pinned, so a stale cached copy must not shadow it. If another
+    # run published the pinned copy meanwhile, removing it only falls back to PATH.
+    test "$stale" = 0 || rm -f "$dir/$bin"
     return 0
   fi
+  # A stale copy is replaced below by rename, never deleted first: another run may have
+  # published the pinned copy since the check above. If the install fails, check stops
+  # before anything runs the stale copy, and the next run replaces it.
+  test "$stale" = 0 || printf 'ci-tools: replacing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
   if test -z "$url"; then
-    rm -rf "$dir/$bin"
     printf 'ci-tools: no pinned %s %s for %s/%s; put %s %s on PATH\n' "$tool" "$version" "$(uname -s)" "$(uname -m)" "$bin" "$version" >&2
     return 1
   fi
@@ -124,7 +129,6 @@ ensure() {
   stage="$(mktemp -d "$root/.stage.XXXXXX")"
   if ! fetch "$stage" "$url" "$sum" "$member" "$bin" "$binsum"; then
     rm -rf "$stage"
-    test "$replace" = 0 || rm -rf "$dir/$bin"
     return 1
   fi
   # Same filesystem, so mv is a rename(2): it replaces any copy another run published
@@ -132,7 +136,6 @@ ensure() {
   if ! { mkdir -p "$dir" && mv -f "$stage/bin/$bin" "$dir/$bin"; }; then
     printf 'ci-tools: cannot move %s into %s\n' "$bin" "$dir" >&2
     rm -rf "$stage"
-    test "$replace" = 0 || rm -rf "$dir/$bin"
     return 1
   fi
   rm -rf "$stage"
