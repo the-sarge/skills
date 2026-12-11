@@ -2959,11 +2959,12 @@ assert_calls "$n" 'cancel' 0
 assert_calls "$n" '^sleep 120$' 1
 qresult "$n" '.exit == 0 and (.detail | test("cancelled none")) and (.detail | test("left for the owner: none"))'
 
-# Never proven obsolete within 30 minutes: 16 rounds, 15 sleeps, R1 left for the owner.
+# Never proven obsolete within 30 minutes: 15 rounds (the bound is checked before each),
+# 15 sleeps, R1 left for the owner.
 jump_world enqueue_jump_cleanup_bounded
 mjq enqueue_jump_cleanup_bounded mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
-madd enqueue_jump_cleanup_bounded c.queue "$(qkey queue | cut -f1)" 'queue-rebuilding.json*16'
-madd enqueue_jump_cleanup_bounded c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+madd enqueue_jump_cleanup_bounded c.queue "$(qkey queue | cut -f1)" 'queue-rebuilding.json*15'
+madd enqueue_jump_cleanup_bounded c.r1 "$(qrunread $R1)" 'run-r1.json*15'
 qrun enqueue_jump_cleanup_bounded 0 "$ok_handle"
 assert_calls enqueue_jump_cleanup_bounded '^sleep 120$' 15
 assert_calls enqueue_jump_cleanup_bounded 'cancel' 0
@@ -2981,8 +2982,8 @@ for c in missing:'del(.status)' number:'.status = 7' unknown:'.status = "frozen"
   jump_world "$n"
   mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
   mjq "$n" run-r1.json "${c#*:}"
-  madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*16'
-  madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+  madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*15'
+  madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*15'
   qrun "$n" 0 "$ok_handle"
   assert_calls "$n" 'cancel' 0
   qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
@@ -2993,8 +2994,8 @@ for c in upper:'"94E9BDA9000000000000000000000000000000AA"' short:'"94e9bda9"' \
   jump_world "$n"
   mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
   mjq "$n" queue-rebuilt.json ".data.repository.mergeQueue.entries.nodes[0].headCommit.oid = ${c#*:}"
-  madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*16'
-  madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+  madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*15'
+  madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*15'
   qrun "$n" 0 "$ok_handle"
   assert_calls "$n" 'cancel' 0
   qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
@@ -3005,8 +3006,8 @@ done
 n=jump_cleanup_snapshot_head_newline_no_cancel
 jump_world "$n"
 mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1 | .workflow_runs[0].head_sha += "\n"'
-madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*16'
-madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+madd "$n" c.queue "$(qkey queue | cut -f1)" 'queue-rebuilt.json*15'
+madd "$n" c.r1 "$(qrunread $R1)" 'run-r1.json*15'
 qrun "$n" 0 "$ok_handle"
 assert_calls "$n" 'cancel' 0
 qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
@@ -3054,6 +3055,43 @@ one_mutation enqueue_jump_cleanup_interrupted_resumes_from_snapshot
 assert_calls enqueue_jump_cleanup_interrupted_resumes_from_snapshot 'status=in_progress' 1
 assert_calls enqueue_jump_cleanup_interrupted_resumes_from_snapshot "$(qcancel $R1)\$" 1
 qresult enqueue_jump_cleanup_interrupted_resumes_from_snapshot ".exit == 0 and (.detail | test(\"cancelled $R1\"))"
+
+# The 30-minute bound runs from the persisted start of the cleanup, and is checked before
+# each round and immediately before each cancel POST (C-015): a replay a day later, and a
+# round whose detail read outlasts the bound, send no late cancel. The run is left for
+# the owner; the admission result stands.
+n=jump_cleanup_replay_after_expiry_no_cancel
+jump_world "$n"
+mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
+madd "$n" c.queue1 "$(qkey queue | cut -f1)" queue-rebuilding.json
+madd "$n" c.r1 "$(qrunread $R1)" run-r1.json
+madd "$n" c.queue2 "$(qkey queue | cut -f1)" queue-rebuilt.json+optional
+madd "$n" c.r1b "$(qrunread $R1)" run-r1.json+optional
+madd "$n" c.cancel "$(qcancel $R1)" 202+optional
+qstart "$n"
+qstep -E MQ_TEST_KILL_AT=in-cleanup "$n" 137 '^$'
+if [ -s "$sb/fake/clock" ]; then read -r v <"$sb/fake/clock"; else v=$default_now; fi
+printf '%s\n' $((v + 86400)) >"$sb/fake/clock"
+qstep "$n" 0 "$ok_handle"
+scenario_end
+assert_calls "$n" 'cancel' 0
+qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
+n=jump_cleanup_expiry_during_detail_read_no_cancel
+jump_world "$n"
+mjq "$n" mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
+madd "$n" c.queue "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd "$n" c.r1 "$(qrunread $R1)" run-r1.json
+madd "$n" c.cancel "$(qcancel $R1)" 202+optional
+qstart "$n"
+qspawn -E MQ_TEST_HOLD_AT=cleanup-after-read main "$n"
+scenario_await cleanup-after-read
+if [ -s "$sb/fake/clock" ]; then read -r v <"$sb/fake/clock"; else v=$default_now; fi
+printf '%s\n' $((v + 1800)) >"$sb/fake/clock"
+scenario_release cleanup-after-read
+scenario_join main 0 "$ok_handle"
+scenario_end
+assert_calls "$n" 'cancel' 0
+qresult "$n" ".exit == 0 and (.detail | test(\"left for the owner: $R1\$\"))"
 
 # Snapshot ownership (decision 6): only merge_group runs of the target's queue refs, in
 # every unfinished status. A run on another base's queue ref and one on a plain branch are
