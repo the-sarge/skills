@@ -21,3 +21,24 @@ Deferred with a fail-closed default (`20`, no mutation) to the plan task that ow
 | Close-cascade classification (one sample), failure-ahead rebuild, live pre-merge re-run, same-base readmission after rule loss, runner-queued lane, dequeue-then-jump | `20/escalate` | 12 |
 
 Approach note: attempt identity drew two distinct counterexamples (timestamp skew, then the cursor race). Disposition: the report records observations and fail-closed constraints; the exact mechanism is settled in PR 1 (Tasks 4–5) under its own tests and review, not in this report.
+
+## Round 2: replacement consideration `20261211T060554-d2d2e0648c8a9d0be1102026` (38 clusters, all adjudicated; synthesis failed on prompt size, so clusters and adjudications were read from `ras report`)
+
+All fix-now, in the commit after 26ff29a:
+
+| Clusters | Disposition |
+| --- | --- |
+| C-005, C-020, C-026, C-027, C-036 (live-entry link binds to a previous admission when the new Added is published late) | Third counterexample on attempt identity: approach stop resolved by removing the linking mechanism. Decision 1 now states only the proof (a group commit `mq` read on the live entry, matched to `beforeCommit` or the merge commit) and `20/escalate` otherwise; the algorithm is Task 5's. DC1 (handle field) withdrawn. |
+| C-001, C-009, C-024, C-029 (ref-keyed concurrency can cancel a live successor) | `merge_group` concurrency keyed on the group commit (decision 7, DC3). |
+| C-022, C-023, C-031 (pre-merge completion does not prove the credited attempt) | Credit only single-attempt runs; any pre-merge re-run gives `13` (decision 10). |
+| C-006, C-025, C-028, C-035 (`--readmit` after rule loss contradicts Task 5) | Rule-loss re-admission is Josh's native admission only (decision 4). |
+| C-018, C-030 (promotion before rehearsal; unknown vs absent successor) | Promotion is Josh's native path until Task 12 rehearses an `mq` path; lost responses there follow decision 2 (decision 5). |
+| C-012, C-032 (jump's displaced run no longer cancelled promptly) | Recorded in decision 6 and DC2. |
+| C-008, C-013, C-016, C-017, C-021, C-034 (ready-cycle rule stricter than design, evidence wording, placeholder binding) | Decision 9 says the post-ready run only sequences admission (placeholders are never merge evidence; the queue run is the gate); DC6 added. |
+| C-003, C-004, C-010, C-014, C-037, C-038 (credential claims exceed the recorded projections; scripts do not read the variable) | Q8 and decision 12 narrowed to recorded fields; only the predicate reads `vars`; positive reads required in Task 12 and Task 8 Step 4. |
+| C-002 (timeout-minutes does not bound a runner-queued lane) | Decision 8 and DC4 reworded. |
+| C-007, C-015, C-033 (PR 30 closed before its re-run) | Q17 corrected. |
+| C-011 (Task 5 lost-response outcomes) | Alignment noted in decision 2 for PR 1. |
+| C-019 (notes-only facts marked as traced) | Q4, Q5 and Q8 source labels corrected. |
+
+The bounded loop ends here: these fixes were self-checked against the cluster evidence, not re-verified by RAS (the run has no synthesis to verify against). PR 1's review loop exercises every decision in code and tests.
