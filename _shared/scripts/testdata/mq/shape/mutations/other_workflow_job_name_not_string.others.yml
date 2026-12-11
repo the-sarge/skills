@@ -1,0 +1,13 @@
+# mutation other_workflow_job_name_not_string: another workflow names a job with a non-string value, which mq cannot compare with the required check names
+name: lint
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    name: [ci-native-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo green

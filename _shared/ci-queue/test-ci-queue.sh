@@ -143,6 +143,8 @@ rules_variant merge_methods_widened "$prr.allowed_merge_methods = [\"merge\", \"
 rules_variant strict_field_missing "$rsc |= del(.strict_required_status_checks_policy)"
 rules_variant merge_methods_field_missing "$prr |= del(.allowed_merge_methods)"
 rules_variant integration_id_missing "$rsc.required_status_checks[4] |= del(.integration_id)"
+# A present integration_id that is neither null nor a number is unreadable, never a pin.
+rules_variant integration_id_not_number "$rsc.required_status_checks[4].integration_id = \"15368\""
 rules_variant queue_param_missing "$mqr |= del(.check_response_timeout_minutes)"
 rules_variant not_a_list '{"message": "not a list"}'
 # One hundred rules on page 1 (padding with an extra active rule type), the queue rule on page 2.
@@ -167,6 +169,7 @@ merge_methods_widened	^rules: pull_request allowed_merge_methods is \["merge","s
 strict_field_missing	^rules: strict_required_status_checks_policy \(ruleset 101\) is missing from the rules response$
 merge_methods_field_missing	^rules: pull_request allowed_merge_methods \(ruleset 101\) is missing from the rules response$
 integration_id_missing	^rules: required check ci-desktop-web has no source pin, want integration_id 15368$
+integration_id_not_number	^rules: integration_id of required check "ci-desktop-web" \(ruleset 101\) is missing from the rules response$
 queue_param_missing	^rules: merge_queue check_response_timeout_minutes is missing from the rules response$
 not_a_list	^ci-queue-policy: rules page 1 for main is not a list$'
 
@@ -491,6 +494,8 @@ lib rules_missing_needs_no_policy 0 '^strict_required_status_checks_policy \(rul
 lib rules_missing_clean 0 '^$' "ciq_rules_missing '$t/rules/ok.json'"
 # An absent integration_id is no source pin: a mismatch in queue mode, never "missing".
 lib rules_missing_ignores_unpinned 0 '^$' "ciq_rules_missing '$t/rules/integration_id_missing.json'"
+lib rules_missing_integration_id_not_number 0 '^integration_id of required check "ci-desktop-web" \(ruleset 101\) is missing from the rules response$' \
+  "ciq_rules_missing '$t/rules/integration_id_not_number.json'"
 
 # The example policy pins the digest of the committed placeholder.sh: any edit to the
 # script must update placeholder_sha256 (and the inline bodies in shape/canonical.yml).

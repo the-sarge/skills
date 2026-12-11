@@ -32,9 +32,17 @@
 #   ciq_sha256                               SHA-256 of stdin, lowercase hex
 set -euo pipefail
 
+# The merge queue parameters version 1 pins, in one place: the schema checks the policy's
+# merge_queue against them and the rules check reads each of them from the rules response.
+CIQ_QUEUE_PINS='
+def queue_pins: {merge_method: "SQUASH", grouping_strategy: "ALLGREEN", max_entries_to_build: 1,
+  min_entries_to_merge: 1, max_entries_to_merge: 1, min_entries_to_merge_wait_minutes: 0,
+  check_response_timeout_minutes: 180};
+'
+
 # The version-1 policy schema. Input: the policy. Output: one string per error.
 # shellcheck disable=SC2016 # a jq program: $ is jq's
-CIQ_SCHEMA_JQ='
+CIQ_SCHEMA_JQ=$CIQ_QUEUE_PINS'
 def str: type == "string" and length > 0;
 def posint: type == "number" and . == floor and . > 0;
 def nonneg: type == "number" and . == floor and . >= 0;
@@ -117,8 +125,7 @@ else
   (.merge_queue
     | if type != "object" then "merge_queue: want a mapping"
       else
-        {merge_method: "SQUASH", grouping_strategy: "ALLGREEN", max_entries_to_build: 1, min_entries_to_merge: 1,
-         max_entries_to_merge: 1, min_entries_to_merge_wait_minutes: 0, check_response_timeout_minutes: 180} as $want
+        queue_pins as $want
         | keys_exactly($want | keys; "merge_queue: "),
           (to_entries[] | .key as $k | select($want | has($k)) | .value | pinned("merge_queue.\($k)"; $want[$k]))
       end),
@@ -161,7 +168,8 @@ end
 # rules_missing needs no policy: one line per field the comparison reads that the
 # response lacks ("... is missing from the rules response"; a field is never assumed):
 # each required_status_checks rule's list and strict flag, each merge_queue rule's
-# parameters, each pull_request rule's allowed_merge_methods. An absent integration_id
+# parameters, each pull_request rule's allowed_merge_methods, and each required check's
+# integration_id when present and neither null nor a number. An absent integration_id
 # on a required check is not missing: it means the check has no source pin.
 #
 # CIQ_RULES_JQ, with $p (a valid version-1 policy) and $mode (queue, direct or dormant):
@@ -174,11 +182,10 @@ end
 # the policy's merge methods; each protection (dormant: the baseline's) is contributed
 # by at least one rule.
 # shellcheck disable=SC2016 # a jq program: $ is jq's
-CIQ_RULES_DEFS='
+CIQ_RULES_DEFS=$CIQ_QUEUE_PINS'
 def missing($what): "\($what) is missing from the rules response";
 def rules_list: type == "array" and all(.[]; type == "object" and (.type | type) == "string");
-def queue_parameters: ["merge_method", "grouping_strategy", "max_entries_to_build", "min_entries_to_merge",
-  "max_entries_to_merge", "min_entries_to_merge_wait_minutes", "check_response_timeout_minutes"];
+def queue_parameters: queue_pins | keys_unsorted;
 def rules_missing:
   if rules_list | not then "the rules response is not a list of rules"
   else
@@ -186,7 +193,10 @@ def rules_missing:
       | (if (.parameters.required_status_checks | type) != "array"
          then missing("required_status_checks list (ruleset \($id))") else empty end),
         (if (.parameters.strict_required_status_checks_policy | type) != "boolean"
-         then missing("strict_required_status_checks_policy (ruleset \($id))") else empty end)),
+         then missing("strict_required_status_checks_policy (ruleset \($id))") else empty end),
+        (.parameters.required_status_checks | arrays | .[] | objects
+          | select(has("integration_id") and .integration_id != null and (.integration_id | type) != "number")
+          | missing("integration_id of required check \(.context | tojson) (ruleset \($id))"))),
     (.[] | select(.type == "merge_queue") | .parameters as $q
       | queue_parameters[] | . as $k
       | select(($q | type) != "object" or ($q | has($k) | not)) | missing("merge_queue \($k)")),

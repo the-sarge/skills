@@ -493,7 +493,12 @@ else
   (if has_merge_group then "others \($file): merge_group trigger" else empty end),
   (.jobs | objects | to_entries[]
     | (.key as $k | if ($names | index($k)) then "others \($file): job ID \($k) is a required check name" else empty end),
-      (if (.value | type) == "object" and (.value.name | type) == "string" and (.value.name as $n | $names | index($n))
+      (if (.value | type) != "object" or (.value | has("name") | not) then empty
+       elif (.value.name | type) != "string"
+       then "others \($file): job \(.key) name is not a plain string (\(.value.name | type)): it could report a required check name"
+       elif (.value.name | contains("${{"))
+       then "others \($file): job \(.key) name \(.value.name) is an expression: it could report a required check name"
+       elif (.value.name as $n | $names | index($n))
        then "others \($file): job \(.key) name \(.value.name) is a required check name" else empty end))
 end
 JQ
@@ -833,20 +838,25 @@ mode_parse_workflows() {
 }
 
 # MQ_VAR_JQ: the MERGE_QUEUE entries of a variables list. Actions compares variable
-# names case-insensitively.
-MQ_VAR_JQ='map(objects | select((.name | ascii_upcase?) == "MERGE_QUEUE"))'
+# names case-insensitively. An entry that is not an object with a string name makes the
+# whole list unreadable (an error), never a shorter list: dropping it could turn a
+# present variable into an absent one.
+MQ_VAR_JQ='if all(.[]; type == "object" and (.name | type) == "string")
+  then map(select((.name | ascii_upcase) == "MERGE_QUEUE")) else error("malformed") end'
 
 # mode_variables: reads the repository and organization variables (every page). Sets
 # mode_var (absent, present or unread), mode_var_value, and mode_org_var (absent,
-# present or unread). Names compare case-insensitively, as Actions does.
+# present or unread). Names compare case-insensitively, as Actions does. An unreadable
+# list (a failed page, or an entry without a string name) is indeterminate.
 mode_variables() {
   local list n
   mode_var=unread mode_var_value='' mode_org_var=unread
   gh_paginate list .variables "repos/$mq_repo/actions/variables"
   if [ "$MQ_ERR" != ok ]; then
     mode_find indeterminate "variables-$(mq_status)"
+  elif ! n=$(jq "$MQ_VAR_JQ | length" <<<"$list" 2>/dev/null); then
+    mode_find indeterminate variables-malformed
   else
-    n=$(jq "$MQ_VAR_JQ | length" <<<"$list") || mode_stop variables-malformed
     if [ "$n" = 0 ]; then
       mode_var=absent
     else
@@ -859,9 +869,12 @@ mode_variables() {
   gh_paginate list .variables "repos/$mq_repo/actions/organization-variables"
   if [ "$MQ_ERR" != ok ]; then
     mode_find indeterminate "org-variables-$(mq_status)"
+  elif ! n=$(jq "$MQ_VAR_JQ | length" <<<"$list" 2>/dev/null); then
+    mode_find indeterminate org-variables-malformed
+  elif [ "$n" = 0 ]; then
+    mode_org_var=absent
   else
-    n=$(jq "$MQ_VAR_JQ | length" <<<"$list") || mode_stop org-variables-malformed
-    if [ "$n" = 0 ]; then mode_org_var=absent; else mode_org_var=present; fi
+    mode_org_var=present
   fi
 }
 
@@ -933,12 +946,12 @@ mode_compare() {
 # mode_shape <policy-file>: mq shape on ci.yml at the pinned commit, every other
 # workflow there as --others.
 mode_shape() {
-  local out rc=0
+  local out rc
   if [ ! -f "$mode_tmp/wf/ci.yml" ]; then
     mode_find policy "shape: no .github/workflows/ci.yml"
     return 0
   fi
-  out=$( (cmd_shape "$mode_tmp/wf/ci.yml" --policy "$1" --others "$mode_tmp/wf") 2>"$mode_tmp/shape.err") || rc=$?
+  mq_capture out rc cmd_shape "$mode_tmp/wf/ci.yml" --policy "$1" --others "$mode_tmp/wf" 2>"$mode_tmp/shape.err"
   case $rc in
     0) ;;
     15) mode_find policy "shape: ${out%%$'\n'*}" ;;
@@ -1123,8 +1136,9 @@ cmd_mode() {
 # 4. The attempt's jobs (every page; none yet is pending): for each required check
 #    exactly one job, concluded success, with exactly one step Task (success) and one
 #    step Placeholder (skipped), and in ci-required for merge_group exactly one step
-#    each of Workflow contract and Queue policy (success). Other jobs are shape's to
-#    judge (a lane the executed revision's policy adds).
+#    each of Workflow contract and Queue policy (success); a named step without a
+#    conclusion is pending, never a mismatch. Other jobs are shape's to judge (a lane
+#    the executed revision's policy adds).
 # 5. `mq shape` on ci.yml at the executed revision, its other workflows as --others: a
 #    masked failure records success in the jobs API, so shape is what refuses it.
 # Steps 1 and 2 stop at their first mismatch; steps 3-5 report every mismatch.
@@ -1447,30 +1461,33 @@ ev_policy() {
 
 # The jobs predicate (step 4). Input: the jobs. Arguments: $checks (null when no usable
 # base policy names them: completeness only), $event. Output: one line per finding,
-# "pending <detail>" first, then "mismatch <detail>". A job that is not a required check
-# is not judged here (R28): a queue entry that adds a lane verifies its required checks
-# against the base policy, and shape at the executed revision holds every job to that
-# revision's policy.
+# every "pending <detail>" first, then "mismatch <detail>". A step of a completed job
+# without a conclusion (null or absent) lags the job: pending, never a mismatch. A job
+# that is not a required check is not judged here (R28): a queue entry that adds a lane
+# verifies its required checks against the base policy, and shape at the executed
+# revision holds every job to that revision's policy.
 IFS= read -r -d '' MQ_JOBS_JQ <<'JQ' || true
 def steps($j; $n): [$j.steps[] | select(.name == $n)];
 def step($j; $n; $want):
   steps($j; $n) as $s
   | if ($s | length) == 0 then "mismatch job \($j.name): step \($n) missing"
     elif ($s | length) > 1 then "mismatch job \($j.name): step \($n) appears \($s | length) times"
-    elif $s[0].conclusion != $want then "mismatch job \($j.name): step \($n) \($s[0].conclusion // "without a conclusion"), want \($want)"
+    elif $s[0].conclusion == null then "pending job \($j.name): step \($n) has no conclusion"
+    elif $s[0].conclusion != $want then "mismatch job \($j.name): step \($n) \($s[0].conclusion), want \($want)"
     else empty end;
-(.[] | select(.status != "completed") | "pending job \(.name) \(.status)"),
-(.[] | select(.status == "completed" and (.completed_at | type) != "string") | "pending job \(.name) has no completion time"),
-(. as $jobs | ($checks // [])[] as $c | [$jobs[] | select(.name == $c)] as $m
-  | if ($m | length) == 0 then "mismatch job \($c) missing"
-    elif ($m | length) > 1 then "mismatch job \($c) appears \($m | length) times"
-    elif $m[0].conclusion == "skipped" then "mismatch job \($c) skipped"
-    elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
-    else $m[0] as $j
-      | step($j; "Task"; "success"), step($j; "Placeholder"; "skipped"),
-        (if $event == "merge_group" and $c == "ci-required"
-         then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success") else empty end)
-    end)
+[(.[] | select(.status != "completed") | "pending job \(.name) \(.status)"),
+ (.[] | select(.status == "completed" and (.completed_at | type) != "string") | "pending job \(.name) has no completion time"),
+ (. as $jobs | ($checks // [])[] as $c | [$jobs[] | select(.name == $c)] as $m
+   | if ($m | length) == 0 then "mismatch job \($c) missing"
+     elif ($m | length) > 1 then "mismatch job \($c) appears \($m | length) times"
+     elif $m[0].conclusion == "skipped" then "mismatch job \($c) skipped"
+     elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
+     else $m[0] as $j
+       | step($j; "Task"; "success"), step($j; "Placeholder"; "skipped"),
+         (if $event == "merge_group" and $c == "ci-required"
+          then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success") else empty end)
+     end)]
+| (map(select(startswith("pending "))) + map(select(startswith("pending ") | not)))[]
 JQ
 
 # ev_jobs <checks-json or null>: step 4; with null only completeness is judged.
@@ -1598,7 +1615,7 @@ cmd_evidence() {
   if [ ! -f "$ev_tmp/head/wf/ci.yml" ]; then
     ev_mismatch "no .github/workflows/ci.yml at head $ev_sha"
   elif [ -n "$head_pol" ]; then
-    out=$( (cmd_shape "$ev_tmp/head/wf/ci.yml" --policy "$head_pol" --others "$ev_tmp/head/wf") 2>"$ev_tmp/shape.err") || rc=$?
+    mq_capture out rc cmd_shape "$ev_tmp/head/wf/ci.yml" --policy "$head_pol" --others "$ev_tmp/head/wf" 2>"$ev_tmp/shape.err"
     case $rc in
       0) ;;
       15) while IFS= read -r line; do [ -z "$line" ] || ev_mismatch "shape: $line"; done <<<"$out" ;;
@@ -1636,7 +1653,11 @@ MQ_SHA_RE='^[0-9a-f]{40}$'
 MQ_ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 
 # mq_capture <out-var> <rc-var> <function> [args...]: runs the function in a subshell
-# with errexit on (a `||` context would turn it off in bash 4+) and captures stdout.
+# with errexit on and captures its stdout and exit status. Run the function through this,
+# never as `out=$(f) || rc=$?`: a `||` operand turns errexit off inside f under bash 4.4
+# and later. Call mq_capture itself as a plain statement for the same reason: when its
+# caller is an operand of `||`, `&&` or an `if` or `while` condition, bash 4.4 and later
+# ignore errexit in everything it runs, the `set -e` below included.
 mq_capture() {
   local _mc_out=$1 _mc_rcv=$2 _mc_v _mc_rc
   shift 2
@@ -2227,14 +2248,26 @@ enq_poll() {
   fi
   gh_paginate body .jobs "repos/$mq_repo/actions/runs/$id/attempts/$attempt/jobs"
   if [ "$MQ_ERR" != ok ]; then mq_read_detail="jobs-$(mq_status)"; return 0; fi
-  # Every required lane: exactly one job, with exactly one Placeholder step.
+  # Every required lane: exactly one job, with exactly one Placeholder step. A lane
+  # without its job, or a job without a Task and a Placeholder step that each have a
+  # conclusion, lags the completed run (the jobs list is published after it): pending,
+  # never a refusal. A job or step entry the filter cannot read makes the list
+  # unreadable, never shorter.
   if ! verdict=$(jq -r --argjson checks "$enq_checks" '
-    if type == "array" and all(.[]; type == "object" and (.name | type) == "string" and (.steps | type) == "array")
+    if type == "array" and all(.[]; type == "object" and (.name | type) == "string" and (.steps | type) == "array"
+        and all(.steps[]; type == "object" and (.name | type) == "string"))
     then . as $jobs
       | [$checks[] as $c | [$jobs[] | select(.name == $c)]
-         | if length != 1 then "missing"
-           else [.[0].steps[] | select(.name == "Placeholder")] | if length != 1 then "missing" else .[0].conclusion end end]
-      | if all(. == "success") then "green" elif all(. == "skipped") then "full" else "bad" end
+         | if length == 0 then "lagging"
+           elif length > 1 then "duplicate"
+           else .[0].steps as $s
+             | [$s[] | select(.name == "Task")] as $t | [$s[] | select(.name == "Placeholder")] as $p
+             | if ($t | length) == 0 or ($p | length) == 0 or any($t[], $p[]; .conclusion == null) then "lagging"
+               elif ($p | length) > 1 then "duplicate"
+               else $p[0].conclusion end
+           end]
+      | if any(. == "lagging") then "lagging"
+        elif all(. == "success") then "green" elif all(. == "skipped") then "full" else "bad" end
     else error("malformed") end' <<<"$body" 2>/dev/null); then
     mq_read_detail=jobs-malformed
     return 0
@@ -2243,6 +2276,10 @@ enq_poll() {
     full:*) enq_fail 15 "re-ready: run $id on $enq_head ran the lanes in full (Placeholder skipped); convert to draft and ready again" ;;
     green:success)
       enq_poll_state=green enq_run_id=$id
+      return 0
+      ;;
+    lagging:success)
+      enq_poll_state=pending
       return 0
       ;;
     *:cancelled) enq_fail 15 "placeholder-cancelled: run $id" ;;
@@ -2310,7 +2347,7 @@ enq_retry_rule() {
 }
 
 # Step 5: the pre-jump snapshot ------------------------------------------------------------
-# enq_queue_entries <out-var>: the target's queue entries as [{id, head}] (head null
+# enq_queue_entries <out-var>: the target's queue entries as [{id, head, pr}] (head null
 # until built); returns 1 with mq_read_detail when unreadable.
 enq_queue_entries() {
   local _qe_body _qe_r
@@ -2318,8 +2355,9 @@ enq_queue_entries() {
     -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -f "branch=$enq_target"
   if [ "$MQ_ERR" != ok ]; then mq_read_detail="queue-$(mq_status)"; return 1; fi
   if ! _qe_r=$(jq -c 'if all(.[]; type == "object" and (.id | type) == "string"
-      and (.headCommit == null or (.headCommit.oid | type) == "string"))
-    then map({id, head: .headCommit.oid?}) else error("malformed") end' <<<"$_qe_body" 2>/dev/null); then
+      and (.headCommit == null or (.headCommit.oid | type) == "string")
+      and (.pullRequest.number? | type) == "number")
+    then map({id, head: .headCommit.oid?, pr: .pullRequest.number}) else error("malformed") end' <<<"$_qe_body" 2>/dev/null); then
     mq_read_detail=queue-malformed
     return 1
   fi
@@ -2328,14 +2366,18 @@ enq_queue_entries() {
 
 # mq_unfinished_group_runs <out-var> <target>: the ci.yml merge_group runs of the
 # target's queue refs (decision 6's filter, mq_queue_run, any PR) in every unfinished
-# status (in_progress, queued, waiting, requested, pending; every page), unique by ID.
-# Shared by the jump snapshot and mq status. An entry without a field the filter reads
-# makes the list unreadable, never shorter: returns 1 with mq_read_detail
-# (group-runs-<status>-<http>, group-runs-<status>-malformed or group-runs-malformed).
+# status (every page), unique by ID. Shared by the jump snapshot and mq status. An entry
+# without a field the filter reads makes the list unreadable, never shorter: returns 1
+# with mq_read_detail (group-runs-<status>-<http>, group-runs-<status>-malformed or
+# group-runs-malformed).
+# The per-status reads are no snapshot, so they go in lifecycle order (requested,
+# waiting, pending, queued, in_progress): a run that moves forward between two reads
+# moves into a status read later, and is listed by one of them. In any other order a run
+# picked up by a runner between the queued and the in_progress read would be in neither.
 mq_unfinished_group_runs() {
   local _ur_out=$1 _ur_runs='[]' _ur_body _ur_status _ur_r
   printf -v "$_ur_out" '%s' ''
-  for _ur_status in in_progress queued waiting requested pending; do
+  for _ur_status in requested waiting pending queued in_progress; do
     gh_paginate _ur_body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&status=$_ur_status"
     if [ "$MQ_ERR" != ok ]; then
       mq_read_detail="group-runs-$_ur_status-$(mq_status)"
@@ -2357,13 +2399,15 @@ mq_unfinished_group_runs() {
   printf -v "$_ur_out" '%s' "$_ur_r"
 }
 
-# The snapshot's runs (decision 6): mq_unfinished_group_runs of the target.
+# The snapshot's runs (decision 6): mq_unfinished_group_runs of the target, each with
+# the PR number its queue ref names.
 enq_snapshot() {
   local entries runs
   enq_queue_entries entries || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
   mq_unfinished_group_runs runs "$enq_target" || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
-  enq_snap=$(jq -cn --argjson e "$entries" --argjson r "$runs" --arg at "$(mq_iso)" \
-    '{taken_at: $at, entries: $e, runs: [$r[] | {id, head_sha}]}') || die 2 "enqueue: internal error: snapshot"
+  enq_snap=$(jq -cn --argjson e "$entries" --argjson r "$runs" --arg at "$(mq_iso)" '{taken_at: $at, entries: $e,
+    runs: [$r[] | {id, head_sha, pr: (.head_branch | capture("/pr-(?<n>[1-9][0-9]*)-[0-9a-f]{40}$").n | tonumber)}]}') ||
+    die 2 "enqueue: internal error: snapshot"
 }
 
 # Step 6: the final reads -------------------------------------------------------------------
@@ -2516,13 +2560,14 @@ enq_cleanup_guarded() {
 }
 
 # enq_cleanup: decision 6 (b) on the persisted snapshot: a snapshot run is cancelled only
-# when the entry whose non-null headCommit it ran on now reads a different non-null
-# headCommit. Rounds every 120 s until every snapshot run is cancelled or completed, at
-# most 30 minutes from the first round (persisted, so a resume keeps the bound); the
-# runs left go to the result detail for the owner. Admission never depends on it.
+# when the entry whose non-null headCommit it ran on, and whose PR its queue ref names,
+# now reads a different non-null headCommit. Rounds every 120 s until every snapshot run
+# is cancelled or completed, at most 30 minutes from the first round (persisted, so a
+# resume keeps the bound); the runs left go to the result detail for the owner.
+# Admission never depends on it.
 enq_cleanup() {
   local snap="$enq_dir/snapshot-$enq_op.json" prog="$enq_dir/cleanup-$enq_op.json" state start pending id
-  local entries body status head proof_entry now_head left
+  local entries body status head run_pr proof_entry now_head left
   [ -f "$snap" ] || die 2 "enqueue: snapshot-$enq_op.json is missing"
   if [ -f "$prog" ]; then
     state=$(jq -c 'if type == "object" and (.started | type) == "number" then . else error("schema") end' "$prog" 2>/dev/null) ||
@@ -2547,7 +2592,10 @@ enq_cleanup() {
       fi
       [ -n "$entries" ] || continue
       head=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .head_sha' "$snap")
-      proof_entry=$(jq -r --arg h "$head" '[.entries[] | select(.head == $h)] | if length == 1 then .[0].id else "" end' "$snap")
+      run_pr=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .pr | numbers | tostring' "$snap")
+      [ -n "$run_pr" ] || continue
+      proof_entry=$(jq -r --arg h "$head" --argjson pr "$run_pr" \
+        '[.entries[] | select(.head == $h and .pr == $pr)] | if length == 1 then .[0].id else "" end' "$snap")
       [ -n "$proof_entry" ] || continue
       now_head=$(jq -r --arg e "$proof_entry" '[.[] | select(.id == $e)] | if length == 1 then (.[0].head // "") else "" end' <<<"$entries")
       if [ -n "$now_head" ] && [ "$now_head" != "$head" ]; then
@@ -3126,7 +3174,9 @@ wt_merged() {
   wt_update '.landed_sha = $l' --arg l "$wt_p_merge"
   [ "$wt_p_merge" = "$g" ] || wt_finish 13 "group sha $g differs from landed $wt_p_merge"
   wt_credit "$g" "$mat" || return 0
-  wt_evidence "$g" || return 0
+  # A plain statement, not a `||` operand: it runs evidence through mq_capture.
+  wt_evidence "$g"
+  [ "$mq_verdict" != incomplete ] || return 0
   wt_ancestry "$wt_p_merge" || return 0
   wt_finish 0 "merged: group $g landed on $wt_base; run $wt_run_id attempt 1 verified"
 }
@@ -3255,11 +3305,13 @@ wt_credit() {
     | .group_base = $b' --arg id "$id" --arg u "$url" --arg b "${branch##*-}"
 }
 
-# wt_evidence <group>: `mq evidence` on the credited attempt (mq_evidence_check).
+# wt_evidence <group>: `mq evidence` on the credited attempt (mq_evidence_check). Ends
+# 13 when unverified; when incomplete it sets wt_detail and returns 0 (the caller reads
+# mq_verdict), so that it runs as a plain statement (mq_capture).
 wt_evidence() {
   mq_evidence_check "$wt_run_id" "$1" "$wt_pr" "$wt_base"
   case $mq_verdict in
-    incomplete) wt_detail=$mq_verdict_detail; return 1 ;;
+    incomplete) wt_detail=$mq_verdict_detail ;;
     unverified) wt_finish 13 "$mq_verdict_detail" ;;
   esac
 }

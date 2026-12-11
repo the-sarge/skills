@@ -998,6 +998,25 @@ mrun mode_org_variable_later_page_value 3 '^hold: value org-variable$'
 mnew mode_value_uppercase queue
 mjq mode_value_uppercase variables.json '.variables[0].value = "ON"'
 mrun mode_value_uppercase 3 '^hold: value variable-not-on$'
+# An entry the name filter cannot read (no string name, or not an object) makes the list
+# unreadable: dropping it could turn a present variable into an absent one. Repository
+# list in the direct state (else direct variant), organization list in the queue state
+# (else queue).
+for shape in no-name null-name not-object; do
+  case $shape in
+    no-name) entry='{"value": "on"}' ;;
+    null-name) entry='{"name": null, "value": "on"}' ;;
+    not-object) entry='"MERGE_QUEUE"' ;;
+  esac
+  n="mode_variable_entry_malformed_indeterminate/repo-$shape"
+  mnew "$n" direct
+  mjq "$n" variables.json ".total_count = 1 | .variables = [$entry]"
+  mrun "$n" 3 '^hold: indeterminate variables-malformed$'
+  n="mode_variable_entry_malformed_indeterminate/org-$shape"
+  mnew "$n" queue
+  mjq "$n" org-variables.json ".total_count = 1 | .variables = [$entry]"
+  mrun "$n" 3 '^hold: indeterminate org-variables-malformed$'
+done
 mnew mode_value_off_transition_state queue
 mjq mode_value_off_transition_state variables.json '.variables[0].value = "off"'
 mrun mode_value_off_transition_state 3 '^hold: value variable-not-on$'
@@ -1452,7 +1471,7 @@ enew evidence_open_prs_entry_without_head_repo_20 direct
 mjq evidence_open_prs_entry_without_head_repo_20 open-prs.json '. + [.[0] | .number = 8 | .head.repo = null]'
 mdrop evidence_open_prs_entry_without_head_repo_20 timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
 erun evidence_open_prs_entry_without_head_repo_20 20 '^unreadable: open-pulls-malformed$'
-for field in path head_branch head_repository created_at; do
+for field in path event head_sha head_branch head_repository created_at; do
   enew "evidence_runs_entry_missing_field_20/$field" direct
   mjq "evidence_runs_entry_missing_field_20/$field" runs.json ".total_count = 2 | .workflow_runs += [.workflow_runs[0] | .id = 48714803012 | del(.$field)]"
   mdrop "evidence_runs_entry_missing_field_20/$field" branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
@@ -1622,6 +1641,19 @@ erun evidence_jobs_not_yet_published_20 20 '^pending: jobs not yet published$'
 enew evidence_job_in_progress_20 group
 mjq evidence_job_in_progress_20 jobs.json "$(ejob ci-desktop-web '.status = "in_progress" | .conclusion = null | .completed_at = null')"
 erun evidence_job_in_progress_20 20 '^pending: job ci-desktop-web in_progress$'
+# A completed job's step without a conclusion (null or absent) lags: pending (20), never a
+# mismatch, and it outranks another lane's mismatch.
+n=evidence_step_conclusion_null_pending_20
+enew "$n/null" group
+mjq "$n/null" jobs.json "$(ejob ci-desktop-web '.steps |= map(if .name == "Task" then .conclusion = null else . end)')"
+erun "$n/null" 20 '^pending: job ci-desktop-web: step Task has no conclusion$'
+enew "$n/absent" group
+mjq "$n/absent" jobs.json "$(ejob ci-desktop-web '.steps |= map(if .name == "Placeholder" then del(.conclusion) else . end)')"
+erun "$n/absent" 20 '^pending: job ci-desktop-web: step Placeholder has no conclusion$'
+enew "$n/with-mismatch" group
+mjq "$n/with-mismatch" jobs.json "$(ejob ci-desktop-web '.steps |= map(if .name == "Task" then .conclusion = null else . end)')"
+mjq "$n/with-mismatch" jobs.json "$(ejob ci-native-windows '.conclusion = "failure"')"
+erun "$n/with-mismatch" 20 '^pending: job ci-desktop-web: step Task has no conclusion$'
 enew evidence_jobs_later_page group
 d=$(mdir evidence_jobs_later_page)
 jq '.jobs |= .[0:4]' "$d/jobs.json" >"$d/jobs-p1.json"
@@ -1995,6 +2027,32 @@ qrun enqueue_waits_post_ready 0 "$ok_handle"
 assert_calls enqueue_waits_post_ready '^sleep 120$' 1
 assert_calls enqueue_waits_post_ready '^sleep' 1
 one_mutation enqueue_waits_post_ready
+
+# A completed, successful post-ready run whose jobs list lags (empty, missing a lane, a
+# required job without its Placeholder step, or that step without a conclusion) is
+# pending: the wait keeps polling, and nothing is persisted as a refusal.
+n=enqueue_jobs_list_lagging_keeps_polling
+qnew "$n" send
+d=$(mdir "$n")
+jq '.total_count = 0 | .jobs = []' "$d/jobs.json" >"$d/jobs-empty.json"
+jq '.jobs |= .[0:3] | .total_count = 3' "$d/jobs.json" >"$d/jobs-partial.json"
+jq "$(ejob ci-desktop-web '.steps |= map(select(.name != "Placeholder"))')" "$d/jobs.json" >"$d/jobs-no-placeholder.json"
+jq "$(ejob ci-desktop-web '.steps |= map(if .name == "Task" then .conclusion = null else . end)')" "$d/jobs.json" \
+  >"$d/jobs-task-no-conclusion.json"
+jq "$(ejob ci-desktop-web '.steps |= map(if .name == "Placeholder" then .conclusion = null else . end)')" "$d/jobs.json" \
+  >"$d/jobs-null-conclusion.json"
+mresp "$n" pr.2 'pr.json*6'
+mresp "$n" tl.1 'timeline.json*6'
+mresp "$n" runs 'runs.json*6'
+mresp "$n" jobs jobs-empty.json
+for f in jobs-partial jobs-no-placeholder jobs-task-no-conclusion jobs-null-conclusion jobs; do
+  madd "$n" "$f.later" "$(qkey jobs | cut -f1)" "$f.json"
+done
+qrun "$n" 0 "$ok_handle"
+assert_calls "$n" '^sleep 120$' 5
+assert_calls "$n" '^sleep' 5
+one_mutation "$n"
+qintent "$n" '.state == "accepted"'
 
 qnew enqueue_old_green_from_previous_cycle_ignored send
 qtl enqueue_old_green_from_previous_cycle_ignored timeline.json '. + [{__typename: "ConvertToDraftEvent", createdAt: "2026-12-11T04:37:00Z"},
@@ -2524,6 +2582,23 @@ assert_order jump_cancels_only_proven_obsolete 'status=queued' 'enqueuePullReque
 assert_order jump_cancels_only_proven_obsolete 'enqueuePullRequest' 'cancel'
 qresult jump_cancels_only_proven_obsolete ".exit == 0 and (.detail | test(\"cancelled $R1\")) and (.detail | test(\"left for the owner: none\"))"
 
+# Ownership needs the PR in the run's ref too (decision 6): R1 runs on entry 0's old
+# commit, but its ref names PR 5, not entry 0's PR 3, so the rebuilt entry proves nothing
+# about it and it is never cancelled (it finishes on its own in round 2).
+n=jump_cleanup_same_head_other_pr_not_cancelled
+jump_world "$n"
+mjq "$n" mg-runs.json '.workflow_runs[0].head_branch = "gh-readonly-queue/main/pr-5-1111111111111111111111111111111111111111"'
+jq '.status = "completed" | .conclusion = "success"' "$(mdir "$n")/run-r1.json" >"$(mdir "$n")/run-r1-done.json"
+madd "$n" c.queue1 "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd "$n" c.r1 "$(qrunread $R1)" run-r1.json
+madd "$n" c.r2 "$(qrunread $R2)" run-r2-done.json
+madd "$n" c.queue2 "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd "$n" c.r1b "$(qrunread $R1)" run-r1-done.json
+qrun "$n" 0 "$ok_handle"
+assert_calls "$n" 'cancel' 0
+assert_calls "$n" '^sleep 120$' 1
+qresult "$n" '.exit == 0 and (.detail | test("cancelled none")) and (.detail | test("left for the owner: none"))'
+
 # Never proven obsolete within 30 minutes: 16 rounds, 15 sleeps, R1 left for the owner.
 jump_world enqueue_jump_cleanup_bounded
 mjq enqueue_jump_cleanup_bounded mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
@@ -2570,6 +2645,33 @@ qrun jump_snapshot_owns_target_queue_runs 0 "$ok_handle"
 assert_calls jump_snapshot_owns_target_queue_runs 'runs/4870000010[34]' 0
 assert_calls jump_snapshot_owns_target_queue_runs "$(qcancel $R1)\$" 1
 assert_calls jump_snapshot_owns_target_queue_runs 'status=(in_progress|queued|waiting|requested|pending)&' 5
+
+# The unfinished-run reads are one read per status, not a snapshot: a run that a runner
+# picks up (queued, then in_progress) between two reads is still listed, wherever the
+# move falls. A world-model gh (a shell function ahead of the fake) answers each status
+# read from the run's status at that read: queued through read K, in_progress after.
+for k in 0 1 2 3 4 5; do
+  run_scenario -s -E "MQ_T_MOVE_AFTER=$k" "unfinished_runs_queued_to_in_progress_listed/after-read-$k" 0 '^48700000301$' -- '
+    reads=0
+    gh() {
+      local st=queued body="{\"total_count\": 0, \"workflow_runs\": []}"
+      case "$*" in *"event=merge_group&status="*) ;; *) return 97 ;; esac
+      reads=$((reads + 1))
+      [ "$reads" -le "$MQ_T_MOVE_AFTER" ] || st=in_progress
+      case "$*" in
+        *"status=$st&"*)
+          body="{\"total_count\": 1, \"workflow_runs\": [{\"id\": 48700000301, \"path\": \".github/workflows/ci.yml\",
+            \"event\": \"merge_group\", \"status\": \"$st\", \"head_sha\": \"cccccccccccccccccccccccccccccccccccccccc\",
+            \"head_branch\": \"gh-readonly-queue/main/pr-7-1111111111111111111111111111111111111111\"}]}"
+          ;;
+      esac
+      printf "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n%s\n" "$body"
+    }
+    mq_repo=o/r
+    mq_unfinished_group_runs runs main || { echo "unreadable: $mq_read_detail"; exit 3; }
+    jq -r ".[].id" <<<"$runs"'
+  assert_out_lines "unfinished_runs_queued_to_in_progress_listed/after-read-$k" 1
+done
 
 # A cleanup fault (here an unreadable progress file left by an earlier run) never
 # overwrites the admitted 0 result: the fault goes to the detail.
@@ -3570,11 +3672,11 @@ wrun -e 'unreadable: queue of main \(malformed\)' "$n/queue-malformed" 20 '^$'
 snew "$n/runs-later-page"
 mresp "$n/runs-later-page" waiting 'mg-waiting.json+next'
 madd "$n/runs-later-page" waiting2 "api repos/o/r/$S_RUNS=waiting&per_page=100&page=2" 500
-mdrop "$n/runs-later-page" requested pending
+mdrop "$n/runs-later-page" pending queued in_progress
 wrun -e 'unreadable: merge_group runs \(group-runs-waiting-500\)' "$n/runs-later-page" 20 '^$'
 snew "$n/runs-forbidden"
+# The reads go in lifecycle order (requested ... in_progress), so in_progress is the last.
 mresp "$n/runs-forbidden" in_progress 403
-mdrop "$n/runs-forbidden" queued waiting requested pending
 wrun -e 'group-runs-in_progress-403' "$n/runs-forbidden" 20 '^$'
 snew "$n/timeline"
 mjq "$n/timeline" queue.json '.data.repository.mergeQueue.entries.nodes = []'

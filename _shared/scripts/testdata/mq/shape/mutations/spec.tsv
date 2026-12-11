@@ -106,3 +106,7 @@ other_workflow_merge_group	others	-	others other_workflow_merge_group.others.yml
 other_workflow_job_id_ci_required	others	-	others other_workflow_job_id_ci_required.others.yml: job ID ci-required is a required check name
 # other_workflow_job_name_ci_native_windows: another workflow reports a required check by display name
 other_workflow_job_name_ci_native_windows	others	-	others other_workflow_job_name_ci_native_windows.others.yml: job lint name ci-native-windows is a required check name
+# other_workflow_job_name_expression: another workflow names a job with an expression, which could evaluate to a required check name
+other_workflow_job_name_expression	others	-	others other_workflow_job_name_expression.others.yml: job lint name ${{ matrix.lane }} is an expression: it could report a required check name
+# other_workflow_job_name_not_string: another workflow names a job with a non-string value, which mq cannot compare with the required check names
+other_workflow_job_name_not_string	others	-	others other_workflow_job_name_not_string.others.yml: job lint name is not a plain string (array): it could report a required check name
