@@ -2917,6 +2917,8 @@ cmd_enqueue() {
   root=$(mq_state_root)
   for f in "$root"/*/*/*/intent-"$enq_op".json; do
     if [ -e "$f" ] && [ "$f" != "$enq_intent" ]; then
+      # Positively another request's op: a fresh op recovers, as at the binding.
+      enq_exit_recovery=new-op
       die 2 "enqueue: op $enq_op already names another request (${f#"$root"/})"
     fi
   done

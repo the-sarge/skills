@@ -2703,6 +2703,10 @@ scenario_run -E MQ_TEST_KILL_AT=after-prepared 137 '^$' -- enqueue "${Q_ARGV[@]}
 scenario_run -e "^mq: enqueue: op $Q_OP already names another request" 2 '^$' -- \
   enqueue 7 --op "$Q_OP" --head dddddddddddddddddddddddddddddddddddddddd --assessed-base "$E_BASE" --result result.json --repo o/r
 scenario_end
+# The op is definitively another request's: a fresh op recovers, as for the atomic
+# binding (C-005); nothing was sent.
+assert_json enqueue_op_reused_for_other_head_2 cwd/result.json '.exit == 2 and .outcome == "error" and .recovery == "new-op"'
+no_mutation enqueue_op_reused_for_other_head_2
 
 # Two distinct requests with one op both pass the scan before either writes an intent:
 # the atomic binding at the state root lets one send and ends the other 2 (C-017). The
