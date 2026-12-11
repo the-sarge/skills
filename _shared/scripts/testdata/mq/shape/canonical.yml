@@ -1,5 +1,6 @@
 # Canonical merge-queue variant of ci.yml for `mq shape` (GridCast's lanes and setup as of
-# origin/main ca36b4fbc). Every file in mutations/ changes one thing in this file or its policy.
+# origin/main ca36b4fbc). Each row of mutations/spec.tsv changes one thing in this file or its
+# policy; materialize.sh writes the mutated files.
 name: ci
 on:
   pull_request:

@@ -362,34 +362,76 @@ cp "$canonical" "$t/wf-clean/ci.yml"
 printf 'name: nightly\non:\n  schedule:\n    - cron: "0 3 * * *"\njobs:\n  fuzz:\n    name: fuzz\n    runs-on: ubuntu-latest\n    steps:\n      - run: task nightly\n' >"$t/wf-clean/nightly.yaml"
 run_scenario shape_canonical_with_others_ok 0 '^$' -- shape "$t/wf-clean/ci.yml" --policy "$example" --others "$t/wf-clean"
 
-# The shared mutation corpus (GridCast's validator copies it): every file is listed in
-# expect.tsv with the start of a deviation line mq shape must print for it, and exits 15.
+# The shared mutation corpus (GridCast's validator runs the same materializer): one
+# spec row per mutation; materialize.sh writes the files and expect.tsv, each file
+# listed with the start of a deviation line mq shape must print for it (exit 15).
+corpus="$t/corpus"
+if ! "$BASH" "$shape/materialize.sh" "$corpus" >"$t/materialize.out" 2>&1; then
+  not_ok "shape corpus: materialize.sh failed" "$t/materialize.out"
+fi
+# Deterministic: a second run writes the same bytes.
+"$BASH" "$shape/materialize.sh" "$t/corpus-again" >/dev/null 2>&1 || true
+if diff -r "$corpus" "$t/corpus-again" >"$t/materialize.diff" 2>&1; then
+  ok "shape corpus: materialize.sh is deterministic"
+else
+  not_ok "shape corpus: materialize.sh output differs between runs" "$t/materialize.diff"
+fi
+# The corpus directory holds the spec and only the standalone files the spec names.
 while IFS= read -r f; do
   f=${f##*/}
-  [ "$f" = expect.tsv ] && continue
-  if ! grep -qxF -- "$f" < <(cut -f1 "$mutations/expect.tsv"); then not_ok "shape corpus: $f is not listed in expect.tsv"; fi
+  [ "$f" = spec.tsv ] && continue
+  if ! grep -qxF -- "$f" < <(cut -f1 "$corpus/expect.tsv"); then not_ok "shape corpus: mutations/$f is not named in spec.tsv"; fi
 done < <(find "$mutations" -type f | LC_ALL=C sort)
+canonical_json=$(yq -o=json -I=0 'explode(.)' "$canonical")
+example_json=$(jq -cS . "$example")
+unchanged() { # <materialized file>: succeeds when it parses equal to its base (a no-op)
+  case $1 in
+    *.others.yml) return 1 ;;
+    *.policy.json) [ "$(jq -cS . "$1")" = "$example_json" ] ;;
+    *) [ "$(yq -o=json -I=0 'explode(.)' "$1")" = "$canonical_json" ] ;;
+  esac
+}
 while IFS=$'\t' read -r f line; do
-  case $f in '' | '#'*) continue ;; esac
   name=${f%%.*}
-  [ -f "$mutations/$f" ] || { not_ok "shape corpus: expect.tsv lists missing file $f"; continue; }
+  [ -f "$corpus/$f" ] || { not_ok "shape corpus: expect.tsv lists missing file $f"; continue; }
   case $f in
     *.others.yml)
       mkdir -p "$t/others/$name"
       cp "$canonical" "$t/others/$name/ci.yml"
-      cp "$mutations/$f" "$t/others/$name/$f"
+      cp "$corpus/$f" "$t/others/$name/$f"
       set -- shape "$t/others/$name/ci.yml" --policy "$example" --others "$t/others/$name"
       ;;
-    *.policy.json) set -- shape "$canonical" --policy "$mutations/$f" ;;
-    *.yml) set -- shape "$mutations/$f" --policy "$example" ;;
+    *.policy.json)
+      set -- shape "$canonical" --policy "$corpus/$f"
+      ;;
+    *.yml)
+      set -- shape "$corpus/$f" --policy "$example"
+      ;;
     *) harness_bug "shape corpus: unknown mutation kind $f" ;;
   esac
+  # An expression that silently changes nothing fails here, whatever mq prints.
+  if unchanged "$corpus/$f"; then not_ok "shape corpus: $f is unchanged from its base"; fi
   re="^$(ere_quote "$line")"
   # The quoted pattern must match its own line and be more than an anchor.
   if [ "$re" = '^' ] || ! grep -Eq -- "$re" <<<"$line"; then harness_bug "shape corpus: cannot quote: $line"; fi
   run_scenario "shape_$name" 15 "$re" -- "$@"
-done <"$mutations/expect.tsv"
+done <"$corpus/expect.tsv"
 set --
+[ "$(wc -l <"$corpus/expect.tsv")" -ge 50 ] || not_ok "shape corpus: fewer than 50 mutations materialized"
+# The no-op check works: a copy of the corpus directory whose spec has one row that
+# changes nothing (and one that edits a key canonical.yml lacks, leaving it unchanged).
+mkdir -p "$t/noop/shape/mutations"
+cp "$shape/materialize.sh" "$shape/canonical.yml" "$t/noop/shape/"
+cp "$example" "$t/noop/policy.example.json"
+printf 'noop\tyml\t.\tworkflow: x\nnoop_del\tyml\tdel(.jobs.nope)\tworkflow: x\nnoop_policy\tpolicy\t.version = 1\tpolicy: x\n' \
+  >"$t/noop/shape/mutations/spec.tsv"
+if "$BASH" "$t/noop/shape/materialize.sh" "$t/noop/out" >/dev/null 2>&1 &&
+  unchanged "$t/noop/out/noop.yml" && unchanged "$t/noop/out/noop_del.yml" && unchanged "$t/noop/out/noop_policy.policy.json" &&
+  ! unchanged "$corpus/job_needs.yml"; then
+  ok "shape corpus: a no-op expression is detected"
+else
+  not_ok "shape corpus: a no-op expression is not detected"
+fi
 
 # Only jq and yq (plus the coreutils mq uses) are needed: no gh, no git.
 mkdir -p "$t/path-shape" "$t/path-shape-no-yq"
