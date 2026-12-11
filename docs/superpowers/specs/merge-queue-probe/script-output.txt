@@ -1,5 +1,5 @@
 # Command and error output from the probe scripts (selected)
-remote: error: GH006: Protected branch update failed for refs/heads/s2-push.        
+remote: error: GH006: Protected branch update failed for refs/heads/s2-push.
 --
 To github.com:GridCastIO/merge-queue-probe.git
  ! [remote rejected] s2-push -> s2-push (protected branch hook declined)
