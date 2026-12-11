@@ -548,6 +548,18 @@ if "$BASH" "$t/noop/shape/materialize.sh" "$t/noop/out" >/dev/null 2>&1 &&
 else
   not_ok "shape corpus: a no-op expression is not detected"
 fi
+# A materializer diagnostic is its message only, the exit status apart.
+mkdir -p "$t/badspec/shape/mutations"
+cp "$shape/materialize.sh" "$shape/canonical.yml" "$t/badspec/shape/"
+cp "$example" "$t/badspec/policy.example.json"
+printf '# a comment\nBad-Name\tyml\t.\tworkflow: x\n' >"$t/badspec/shape/mutations/spec.tsv"
+mrc=0
+"$BASH" "$t/badspec/shape/materialize.sh" "$t/badspec/out" >/dev/null 2>"$t/badspec/err" || mrc=$?
+if [ "$mrc" = 1 ] && [ "$(cat "$t/badspec/err")" = 'materialize.sh: spec line 2: bad name Bad-Name' ]; then
+  ok "shape corpus: a materializer diagnostic is its message only"
+else
+  not_ok "shape corpus: materializer diagnostic (exit $mrc)" "$t/badspec/err"
+fi
 
 # Only jq and yq (plus the coreutils mq uses) are needed: no gh, no git.
 mkdir -p "$t/path-shape" "$t/path-shape-no-yq"
@@ -3670,7 +3682,6 @@ sadd_run "$n" queued "$R_X" 7 "$W_X"
 mjq "$n" mg-queued.json '.workflow_runs[0].path = ".github/workflows/other.yml"'
 wrun "$n" 0 "$S_HDR"
 assert_out_lines "$n" 2
-# A branch without a merge queue has no entries; its runs are still reported.
 # A branch without a merge queue has no entries (a stderr note says so); its active runs
 # are still listed and classed.
 n=status_no_merge_queue

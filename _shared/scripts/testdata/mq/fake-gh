@@ -15,7 +15,8 @@
 # The response is the last whitespace-separated field and the glob is the rest.
 # A call's argv is joined with single spaces, newlines inside an argument become
 # spaces, and -i/--include is dropped; that string is matched against the glob
-# (a bash pattern: * and ? match any text, escape a literal *, ? or [ with \)
+# (a bash pattern: * matches any text and ? exactly one character; escape a literal *,
+# ? or [ with \)
 # and written to the call log. With -i the fake answers in gh's include form.
 #
 # Responses (FILE is relative to the scenario directory; ../ reaches shared files):

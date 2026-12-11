@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 # mq: merge-queue helper shared by the skills. Runs on macOS bash 3.2 and Linux.
+# "Decision N" in comments is a numbered decision in "Decisions for `mq`" of
+# docs/superpowers/specs/2026-12-10-merge-queue-probe.md (it amends the design,
+# docs/superpowers/specs/2026-12-10-merge-queue-design.md); "R#" is a PR 1
+# implementation ruling, listed in "PR 1 implementation rulings" of
+# docs/superpowers/plans/2026-12-10-merge-queue.md.
 #
 # Exit codes by command (every caller relies on this table):
-#   shape     0 conforms; 15 deviations (one line each); 2 usage or unsupported parser
-#   mode      0 queue | direct | direct variant; 3 hold: <reason> <detail>; 2 usage
-#   evidence  0 verified; 15 complete mismatch; 20 pending or unreadable; 2 usage
-#   enqueue   0 admitted; 12 head changed; 14 base moved; 15 refused; 20 indeterminate; 2 usage
+#   shape     0 conforms; 15 deviations (one line each); 2 usage, invalid policy or
+#             unsupported parser
+#   mode      0 queue | direct | direct variant; 3 hold: <reason> <detail>;
+#             2 usage or local failure
+#   evidence  0 verified; 15 complete mismatch; 20 pending, unreadable or escalate;
+#             2 usage or local failure
+#   enqueue   0 admitted; 12 head changed; 14 base moved; 15 refused; 20 indeterminate;
+#             2 usage or local failure
 #   wait      0 merged; 10 removed; 16 withdrawn; 11 closed; 12 superseded;
-#             13 merged-unverified; 20 indeterminate; 2 usage
-#   status    0 report printed; 20 unreadable; 2 usage
-# Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq;
-# evidence, enqueue, wait and status --attempt need yq too) or an unresolvable repository.
+#             13 merged-unverified; 20 indeterminate; 2 usage or local failure
+#   status    0 report printed; 20 unreadable; 2 usage or local failure
+# Exit 2, for every command, is a usage error or a local failure: a missing required tool
+# (gh, jq and git; shape needs only jq and yq; evidence, enqueue, wait and status
+# --attempt need yq too), an unresolvable repository, a missing ../ci-queue/policy.sh, a
+# state or temporary directory that cannot be written, an unreadable state file, or an
+# internal error. Enqueue and wait report it in the result file as outcome `error`.
 #
 # mq shape <workflow-file> --policy <policy-file> [--others <dir>]
 #   Checks a merge-queue variant ci.yml against a version-1 policy (schema, rules
@@ -32,16 +44,20 @@
 #             [--pr N --base-ref REF] [--repo OWNER/NAME] [--policy FILE]
 #   Verifies one named attempt of a ci.yml run as merge evidence: prints
 #   verified <run-id> attempt <N> <event> <sha> (exit 0), or one line per reason
-#   (mismatch: exit 15; unreadable: or pending: exit 20). The predicate is documented
-#   in the evidence section below.
+#   (mismatch: exit 15; unreadable: or pending: exit 20, transient: run it again later;
+#   escalate: exit 20, a stable ambiguity: report it to the owner). The predicate is
+#   documented in the evidence section below.
 #
 # mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE [--repo OWNER/NAME]
 #            [--jump] [--retry-of HANDLE --infra-retry TEXT] [--readmit] [--resume]
 #   Admits a certified head to the merge queue with at most one enqueuePullRequest call
-#   per op ID, across killed processes and hosts. Prints the attempt handle (exit 0),
-#   base-moved <sha> (14) or <outcome>: <detail>, and writes the result file. The
-#   handle, the state directory, the result file and the steps are documented in the
-#   attempts and enqueue sections below.
+#   per op ID, across killed processes and across hosts provided that every host but the
+#   one that launched the op passes --resume: --resume reconciles read-only when this
+#   host has no intent for the op, where a run without it would start the op afresh and
+#   could send again. Prints the attempt handle (exit 0), base-moved <sha> (14) or
+#   <outcome>: <detail>, and writes the result file. The handle, the state directory,
+#   the result file and the steps are documented in the attempts and enqueue sections
+#   below.
 #
 # mq wait <handle> [--result FILE]
 #   Follows one admitted attempt until GitHub ends it and reports that attempt's own
@@ -92,8 +108,9 @@
 #                    kill mq with SIGKILL, or hold it until released, at a named
 #                    point (mq_test_point). Enqueue's points: after-absence,
 #                    after-prepared, before-claim, after-sending, after-response,
-#                    after-persist, after-result, in-cleanup. Wait's: wait-stale,
-#                    wait-locked, wait-recorded.
+#                    after-persist, before-accepted, after-result, in-cleanup,
+#                    before-reconcile-end. Wait's: wait-stale, wait-locked,
+#                    wait-recorded.
 set -euo pipefail
 
 usage() {
@@ -114,6 +131,8 @@ Commands:
   status     report the queue, or one attempt
 
 Usage of shape: mq shape <workflow-file> --policy <policy-file> [--others <dir>]
+  prints nothing (exit 0) or one line per deviation (exit 15); an invalid policy or an
+  unsupported yq is exit 2
 Usage of mode:  mq mode [--repo OWNER/NAME] [--base BRANCH]
   prints queue, direct, direct variant (exit 0) or hold: <reason> <detail> (exit 3)
 Usage of evidence: mq evidence <run-id> --attempt N --expect-sha SHA
@@ -121,17 +140,21 @@ Usage of evidence: mq evidence <run-id> --attempt N --expect-sha SHA
                      [--repo OWNER/NAME] [--policy FILE]
   --pr and --base-ref are required for pull_request; prints verified <run-id> attempt
   <N> <event> <sha> (exit 0) or one line per reason: mismatch: (exit 15), unreadable:
-  or pending: (exit 20)
+  or pending: (exit 20, run it again later) or escalate: (exit 20, a stable ambiguity:
+  report it to the owner)
 Usage of enqueue: mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE
                     [--repo OWNER/NAME] [--jump] [--retry-of HANDLE --infra-retry TEXT]
                     [--readmit] [--resume]
   prints the attempt handle (exit 0), base-moved <sha> (14), or head-changed: (12),
   refused: (15) or indeterminate: (20) with a detail; the result file says how to
-  recover: none, resume (the same op again), escalate (the owner) or new-op
+  recover: none, resume (the same op again), escalate (the owner) or new-op; exit 2
+  writes outcome error. --resume: required on every host but the one that launched the
+  op; with no local intent for the op it reconciles read-only and never sends
 Usage of wait:  mq wait <handle> [--result FILE]
   prints <outcome> <handle>: merged (0), removed (10), closed (11), superseded (12),
   merged-unverified (13), withdrawn (16) or indeterminate (20); the detail goes to
-  stderr and the result file
+  stderr and the result file; exit 2 writes outcome error. Refused because another
+  watcher on this host follows the entry: 20, and no result file
 Usage of status: mq status [--repo OWNER/NAME]
                  mq status --attempt HANDLE [--repo OWNER/NAME]
   read-only; prints the default branch's queue, fields separated by one space, - for
@@ -142,10 +165,11 @@ Usage of status: mq status [--repo OWNER/NAME]
   (one line). Exit 0 the report printed, 20 a read it rests on failed (nothing printed)
 
 Without --repo, the repository comes from the checkout's origin remote.
-Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
-yq; evidence, enqueue, wait and status --attempt need yq too), an unresolvable
-repository or, for wait, a local tooling failure (an unwritable state directory or an
-unreadable receipt).
+Exit 2, for every command, means a usage error or a local failure: a missing tool (gh,
+jq and git; shape needs only jq and yq; evidence, enqueue, wait and status --attempt
+need yq too), an unresolvable repository, a missing ../ci-queue/policy.sh, a state or
+temporary directory that cannot be written, an unreadable state file, or an internal
+error.
 EOF
   printf '%s' "$text"
 }
@@ -1157,7 +1181,8 @@ cmd_mode() {
 #    the executed revision's policy adds).
 # 5. `mq shape` on ci.yml at the executed revision, its other workflows as --others: a
 #    masked failure records success in the jobs API, so shape is what refuses it.
-# Steps 1 and 2 stop at their first mismatch; steps 3-5 report every mismatch.
+# Steps 1 and 2 each report their batch of mismatches, then stop (ev_gate) before the
+# next step; steps 3-5 report every mismatch.
 MQ_CI_PATH=.github/workflows/ci.yml
 IFS= read -r -d '' MQ_TIMELINE_QUERY <<'GQL' || true
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -1243,8 +1268,9 @@ mq_read_detail=''
 
 # gql_nodes <out-var> <connection-jq> <gh api graphql args...>: every page of one
 # GraphQL connection (cursor in $after, appended as -f after=<cursor>), its nodes
-# concatenated into <out-var>; its temporary file lives in $mq_tmp. A failed call, an errors array, or a page without a
-# connection of that shape sets MQ_ERR=transport and <out-var> to empty.
+# concatenated into <out-var>; its temporary file lives in $mq_tmp. A failed call, an
+# errors array, or a page without a connection of that shape sets MQ_ERR=transport and
+# <out-var> to empty.
 gql_nodes() {
   local _gn_out=$1 _gn_conn=$2 _gn_body _gn_acc _gn_after='' _gn_next _gn_all
   shift 2
@@ -1301,7 +1327,7 @@ ev_escalate() {
   ev_line "escalate: $1"
   ev_end 20
 }
-# ev_gate: the binding steps stop at their first mismatch.
+# ev_gate: ends a binding step: the mismatches it reported (all of them) stop the run.
 ev_gate() { if [ "$ev_bad" = 1 ]; then ev_end 15; fi; }
 
 # ev_commit <sha>: sets ev_tree and ev_parents (space-separated, in order).
@@ -1658,9 +1684,14 @@ cmd_evidence() {
 #   snapshot-<op>.json    the pre-jump queue and group-run snapshot (--jump)
 #   cleanup-<op>.json     the jump cleanup's progress
 #   wait-<sha256(entry)>/ the one watcher of an entry on this host (host, pid inside)
-# and per handle receipt-<sha256(handle)>.json (mq_receipt_path; fields of the status
-# JSON, merged by mq_receipt_merge; wait adds group_commits, cancelled_runs and
-# outcome_detail, and its recorded outcome is final).
+# and per handle receipt-<sha256(handle)>.json (mq_receipt_path), mq's private
+# per-attempt state (R32; the exact-key document is the status JSON). Every writer
+# sets v and handle. Enqueue (mq_receipt_merge) writes op, pr, certified_head, entry,
+# enqueued_at, assessed_base, position, retry_of and infra_retry; wait (wt_update)
+# writes op, pr, certified_head, entry, enqueued_at, assessed_base, state, position,
+# group_commits, group_sha, group_base, landed_sha, run_id, run_attempt, run_url,
+# outcome, recovery, outcome_detail and cancelled_runs, and its recorded outcome is
+# final.
 #
 # Result file (--result FILE, temp file and mv before exit): mq_result_write.
 MQ_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -1784,7 +1815,8 @@ mq_write_json() {
 }
 
 # mq_receipt_path <dir> <handle>; mq_receipt_merge <dir> <handle> <json-object>: the
-# receipt's fields merged with the object's (keys of the status JSON).
+# receipt's fields merged with the object's, plus v and handle (the keys are listed
+# with the state layout above).
 mq_receipt_path() { printf '%s/receipt-%s.json' "$1" "$(mq_sha256_text "$2")"; }
 mq_receipt_merge() {
   local f old='{}'
@@ -1846,8 +1878,12 @@ mq_test_point() {
 # mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE [--repo R]
 #   [--jump] [--retry-of HANDLE --infra-retry TEXT] [--readmit] [--resume]
 # Admits a certified head with at most one enqueuePullRequest call per op, whichever
-# processes and hosts run the op. Prints the handle (0), base-moved <sha> (14) or
-# <outcome>: <detail>; the result file carries the same with its recovery.
+# processes and hosts run the op, provided that every host but the one that launched
+# it passes --resume (a host without the op's intent and without --resume starts the
+# op afresh, and only GitHub state could then stop a second call). Prints the handle
+# (0), base-moved <sha> (14) or <outcome>: <detail>; the result file carries the same
+# with its recovery. Exit 2 writes outcome error, recovery escalate, or new-op when the
+# op was recorded with other inputs.
 #
 # 1. The op's intent (state above). Recorded inputs that differ from the arguments, or
 #    the op recorded for another PR or head: exit 2. accepted: the handle again (and a
@@ -2831,9 +2867,10 @@ enq_follow() {
 # attempt's own outcome, never another attempt's. Prints "<outcome> <handle>" on stdout
 # and the detail on stderr, and writes the result file (mq_result_write). Exits: 0
 # merged, 10 removed, 16 withdrawn, 11 closed, 12 superseded, 13 merged-unverified, 20
-# indeterminate, 2 usage or a local tooling failure. Recovery: 0 and 11 none; 10 and 12
-# new-op (the next admission is a fresh op); 13 and 16 escalate (the owner decides); 20
-# resume (reads failed) or escalate (complete reads that cannot be resolved).
+# indeterminate, 2 usage or a local tooling failure (outcome error, recovery escalate).
+# Recovery: 0 and 11 none; 10 and 12 new-op (the next admission is a fresh op); 13 and 16
+# escalate (the owner decides); 20 resume (reads failed) or escalate (complete reads
+# that cannot be resolved).
 #
 # 1. The handle is validated before any path or remote call (exit 2), and the receipt
 #    (mq_receipt_path, this handle's) must be one when present (else 2).
@@ -2866,28 +2903,31 @@ enq_follow() {
 # 5. Merged (decision 10): the attempt's group commit G must equal the MergedEvent's
 #    commit and the PR's mergeCommit (the landed SHA), else 13. The one ci.yml
 #    merge_group run on G for this PR's queue ref (every page; more than one: 13; none
-#    on a complete read is polled once more, none again: 13) is credited only when its attempt 1 started before the merge (MergedEvent.createdAt)
-#    and no later attempt started at or before it (attempt-scoped run records; attempts
-#    started after the merge are ignored), else 13. `mq evidence <run> --attempt 1
+#    on a complete read is polled once more, none again: 13) is credited only when its
+#    attempt 1 started before the merge (MergedEvent.createdAt) and no later attempt
+#    started at or before it (attempt-scoped run records; attempts started after the
+#    merge are ignored), else 13. `mq evidence <run> --attempt 1
 #    --expect-sha G --expect-event merge_group --pr N --base-ref <target>` runs in-process:
 #    15 → 13, 20 keeps polling. The landed SHA must be reachable from the target
 #    (compare <landed>...<target>: ahead or identical), else 13. Then 0.
 # 6. A failed or incomplete read (403 included, R11) backs off 120, 240, 480, 600 s; 30
 #    minutes without a complete read: 20 resume. Never `gh run watch`.
-# 7. An outcome (0, 10, 11, 12, 13, 16) is recorded in the receipt first. Then on 10, 16,
-#    11 and a 12 whose entry ended unmerged, the unfinished runs on the attempt's
-#    beforeCommit and recorded group commits are cancelled (decision 6 (a); Q5: GitHub
-#    leaves them running). Runs are cancelled only when they are ci.yml merge_group runs
-#    on that commit with a gh-readonly-queue/<target>/pr-<N>-<sha> ref, once per run ID
-#    (the receipt's cancelled_runs); a cleanup read or cancel failure is logged on its own
-#    stderr line and never changes the outcome. Cleanup is not retried: a failed cancel
-#    is not tried again, and a rerun that returns a recorded outcome (step 2) does no
-#    cleanup; both leave the runs to `mq status` orphans.
+# 7. An outcome (0, 10, 11, 12, 13, 16) is recorded in the receipt first. Then on 10, 16
+#    and 11 only, the unfinished runs on the attempt's beforeCommit and recorded group
+#    commits are cancelled (decision 6 (a); Q5: GitHub leaves them running); 12 cancels
+#    nothing, because its entry has no proven unmerged end. Runs are cancelled only when
+#    they are ci.yml merge_group runs on that commit with a
+#    gh-readonly-queue/<target>/pr-<N>-<sha> ref, once per run ID (the receipt's
+#    cancelled_runs); a cleanup read or cancel failure, or any other cleanup fault, is
+#    logged on its own stderr line and never changes the outcome. Cleanup is not retried:
+#    a failed cancel is not tried again, and a rerun that returns a recorded outcome
+#    (step 2) does no cleanup; both leave the runs to `mq status` orphans.
 #
-# Receipt fields wait writes (the status JSON's keys, plus group_commits, cancelled_runs
-# and outcome_detail): op, pr, certified_head, entry, enqueued_at and assessed_base (null
-# unless enqueue recorded it), state and position (the live entry), group_commits,
-# group_sha, group_base, landed_sha, run_id, run_attempt, run_url, outcome, recovery.
+# Receipt fields wait writes (R32: private state; besides v and handle): op, pr,
+# certified_head, entry, enqueued_at and assessed_base (null unless enqueue recorded
+# it), state and position (the live entry), group_commits, group_sha, group_base,
+# landed_sha, run_id, run_attempt, run_url, outcome, recovery, outcome_detail and
+# cancelled_runs.
 IFS= read -r -d '' MQ_WAIT_QUERY <<'GQL' || true
 query($owner: String!, $name: String!, $number: Int!, $entry: ID!) {
   node(id: $entry) {
@@ -3582,9 +3622,10 @@ cmd_wait() {
 #   <matched|orphan|unresolved> <run id> <pr> <head_sha> <url> <detail...>   one line per run
 # Reads, each to its last page: the queue's entries (GraphQL mergeQueue(branch:); a null
 # mergeQueue on the first page is a branch without a merge queue: no entries and a stderr
-# note; on a later page it is unreadable), the ci.yml merge_group runs of that branch's queue refs
-# in every unfinished status (mq_unfinished_group_runs), and the history of each PR with
-# a run no live entry matches; receipts on this host are read, never written.
+# note; on a later page it is unreadable), the ci.yml merge_group runs of that branch's
+# queue refs in every unfinished status (mq_unfinished_group_runs), and the history of
+# each PR with a run no live entry matches; receipts on this host are read, never
+# written.
 # Classification (decision 6), by run and entry, never by ref state:
 #   matched     the run's head_sha is the non-null headCommit of a live entry of the PR in
 #               the run's ref.

@@ -13,9 +13,11 @@ canonical="$here/canonical.yml"
 policy="$here/../policy.example.json"
 spec="$here/mutations/spec.tsv"
 
-fail() {
+fail() { # <exit> <message...>
+  local code=$1
+  shift
   printf 'materialize.sh: %s\n' "$*" >&2
-  exit "$1"
+  exit "$code"
 }
 [ $# -eq 1 ] || {
   printf 'usage: materialize.sh <outdir>\n' >&2

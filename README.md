@@ -12,7 +12,7 @@ plus any scripts, assets, or agent configs it needs.
   scripts/          # optional deterministic helpers
   assets/           # optional templates the skill installs
   agents/           # optional per-agent configuration
-_shared/            # protocol documents several skills compose
+_shared/            # protocol documents and shared helpers several skills compose
   scripts/          # shared helpers: mq (merge-queue helper), test-mq.sh, testdata/
   ci-queue/         # canonical in-run CI scripts for the merge queue (policy.sh, placeholder.sh) and test-ci-queue.sh
 _releases/          # reviewed installation states that are not installed
@@ -20,7 +20,7 @@ vendor/<source>/    # third-party skills, pinned and checked (see Vendored skill
 scripts/            # install-skills.sh, the vendor tools and the CI helpers, with their tests
 ```
 
-`_shared/` is not a skill. It holds protocol documents that skills reference as
+`_shared/` is not a skill. It holds shared helpers (below) and the protocol documents that skills reference as
 `../_shared/<FILE>.md`, so the rules live in one place instead of being restated
 — and drifting — inside each caller.
 
@@ -160,7 +160,7 @@ task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH,
 task ci             # the PR gate: a change only to docs/ or licence files runs task docs-check alone
 ```
 
-`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `_shared/scripts/test-mq.sh`, `_shared/ci-queue/test-ci-queue.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. The two merge-queue suites need `jq` and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins yq), and use a sequenced fake `gh` and a fake clock. They run in CI on Linux and on macOS bash 3.2, and by hand on either:
+`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `_shared/scripts/test-mq.sh`, `_shared/ci-queue/test-ci-queue.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. The two merge-queue suites need `jq`, mikefarah `yq` v4 (`scripts/ci-tools.sh` pins yq), `git`, and `sha256sum` or `shasum`, and use a sequenced fake `gh`; `test-mq.sh` also uses a fake clock. They run in CI on Linux and on macOS bash 3.2, and by hand on either:
 
 ```bash
 /bin/bash _shared/scripts/test-mq.sh        # macOS bash 3.2

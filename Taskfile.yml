@@ -8,7 +8,7 @@ vars:
   # so every other path, any SKILL.md included, runs the full check.
   CI_DOCS_GLOBS: 'docs/* LICENSE LICENSE.*'
   # What bash 3.2 can break: shell code, its fixtures, vendored files and CI wiring.
-  CI_MACOS_GLOBS: '*.sh scripts/* */scripts/* standardize-github-ci/assets/* vendor/* Taskfile.yml .github/workflows/*'
+  CI_MACOS_GLOBS: '*.sh scripts/* */scripts/* _shared/* standardize-github-ci/assets/* vendor/* Taskfile.yml .github/workflows/*'
   # Interpreter for the scripts check runs directly; check-macos sets /bin/bash and also
   # puts it first on PATH so scripts those scripts start run under it too.
   CI_BASH: bash
