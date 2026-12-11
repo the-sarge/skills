@@ -351,9 +351,16 @@ run_scenario -s -C "$t/co-https" repo_flag_wins 0 '^other/thing$' -- 'resolve_re
 run_scenario -s -e '^mq: invalid repository' repo_flag_invalid 2 '^$' -- 'resolve_repo repo "not a repo"; echo reached'
 run_scenario -s repo_flag_git_suffix 0 '^octo/widgets$' -- 'resolve_repo repo octo/widgets.git; printf "%s\n" "$repo"'
 run_scenario -s -e '^mq: invalid repository' repo_flag_dotdot 2 '^$' -- 'resolve_repo repo "octo/.."; echo reached'
-# gh would follow GH_REPO/GH_HOST while resolve_repo insists on github.com: main drops them.
-run_scenario -s -C "$t/co-https" main_ignores_gh_repo_and_gh_host 0 '^unset\|unset\|octo/widgets$' -- \
+# gh would follow GH_REPO/GH_HOST, or a configured Enterprise default host, while
+# resolve_repo insists on github.com: main drops GH_REPO and pins GH_HOST to github.com
+# (C-019), exported to every gh call, REST and GraphQL alike.
+run_scenario -s -C "$t/co-https" main_ignores_gh_repo_and_gh_host 0 '^unset\|github\.com\|octo/widgets$' -- \
   'export GH_REPO=evil/thing GH_HOST=evil.example; cmd_status() { resolve_repo r ""; printf "%s|%s|%s\n" "${GH_REPO-unset}" "${GH_HOST-unset}" "$r"; }; main status'
+for v in evil.example unset; do
+  run_scenario -s "gh_host_pinned_for_every_call/$v" 0 '^rest GH_HOST=github\.com graphql GH_HOST=github\.com $' -- \
+    "[ $v = unset ] || export GH_HOST=$v; gh() { printf '%s %s ' \"\$3\" \"\$(env | grep '^GH_HOST=')\" >>hosts; }
+     cmd_status() { gh_call b api rest; gh_call b api graphql; cat hosts; }; main status"
+done
 run_scenario -s -C "$t/co-none" -e '^mq: cannot resolve the repository' repo_no_origin 2 '^$' -- "$print_repo"
 run_scenario -s -e '^mq: cannot resolve the repository' repo_outside_checkout 2 '^$' -- "$print_repo"
 run_scenario -s -C "$t/co-other-host" -e '^mq: origin is not a github.com' repo_other_host 2 '^$' -- "$print_repo"
@@ -399,6 +406,44 @@ run_scenario -s gh_paginate_merge_failure_transport 0 '^transport \[\]$' -- \
   'jq() { if [ "$1" = -cs ]; then return 5; fi; command jq "$@"; }; gh_paginate all .workflow_runs repos/o/r/actions/runs; printf "%s [%s]\n" "$MQ_ERR" "$all"'
 run_scenario -s gh_paginate_empty_list 0 '^ok \[\]$' -- \
   'gh_paginate all .jobs repos/o/r/actions/runs/9/attempts/1/jobs; printf "%s %s\n" "$MQ_ERR" "$all"'
+
+# A page is exactly one JSON document: an empty or blank 200 body, on the first or a
+# later page, is no page. The read is transport and its partial accumulation is
+# discarded; a genuinely empty collection still reads (C-010).
+pg_dir() { # <name> <calls line...>: prints a scenario directory with the shared pages
+  local d="$t/pg/$1"
+  shift
+  mkdir -p "$d"
+  printf '%s\n' "$@" >"$d/calls"
+  : >"$d/empty.json"
+  printf ' \n\t\n' >"$d/blank.json"
+  printf '{"workflow_runs": [{"id": 1}]}\n' >"$d/runs-p1.json"
+  printf '{"data": {"c": {"nodes": [{"id": 1}], "pageInfo": {"hasNextPage": true, "endCursor": "c1"}}}}\n' >"$d/gql-p1.json"
+  printf '{"data": {"c": {"nodes": [], "pageInfo": {"hasNextPage": false, "endCursor": null}}}}\n' >"$d/gql-none.json"
+  printf '%s' "$d"
+}
+pg_rest='gh_paginate all .workflow_runs repos/o/r/actions/runs; printf "%s [%s]\n" "$MQ_ERR" "$all"'
+pg_gql='mq_tmp=$PWD; gql_nodes all .data.c -f query=q; printf "%s [%s]\n" "$MQ_ERR" "$all"'
+for b in empty blank; do
+  n=gh_paginate_${b}_first_page_transport
+  run_scenario -s -d "$(pg_dir $n "api repos/o/r/actions/runs?per_page=100&page=1 $b.json")" $n 0 '^transport \[\]$' -- "$pg_rest"
+  n=gh_paginate_${b}_later_page_transport
+  run_scenario -s -d "$(pg_dir $n "api repos/o/r/actions/runs?per_page=100&page=1 runs-p1.json+next" \
+    "api repos/o/r/actions/runs?per_page=100&page=2 $b.json")" $n 0 '^transport \[\]$' -- "$pg_rest"
+  n=gql_nodes_${b}_first_page_transport
+  run_scenario -s -d "$(pg_dir $n "api graphql -f query=q $b.json")" $n 0 '^transport \[\]$' -- "$pg_gql"
+  n=gql_nodes_${b}_later_page_transport
+  run_scenario -s -d "$(pg_dir $n "api graphql -f query=q gql-p1.json" "api graphql -f query=q -f after=c1 $b.json")" \
+    $n 0 '^transport \[\]$' -- "$pg_gql"
+done
+n=gql_nodes_two_documents_transport
+run_scenario -s -d "$(pg_dir $n "api graphql -f query=q gql-none.json")" $n 0 '^transport \[\]$' -- \
+  'mq_tmp=$PWD; gh() { command gh "$@" | sed "/^{/p"; }; gql_nodes all .data.c -f query=q; printf "%s [%s]\n" "$MQ_ERR" "$all"'
+n=gql_nodes_empty_connection_ok
+run_scenario -s -d "$(pg_dir $n "api graphql -f query=q gql-none.json")" $n 0 '^ok \[\[\]\]$' -- "$pg_gql"
+n=gql_nodes_follows_cursor
+run_scenario -s -d "$(pg_dir $n "api graphql -f query=q gql-p1.json" "api graphql -f query=q -f after=c1 gql-none.json")" \
+  $n 0 '^ok \[\[\{"id":1\}\]\]$' -- "$pg_gql"
 
 # --- the sequenced fake gh ----------------------------------------------------------
 run_scenario -s fake_gh_sequenced_reads 0 '^a b not_found$' -- \
@@ -851,6 +896,14 @@ mnew mode_tree_truncated_holds/workflows plain
 mjq mode_tree_truncated_holds/workflows tree-workflows.json '.truncated = true'
 mdrop mode_tree_truncated_holds/workflows ci nightly rules
 mrun mode_tree_truncated_holds/workflows 3 '^hold: indeterminate tree-\.github/workflows-truncated$'
+# Two workflow entries whose names differ only in case would alias in the local snapshot
+# on a case-insensitive file system, one overwriting the other: the revision is
+# unreadable before any blob is written (C-023). CI.yml has a merge_group trigger.
+mnew mode_workflow_case_collision_holds plain
+mjq mode_workflow_case_collision_holds tree-workflows.json \
+  '.tree += [{"path": "CI.yml", "mode": "100644", "type": "blob", "sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"}]'
+mdrop mode_workflow_case_collision_holds ci nightly rules
+mrun mode_workflow_case_collision_holds 3 '^hold: indeterminate tree-\.github/workflows-case-collision$'
 mnew mode_tree_truncated_holds/root plain
 mjq mode_tree_truncated_holds/root tree-root.json 'del(.truncated)'
 mdrop mode_tree_truncated_holds/root github workflows ci nightly rules
@@ -1010,6 +1063,19 @@ mrun mode_org_variable_later_page_value 3 '^hold: value org-variable$'
 mnew mode_value_uppercase queue
 mjq mode_value_uppercase variables.json '.variables[0].value = "ON"'
 mrun mode_value_uppercase 3 '^hold: value variable-not-on$'
+# The value is classified inside jq, never through a bash $(...) that strips trailing
+# newlines (C-020): "on" plus a newline is another value; a missing or non-string value,
+# or two entries matching the name, is unreadable.
+mnew mode_value_on_newline_not_on queue
+mjq mode_value_on_newline_not_on variables.json '.variables[0].value = "on\n"'
+mrun mode_value_on_newline_not_on 3 '^hold: value variable-not-on$'
+for c in absent:'del(.variables[0].value)' number:'.variables[0].value = 1' null:'.variables[0].value = null' \
+  twice:'.variables += [.variables[0] | .name = "merge_queue"] | .total_count = 2'; do
+  n=mode_value_unreadable_indeterminate/${c%%:*}
+  mnew "$n" queue
+  mjq "$n" variables.json "${c#*:}"
+  mrun "$n" 3 '^hold: indeterminate variable-value-malformed$'
+done
 # An entry the name filter cannot read (no string name, or not an object) makes the list
 # unreadable: dropping it could turn a present variable into an absent one. Repository
 # list in the direct state (else direct variant), organization list in the queue state
@@ -1485,6 +1551,25 @@ printf '{"data": null, "errors": [{"type": "RATE_LIMITED", "message": "API rate 
 # shellcheck disable=SC2086 # a key list
 mdrop evidence_timeline_errors_20 $cycle_late
 erun evidence_timeline_errors_20 20 '^unreadable: timeline-malformed$'
+# A head change whose new head is unreadable is never skipped (C-004): ready on cccc,
+# force-pushed away to dddd, then back with an absent, null or malformed afterCommit. The
+# return would make cccc current after the ready event; the timeline is unreadable.
+FP_AWAY='{__typename: "HeadRefForcePushedEvent", createdAt: "2026-12-11T04:37:00Z", afterCommit: {oid: "dddddddddddddddddddddddddddddddddddddddd"}}'
+FP_BACK='{__typename: "HeadRefForcePushedEvent", createdAt: "2026-12-11T04:38:00Z"}'
+fp_cases='absent:{} null:{afterCommit:null} short:{afterCommit:{oid:"cccc"}} upper:{afterCommit:{oid:"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"}} commit-null:{commit:null}'
+for c in $fp_cases; do
+  k=${c%%:*}
+  n=evidence_force_push_back_unreadable_oid_20/$k
+  enew "$n" direct
+  if [ "$k" = commit-null ]; then
+    mjq "$n" timeline.json '.data.repository.pullRequest.timelineItems.nodes += [{__typename: "PullRequestCommit", commit: null}]'
+  else
+    mjq "$n" timeline.json ".data.repository.pullRequest.timelineItems.nodes += [$FP_AWAY, $FP_BACK + ${c#*:}]"
+  fi
+  # shellcheck disable=SC2086 # a key list
+  mdrop "$n" $cycle_late
+  erun "$n" 20 '^unreadable: timeline-malformed$'
+done
 enew evidence_two_candidate_runs_20 direct
 mjq evidence_two_candidate_runs_20 runs.json '.total_count = 2 | .workflow_runs += [.workflow_runs[0] | .id = 48714803012 | .created_at = "2026-12-11T04:38:56Z"]'
 mdrop evidence_two_candidate_runs_20 branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
@@ -1653,6 +1738,11 @@ enew evidence_no_ci_yml_at_head_15 group
 mjq evidence_no_ci_yml_at_head_15 tree-workflows-head.json 'del(.tree[] | select(.path == "ci.yml"))'
 mdrop evidence_no_ci_yml_at_head_15 hci
 erun evidence_no_ci_yml_at_head_15 15 "^mismatch: no \\.github/workflows/ci\\.yml at head $E_HEAD\$"
+enew evidence_workflow_case_collision_20 group
+mjq evidence_workflow_case_collision_20 tree-workflows-head.json \
+  '.tree += [{"path": "Ci.yml", "mode": "100644", "type": "blob", "sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"}]'
+mdrop evidence_workflow_case_collision_20 hci hnightly broot bgithub hactive bactive jobs
+erun evidence_workflow_case_collision_20 20 '^unreadable: head: tree-\.github/workflows-case-collision$'
 # A predicate that fails is a tooling failure (2), never an empty list of findings.
 enew evidence_jobs_predicate_failure_2 group
 d=$(mdir evidence_jobs_predicate_failure_2)
@@ -2057,6 +2147,20 @@ qnew enqueue_no_ready_event_15 poll
 mdrop enqueue_no_ready_event_15 runs jobs
 qtl enqueue_no_ready_event_15 timeline.json '[.[0]]'
 qrun enqueue_no_ready_event_15 15 '^refused: not-ready'
+# The same unreadable head change at the history read (C-004): 20 resume, nothing sent.
+for c in $fp_cases; do
+  k=${c%%:*}
+  n=enqueue_force_push_back_unreadable_oid_20/$k
+  qnew "$n" hist
+  if [ "$k" = commit-null ]; then
+    qtl "$n" timeline-fp.json '. + [{__typename: "PullRequestCommit", commit: null}]'
+  else
+    qtl "$n" timeline-fp.json ". + [$FP_AWAY, $FP_BACK + ${c#*:}]"
+  fi
+  mresp "$n" tl.2 timeline-fp.json
+  qrun "$n" 20 '^indeterminate: history unreadable \(timeline-malformed\)'
+  no_mutation "$n"
+done
 
 qnew enqueue_waits_post_ready send
 mresp enqueue_waits_post_ready runs runs-pending.json
@@ -2589,6 +2693,24 @@ madd retry_history_page_fails_20 tl.2p2 'api graphql *REMOVED_FROM_MERGE_QUEUE_E
 qrun retry_history_page_fails_20 20 '^indeterminate: history unreadable' "${RETRY_ARGS[@]}"
 qresult retry_history_page_fails_20 '.recovery == "resume"'
 no_mutation retry_history_page_fails_20
+# A blank later page is an incomplete read too (C-010): the history and the competing
+# open-PR read each end 20 with nothing sent.
+retry_world retry_history_blank_later_page_20 hist "$FAIL1"
+d=$(mdir retry_history_blank_later_page_20)
+jq '.data.repository.pullRequest.timelineItems.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjQ="}' "$d/timeline.json" >"$d/timeline-p1.json"
+printf ' \n' >"$d/blank.json"
+mresp retry_history_blank_later_page_20 tl.2 timeline-p1.json
+madd retry_history_blank_later_page_20 tl.2p2 'api graphql *REMOVED_FROM_MERGE_QUEUE_EVENT*-F number=7 -f after=Y3Vyc29yOjQ=' blank.json
+qrun retry_history_blank_later_page_20 20 '^indeterminate: history unreadable' "${RETRY_ARGS[@]}"
+no_mutation retry_history_blank_later_page_20
+qnew enqueue_open_prs_blank_later_page_20 final
+printf ' \n' >"$(mdir enqueue_open_prs_blank_later_page_20)/blank.json"
+mresp enqueue_open_prs_blank_later_page_20 openprs open-prs.json+next
+madd enqueue_open_prs_blank_later_page_20 openprs2 'api repos/o/r/pulls?state=open&head=o%3Afeature&per_page=100&page=2' blank.json
+# shellcheck disable=SC2086 # a key list
+mdrop enqueue_open_prs_blank_later_page_20 $M2_ALL tip
+qrun enqueue_open_prs_blank_later_page_20 20 '^indeterminate: '
+no_mutation enqueue_open_prs_blank_later_page_20
 # The new head's commit is backdated before the old head's failure: timeline order, not
 # the commit date, decides what happened since the head became current.
 qnew retry_backdated_commit_uses_timeline_order send
@@ -2899,6 +3021,10 @@ w_bad_handle schema "$(henc "${w_payload%\}},\"extra\":1}")"
 w_bad_handle pr "$(henc "${w_payload/\"pr\":7/\"pr\":-7}")"
 w_bad_handle head "$(henc "${w_payload/$W_HEAD/abab}")"
 w_bad_handle op "$(henc "${w_payload/$Q_OP/op-1}")"
+# A base with the parser's field separator (U+001F) or a newline would shift the parsed
+# fields: no plausible branch name has a control character (C-005).
+w_bad_handle base-separator "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\u001fin\"}")"
+w_bad_handle base-newline "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\nin\"}")"
 w_bad_handle missing ''
 run_scenario -e '^mq: wait: unknown option --frob' wait_usage_unknown_option 2 '^$' -- wait "$W_HANDLE" --frob
 run_scenario -e '^mq: wait: --result: no such directory' wait_usage_result_dir 2 '^$' -- wait "$W_HANDLE" --result nodir/r.json
@@ -3544,6 +3670,8 @@ s_bad_handle schema "$(henc "${w_payload%\}},\"extra\":1}")"
 s_bad_handle pr "$(henc "${w_payload/\"pr\":7/\"pr\":-7}")"
 s_bad_handle head "$(henc "${w_payload/$W_HEAD/abab}")"
 s_bad_handle op "$(henc "${w_payload/$Q_OP/op-1}")"
+s_bad_handle base-separator "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\u001fin\"}")"
+s_bad_handle base-newline "$(henc "${w_payload/\"base\":\"main\"/\"base\":\"ma\\nin\"}")"
 run_scenario -e '^mq: status: unknown option --frob' status_usage/unknown-option 2 '^$' -- status --frob
 run_scenario -e '^mq: status: unexpected argument 7' status_usage/argument 2 '^$' -- status --repo o/r 7
 run_scenario -e '^mq: status: --attempt given twice' status_usage/attempt-twice 2 '^$' -- status --attempt "$W_HANDLE" --attempt "$W_HANDLE"
@@ -3718,6 +3846,11 @@ jq '.data.repository.mergeQueue = null' "$(mdir status_unreadable_20/queue-null-
 madd status_unreadable_20/queue-null-later-page queue2 'api graphql *mergeQueue(branch*-f after=Y3Vyc29yOjI=' queue-2.json
 mdrop status_unreadable_20/queue-null-later-page in_progress queued waiting requested pending
 wrun -e 'unreadable: queue of main' status_unreadable_20/queue-null-later-page 20 '^$'
+# An omitted mergeQueue member is no proof of absence (C-015): unreadable, unlike null.
+snew status_unreadable_20/queue-member-omitted
+mjq status_unreadable_20/queue-member-omitted queue.json 'del(.data.repository.mergeQueue)'
+mdrop status_unreadable_20/queue-member-omitted in_progress queued waiting requested pending
+wrun -e 'unreadable: queue of main' status_unreadable_20/queue-member-omitted 20 '^$'
 
 # Classification edges (decision 6). s_class <name> <timeline nodes> <class regex>: one run
 # of PR 7 on cccc… (W_G), the queue empty, PR 7's history the base admission plus the nodes.
@@ -3813,6 +3946,17 @@ mresp "$n/attempt-timeline" tl 502
 mdrop "$n/attempt-timeline" gcommit c.g jobs
 wrun -e 'unreadable: timeline of pr 7' "$n/attempt-timeline" 20 '^$'
 
+# The target in the compare path is URI-encoded, as the branch lookups are (C-012): a raw
+# "main#x" would reach GitHub as "main", another branch whose tip has the landed commit.
+d="$t/pg/ancestry_exact_target_encoded"
+mkdir -p "$d"
+printf '{"status": "diverged"}\n' >"$d/diverged.json"
+printf '{"status": "identical"}\n' >"$d/identical.json"
+printf 'api repos/o/r/compare/%s...main%%23x diverged.json\napi repos/o/r/compare/%s...main#x identical.json+optional\n' \
+  "$W_G" "$W_G" >"$d/calls"
+run_scenario -s -d "$d" ancestry_exact_target_encoded 0 '^unverified landed .* is diverged from main#x' -- \
+  "mq_repo=o/r; mq_ancestry $W_G 'main#x'; printf '%s %s\\n' \"\$mq_verdict\" \"\$mq_verdict_detail\""
+assert_calls ancestry_exact_target_encoded 'compare/[0-9a-f]{40}\.\.\.main%23x$' 1
 # Ancestry is GitHub's compare (<landed>...<base>), never a checkout: status runs from a
 # directory that is not one, with a git that records any use.
 n=status_ancestry_from_unrelated_dir

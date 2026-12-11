@@ -277,6 +277,10 @@ gh_call() { # <out-var> api <gh api args...>
   return 0
 }
 
+# mq_one_json <text>: the text is exactly one JSON document. An empty or blank body
+# parses as none and two concatenated documents as two: neither is a page (C-010).
+mq_one_json() { jq -en '[inputs] | length == 1' >/dev/null 2>&1 <<<"$1"; }
+
 gh_paginate() { # <out-var> <items-jq> <endpoint> [gh api args...]
   local _gp_out=$1 _gp_items=$2 _gp_endpoint=$3 _gp_sep='?' _gp_page=1 _gp_body _gp_acc
   shift 3
@@ -290,7 +294,7 @@ gh_paginate() { # <out-var> <items-jq> <endpoint> [gh api args...]
       rm -f "$_gp_acc"
       return 0
     fi
-    if ! printf '%s' "$_gp_body" |
+    if ! mq_one_json "$_gp_body" || ! printf '%s' "$_gp_body" |
       jq -c "$_gp_items"' | if type == "array" then . else error("not an array") end' >>"$_gp_acc" 2>/dev/null; then
       MQ_ERR=transport
       # shellcheck disable=SC2034 # read by the commands' error reports
@@ -819,7 +823,9 @@ rev_blob() {
 # .github/merge-queue.pending.json (empty when proven absent). With `workflows`, writes
 # the text of every *.yml/*.yaml file in .github/workflows/ to <dir>/wf/<name> (blobs
 # read by the SHA the tree lists) and calls <hook> <name> <file> after each. Trees go to
-# <dir>/root.json, github.json and workflows.json.
+# <dir>/root.json, github.json and workflows.json. Two entries of .github/workflows whose
+# names differ only in ASCII case stop the read before any write: on a case-insensitive
+# file system one would overwrite the other in <dir>/wf (C-023).
 rev_snapshot() {
   local tree=$1 dir=$2 what=$3 hook=${4:-} gh_sha='' wf_sha='' name
   rev_active_sha='' rev_pending_sha=''
@@ -840,6 +846,8 @@ rev_snapshot() {
   fi
   [ -n "$wf_sha" ] || return 0
   rev_tree .github/workflows "$wf_sha" "$dir/workflows.json"
+  jq -e '[.tree[].path | ascii_downcase] | length == (unique | length)' "$dir/workflows.json" >/dev/null 2>&1 ||
+    "$rev_stop" tree-.github/workflows-case-collision
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     case $name in */* | .* | *$'\t'*) "$rev_stop" "entry-.github/workflows/$name-unsupported" ;; esac
@@ -883,8 +891,9 @@ MQ_VAR_JQ='if all(.[]; type == "object" and (.name | type) == "string")
   then map(select((.name | ascii_upcase) == "MERGE_QUEUE")) else error("malformed") end'
 
 # mode_variables: reads the repository and organization variables (every page). Sets
-# mode_var (absent, present or unread), mode_var_value, and mode_org_var (absent,
-# present or unread). Names compare case-insensitively, as Actions does. An unreadable
+# mode_var (absent, present or unread), mode_var_value (on, other or unreadable: the
+# value is classified inside jq, so no bash extraction strips a trailing newline), and
+# mode_org_var (absent, present or unread). Names compare case-insensitively, as Actions does. An unreadable
 # list (a failed page, or an entry without a string name) is indeterminate.
 mode_variables() {
   local list n
@@ -899,9 +908,12 @@ mode_variables() {
       mode_var=absent
     else
       mode_var=present
-      # More than one match, or a value that is not a string, never reads as "on".
-      mode_var_value=$(jq -j "$MQ_VAR_JQ"'
-        | if length == 1 and (.[0].value | type) == "string" then .[0].value else "(unusable)" end' <<<"$list")
+      # Exactly "on" is on; any other string is another value; more than one match, or
+      # a missing or non-string value, is unreadable.
+      mode_var_value=$(jq -r "$MQ_VAR_JQ"' | if length == 1 and (.[0].value | type) == "string"
+        then (if .[0].value == "on" then "on" else "other" end) else "unreadable" end' <<<"$list") ||
+        die 2 "mode: internal error: the variable value"
+      if [ "$mode_var_value" = unreadable ]; then mode_find indeterminate variable-value-malformed; fi
     fi
   fi
   gh_paginate list .variables "repos/$mq_repo/actions/organization-variables"
@@ -1206,7 +1218,10 @@ GQL
 
 # The ready cycle (R3, decision 9), shared by evidence and enqueue. Input: the nodes of
 # a PR's timeline in timeline order (R27: never commit or event dates). mq_timeline_ok:
-# every node has a type, and every node but a PullRequestCommit a createdAt.
+# every node has a type, every node but a PullRequestCommit a createdAt, and every head
+# change names its new head (PullRequestCommit commit.oid, HeadRefForcePushedEvent
+# afterCommit.oid: a lowercase 40-hex SHA). A head change mq cannot read is never
+# skipped: it might be the move that ended a ready cycle (C-004).
 # mq_head_index($s): the index of the latest event that made $s the head
 # (PullRequestCommit or HeadRefForcePushedEvent), -1 for none. mq_ready($s): "no-head",
 # "no-ready" (no ReadyForReviewEvent after the head became current, the latest
@@ -1214,8 +1229,11 @@ GQL
 IFS= read -r -d '' MQ_READY_DEFS <<'JQ' || true
 def mq_at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
 def mq_last_index(f): [to_entries[] | select(.value | f) | .key] | if length == 0 then -1 else max end;
+def mq_oid: type == "string" and test("^[0-9a-f]{40}$");
 def mq_timeline_ok: type == "array" and all(.[]; type == "object" and (.__typename | type) == "string"
-  and (if .__typename == "PullRequestCommit" then true else .createdAt | mq_at end));
+  and (if .__typename == "PullRequestCommit" then true else .createdAt | mq_at end)
+  and (if .__typename == "PullRequestCommit" then [.commit.oid?][0] | mq_oid
+       elif .__typename == "HeadRefForcePushedEvent" then [.afterCommit.oid?][0] | mq_oid else true end));
 def mq_head_index($s):
   [mq_last_index(.__typename == "PullRequestCommit" and .commit.oid? == $s),
    mq_last_index(.__typename == "HeadRefForcePushedEvent" and .afterCommit.oid? == $s)] | max;
@@ -1268,9 +1286,9 @@ mq_read_detail=''
 
 # gql_nodes <out-var> <connection-jq> <gh api graphql args...>: every page of one
 # GraphQL connection (cursor in $after, appended as -f after=<cursor>), its nodes
-# concatenated into <out-var>; its temporary file lives in $mq_tmp. A failed call, an
-# errors array, or a page without a connection of that shape sets MQ_ERR=transport and
-# <out-var> to empty.
+# concatenated into <out-var>; its temporary file lives in $mq_tmp. A failed call, a
+# body that is not exactly one JSON document (mq_one_json), an errors array, or a page
+# without a connection of that shape sets MQ_ERR=transport and <out-var> to empty.
 gql_nodes() {
   local _gn_out=$1 _gn_conn=$2 _gn_body _gn_acc _gn_after='' _gn_next _gn_all
   shift 2
@@ -1283,7 +1301,8 @@ gql_nodes() {
       gh_call _gn_body api graphql "$@"
     fi
     if [ "$MQ_ERR" != ok ]; then MQ_ERR=transport; rm -f "$_gn_acc"; return 0; fi
-    if ! _gn_next=$(jq -r 'if type == "object" and (has("errors") | not) then ('"$_gn_conn"') else null end
+    _gn_next=''
+    if ! mq_one_json "$_gn_body" || ! _gn_next=$(jq -r 'if type == "object" and (has("errors") | not) then ('"$_gn_conn"') else null end
       | if type == "object" and (.nodes | type) == "array" and (.pageInfo.hasNextPage | type) == "boolean"
         then (if .pageInfo.hasNextPage then (.pageInfo.endCursor | if type == "string" and length > 0 then . else error("cursor") end) else "" end)
         else error("connection") end' <<<"$_gn_body" 2>/dev/null) ||
@@ -1764,7 +1783,7 @@ mq_handle_parse() {
           then "schema: keys \($j | keys | join(",")), want v,repo,base,pr,head,entry,enqueued_at,op"
           elif $j.v != 1 then "version: v is \($j.v | tojson), want 1"
           elif ($j.repo | type == "string" and test("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")) | not then "schema: repo"
-          elif ($j.base | str) | not then "schema: base"
+          elif ($j.base | str and (explode | all(. >= 32 and . != 127))) | not then "schema: base"
           elif ($j.pr | type == "number" and . == floor and . > 0 and . < 10000000000) | not then "pr: want a positive integer"
           elif ($j.head | type == "string" and test("^[0-9a-f]{40}$")) | not then "head: want 40 lowercase hex"
           elif ($j.entry | str and (explode | all(. >= 32 and . != 127))) | not then "schema: entry"
@@ -3371,10 +3390,12 @@ mq_evidence_check() {
 }
 
 # mq_ancestry <landed> <target>: the landed SHA is reachable from the target (compare
-# <landed>...<target>: ahead or identical), never through a local checkout.
+# <landed>...<target>: ahead or identical), never through a local checkout. The target
+# is URI-encoded like the branch lookups: a raw `#` or `?` would cut the path to another
+# branch's name (C-012).
 mq_ancestry() {
   local body st
-  gh_call body api "repos/$mq_repo/compare/$1...$2"
+  gh_call body api "repos/$mq_repo/compare/$1...$(jq -rn --arg b "$2" '$b | @uri')"
   if [ "$MQ_ERR" != ok ]; then
     mq_verdict=incomplete mq_verdict_detail="compare-$(mq_status)"
     return 0
@@ -3798,9 +3819,10 @@ st_queue() {
   target=$(jq -r '.default_branch | strings' <<<"$body" 2>/dev/null) || target=''
   [ -n "$target" ] || st_unreadable 'repository (no default_branch)'
   # A null mergeQueue (no queue on the branch) becomes one marker node; it is no queue
-  # only when it is the whole read (the first page), else the read is unreadable.
+  # only when it is the whole read (the first page), else the read is unreadable. An
+  # omitted member proves nothing: unreadable (C-015).
   gql_nodes nodes '.data.repository | if type == "object" then . else error("repository") end
-    | if .mergeQueue == null then {nodes: [{mq_no_queue: true}], pageInfo: {hasNextPage: false}}
+    | if has("mergeQueue") | not then error("mergeQueue") elif .mergeQueue == null then {nodes: [{mq_no_queue: true}], pageInfo: {hasNextPage: false}}
       else .mergeQueue.entries end' \
     -f "query=$MQ_QUEUE_QUERY" -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -f "branch=$target"
   [ "$MQ_ERR" = ok ] || st_unreadable "queue of $target ($(mq_status))"
@@ -4129,8 +4151,11 @@ cmd_status() {
 # --- commands ---------------------------------------------------------------------
 
 main() {
-  # gh would follow these to another repository or host; mq names both itself.
-  unset GH_HOST GH_REPO
+  # gh would follow these to another repository or host; mq names both itself. GH_HOST
+  # is pinned rather than unset: unset, gh would use a configured default host, which
+  # may be an Enterprise server (C-019).
+  unset GH_REPO
+  export GH_HOST=github.com
   local cmd=${1:-}
   case $cmd in
     -h | --help | help)
