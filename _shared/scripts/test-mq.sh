@@ -21,16 +21,35 @@
 #     -p <path>   PATH after the fake's bin directory (default: this script's PATH)
 #     -s          the single word after -- is a bash snippet, run with mq sourced
 #                 (its functions loaded, main not run) instead of mq arguments
+#     -E N=V      (scenario_run, scenario_spawn) an extra environment variable for this
+#                 step, after the sandbox's own (so -E XDG_STATE_HOME=... is a second
+#                 host's state, and -E MQ_TEST_KILL_AT=<point> kills mq there)
 #
 #   scenario_start <name> [<scenario-dir>]; scenario_run [options] <exit> <stdout-regex> -- <args...>
 #   (repeatable); scenario_end
 #       run_scenario split into steps that share one sandbox: fake gh consumption,
 #       fake clock and state directories persist between steps.
 #
+#   scenario_spawn [-E N=V]... <tag> -- <mq args...>; scenario_join <tag> <exit> <stdout-regex>
+#       One mq run started in the background inside the current sandbox, and its join
+#       (checked like a scenario_run step). Concurrent runs share the fake gh state.
+#   scenario_await <point>; scenario_release <point>
+#       Synchronise with a run started with -E MQ_TEST_HOLD_AT=<point>: wait until it
+#       reaches the point (mq creates $MQ_TEST_STATE/held-<point>), then let it go on.
+#
 #   assert_calls <name> <regex> <count>
 #       After a scenario: exactly <count> lines of its call log match <regex>. The
 #       log ($MQ_TEST_CALLS) holds "gh <argv>" per gh call (the calls-file form:
 #       -i dropped, newlines as spaces) and "sleep <seconds>" per fake sleep, in order.
+#       Request fields mq sends with -f/-F (a mutation's expectedHeadOid, say) are
+#       argv, so they are in the log; mq sends no request body on stdin.
+#
+#   assert_order <name> <regex-a> <regex-b>
+#       After a scenario: both occur in its call log and the last line matching <a>
+#       comes before the first line matching <b>.
+#
+#   assert_json <name> <file> <jq-expression>
+#       <file> (relative to the scenario's sandbox) is JSON and <jq-expression> is true.
 #
 #   expect_harness_failure <label> <regex> <run_scenario args...>
 #       The harness must report the scenario as FAIL with a reason matching <regex>.
@@ -116,14 +135,38 @@ scenario_start() { # <name> [<scenario-dir>]
   sb_step=0
 }
 
-scenario_run() { # [-C dir] [-e stderr-regex] [-p path] [-s] <exit> <stdout-regex> -- <args...>
-  local cwd="$sb/cwd" err_re='' path=$PATH snippet=0 want_rc want_out rc=0
+# sb_env <path> [N=V...]: the sandbox environment of one mq run, as env arguments in
+# sb_envs.
+sb_env() {
+  local path=$1
+  shift
+  sb_envs=(PATH="$sb/bin:$path" HOME="$sb/home" XDG_STATE_HOME="$sb/home/.local/state"
+    MQ_SLEEP=fake MQ_TEST_NOW="$sb_now" MQ_TEST_STATE="$sb/fake" MQ_TEST_CALLS="$sb/calls.log"
+    MQ_TEST_SCENARIO="$sb_data" "$@")
+}
+
+# sb_check <rc> <want-rc> <want-out> <err-regex> <out-file> <err-file>: one step's verdict.
+sb_check() {
+  local before
+  before=$(wc -l <"$sb/problems")
+  [ "$1" = "$2" ] || problem "step $sb_step: exit $1, want $2"
+  matches "$3" "$5" || problem "step $sb_step: stdout does not match /$3/"
+  [ -z "$4" ] || matches "$4" "$6" || problem "step $sb_step: stderr does not match /$4/"
+  if [ "$(wc -l <"$sb/problems")" != "$before" ]; then
+    { printf 'step %s stdout:\n' "$sb_step"; sed 's/^/  | /' "$5"
+      printf 'step %s stderr:\n' "$sb_step"; sed 's/^/  | /' "$6"; } >>"$sb/problems"
+  fi
+}
+
+scenario_run() { # [-C dir] [-e stderr-regex] [-p path] [-s] [-E N=V] <exit> <stdout-regex> -- <args...>
+  local cwd="$sb/cwd" err_re='' path=$PATH snippet=0 want_rc want_out rc=0 extra=()
   while :; do
     case ${1:-} in
       -C) cwd=$2; shift 2 ;;
       -e) err_re=$2; shift 2 ;;
       -p) path=$2; shift 2 ;;
       -s) snippet=1; shift ;;
+      -E) extra+=("$2"); shift 2 ;;
       *) break ;;
     esac
   done
@@ -138,19 +181,50 @@ scenario_run() { # [-C dir] [-e stderr-regex] [-p path] [-s] <exit> <stdout-rege
     set -- "$mq" "$@"
   fi
   sb_step=$((sb_step + 1))
-  (cd "$cwd" && env PATH="$sb/bin:$path" HOME="$sb/home" XDG_STATE_HOME="$sb/home/.local/state" \
-    MQ_SLEEP=fake MQ_TEST_NOW="$sb_now" MQ_TEST_STATE="$sb/fake" MQ_TEST_CALLS="$sb/calls.log" \
-    MQ_TEST_SCENARIO="$sb_data" "$BASH" "$@" >"$sb/out" 2>"$sb/err" </dev/null) || rc=$?
-  local before
-  before=$(wc -l <"$sb/problems")
-  [ "$rc" = "$want_rc" ] || problem "step $sb_step: exit $rc, want $want_rc"
-  matches "$want_out" "$sb/out" || problem "step $sb_step: stdout does not match /$want_out/"
-  [ -z "$err_re" ] || matches "$err_re" "$sb/err" || problem "step $sb_step: stderr does not match /$err_re/"
-  if [ "$(wc -l <"$sb/problems")" != "$before" ]; then
-    { printf 'step %s stdout:\n' "$sb_step"; sed 's/^/  | /' "$sb/out"
-      printf 'step %s stderr:\n' "$sb_step"; sed 's/^/  | /' "$sb/err"; } >>"$sb/problems"
-  fi
+  sb_env "$path" ${extra[@]+"${extra[@]}"}
+  (cd "$cwd" && env "${sb_envs[@]}" "$BASH" "$@" >"$sb/out" 2>"$sb/err" </dev/null) || rc=$?
+  sb_check "$rc" "$want_rc" "$want_out" "$err_re" "$sb/out" "$sb/err"
   return 0
+}
+
+scenario_spawn() { # [-E N=V]... <tag> -- <mq args...>
+  local extra=() tag
+  while [ "${1:-}" = -E ]; do extra+=("$2"); shift 2; done
+  tag=$1
+  [ "${2:-}" = -- ] || harness_bug "$sb_name: scenario_spawn <tag> -- <args>"
+  shift 2
+  sb_env "$PATH" ${extra[@]+"${extra[@]}"}
+  rm -f "$sb/rc.$tag"
+  (
+    rc=0
+    cd "$sb/cwd" && env "${sb_envs[@]}" "$BASH" "$mq" "$@" >"$sb/out.$tag" 2>"$sb/err.$tag" </dev/null || rc=$?
+    printf '%s\n' "$rc" >"$sb/rc.$tag.tmp"
+    mv "$sb/rc.$tag.tmp" "$sb/rc.$tag"
+  ) &
+}
+
+# sb_await_file <file>: waits up to 60 s of wall-clock time (synchronisation only);
+# fails the scenario when the file does not appear.
+sb_await_file() {
+  local n=0
+  until [ -e "$1" ]; do
+    n=$((n + 1))
+    if [ "$n" -ge 1200 ]; then
+      problem "${1##*/} did not appear within 60 s"
+      return 0
+    fi
+    sleep 0.05
+  done
+}
+scenario_await() { sb_await_file "$sb/fake/held-$1"; }
+scenario_release() { : >"$sb/fake/release-$1"; }
+
+scenario_join() { # <tag> <exit> <stdout-regex>
+  local rc
+  sb_await_file "$sb/rc.$1"
+  read -r rc <"$sb/rc.$1"
+  sb_step=$((sb_step + 1))
+  sb_check "$rc" "$2" "$3" '' "$sb/out.$1" "$sb/err.$1"
 }
 
 scenario_end() {
@@ -170,7 +244,7 @@ run_scenario() { # [options] <name> <exit> <stdout-regex> -- <args...>
   local opts=() dir=''
   while :; do
     case ${1:-} in
-      -C | -e | -p) opts+=("$1" "$2"); shift 2 ;;
+      -C | -e | -p | -E) opts+=("$1" "$2"); shift 2 ;;
       -d) dir=$2; shift 2 ;;
       -s) opts+=("$1"); shift ;;
       *) break ;;
@@ -195,6 +269,29 @@ assert_calls() { # <name> <regex> <count>
   fi
 }
 
+assert_order() { # <name> <regex-a> <regex-b>
+  local log="$t/s/$1/calls.log" a b
+  [ -f "$log" ] || harness_bug "assert_order: no scenario named $1"
+  a=$(grep -En -- "$2" "$log" | tail -n 1 | cut -d: -f1) || true
+  b=$(grep -En -- "$3" "$log" | head -n 1 | cut -d: -f1) || true
+  if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then
+    ok "$1: /$2/ before /$3/"
+  else
+    sed 's/^/call log: /' "$log" >"$t/assert.detail"
+    not_ok "$1: /$2/ (last at line ${a:-none}) is not before /$3/ (first at line ${b:-none})" "$t/assert.detail"
+  fi
+}
+
+assert_json() { # <name> <file> <jq-expression>
+  local f="$t/s/$1/$2"
+  if [ -f "$f" ] && jq -e "$3" "$f" >/dev/null 2>&1; then
+    ok "$1: $2 satisfies $3"
+  else
+    { printf '%s:\n' "$2"; cat "$f" 2>&1 || true; } >"$t/assert.detail"
+    not_ok "$1: $2 does not satisfy $3" "$t/assert.detail"
+  fi
+}
+
 expect_harness_failure() { # <label> <reason-regex> <run_scenario args...>
   local label=$1 re=$2 out
   shift 2
@@ -215,7 +312,7 @@ run_scenario usage_help 0 '^usage: mq ' -- --help
 run_scenario usage_help_short 0 '^usage: mq ' -- -h
 run_scenario usage_help_word 0 '^usage: mq ' -- help
 run_scenario usage_subcommand_help 0 '^usage: mq ' -- enqueue --help
-for sub in enqueue wait status; do
+for sub in wait status; do
   run_scenario -e "^mq: $sub: not implemented" "stub_$sub" 2 '^$' -- "$sub"
 done
 
@@ -1559,6 +1656,757 @@ e_usage evidence_usage_unknown_event '^mq: evidence: ' "$E_RUN" --attempt 1 --ex
 e_usage evidence_usage_unknown_option '^mq: evidence: unknown option --frob' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event merge_group --repo o/r --frob
 e_usage evidence_usage_policy_missing_file '^mq: evidence: ' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event pull_request --pr 7 --base-ref main --repo o/r --policy "$t/nope.json"
 e_usage evidence_usage_policy_invalid '^mq: evidence: ' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event pull_request --pr 7 --base-ref main --repo o/r --policy "$t/policy-invalid.json"
+
+# --- attempt handles ------------------------------------------------------------------
+# The handle is mq1. plus unpadded base64url of compact JSON with keys in a fixed order.
+# henc <json>: the platform's base64 (BSD or GNU), independent of mq's jq codec.
+henc() { printf 'mq1.%s' "$(printf '%s' "$1" | base64 | tr -d '\n=' | tr '+/' '-_')"; }
+Q_OP=3f2b8c1e-7d4a-4e6b-9c0d-1a2b3c4d5e6f
+Q_OP2=9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a
+Q_RUN=48700000007
+Q_ENTRY=MQE_lQDOWO_DNs8AAAABV9X3J84ABiX2zgTLiok
+Q_AT=2026-12-11T04:40:55Z
+Q_TIP2=9999999999999999999999999999999999999999
+Q_ARGV=(7 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$E_BASE" --result result.json --repo o/r)
+hjson() { # <entry> <enqueued_at> <op> [pr]: a canonical handle payload
+  printf '{"v":1,"repo":"o/r","base":"main","pr":%s,"head":"%s","entry":"%s","enqueued_at":"%s","op":"%s"}' \
+    "${4:-7}" "$E_HEAD" "$1" "$2" "$3"
+}
+Q_HANDLE=$(henc "$(hjson "$Q_ENTRY" "$Q_AT" "$Q_OP")")
+ok_handle="^$Q_HANDLE\$"
+
+run_scenario -s handle_matches_platform_base64 0 "$ok_handle" -- \
+  "mq_handle_make h o/r main 7 $E_HEAD $Q_ENTRY $Q_AT $Q_OP; printf '%s\n' \"\$h\""
+# Entry IDs are opaque: base64url characters, base64 specials, quotes, backslashes and
+# non-ASCII text all survive a round trip, and the handle stays in the base64url alphabet.
+run_scenario -s handle_roundtrip_opaque_ids 0 '^ok ok ok ok ok$' -- \
+  'r=; for e in MQE_lQDOWO_DNs8AAAABV8QE_c4ABiW_zgTLCe0 "a+b/c=d==" "q\"uo\\te" "ünïcödé" "-_-"; do
+     mq_handle_make h o/r main 7 cccccccccccccccccccccccccccccccccccccccc "$e" 2026-12-11T04:40:55Z '"$Q_OP"'
+     if [[ $h =~ ^mq1\.[A-Za-z0-9_-]+$ ]] && mq_handle_parse "$h" && [ "$mqh_entry" = "$e" ] && [ "$mqh_pr" = 7 ] \
+       && [ "$mqh_op" = '"$Q_OP"' ] && [ "$mqh_base" = main ]; then r="$r ok"; else r="$r bad:$e"; fi
+   done; echo $r'
+
+# Malformed handles and arguments: exit 2 before any path or remote call.
+q_usage() { # <name> <stderr regex> <args...>
+  local n=$1 re=$2
+  shift 2
+  run_scenario -e "$re" "$n" 2 '^$' -- enqueue "$@"
+  assert_calls "$n" '^gh ' 0
+  if [ -e "$t/s/$n/home/.local/state/mq" ]; then not_ok "$n: wrote state"; else ok "$n: no state written"; fi
+}
+q_bad_handle() { # <case> <handle>
+  q_usage "handle_malformed_2_no_calls/$1" '^mq: enqueue: --retry-of: ' "${Q_ARGV[@]}" --retry-of "$2" --infra-retry 'runner lost'
+}
+good_payload=$(hjson MQE_prev 2026-12-11T04:41:00Z "$Q_OP2")
+q_bad_handle version-prefix "mq2.${Q_HANDLE#mq1.}"
+q_bad_handle version-field "$(henc "${good_payload/\"v\":1/\"v\":2}")"
+q_bad_handle schema-extra-key "$(henc "${good_payload%\}},\"extra\":1}")"
+q_bad_handle schema-missing-key "$(henc "${good_payload/,\"entry\":\"MQE_prev\"/}")"
+q_bad_handle schema-key-order "$(henc "$(jq -cS . <<<"$good_payload")")"
+q_bad_handle schema-not-json "$(henc 'not json')"
+q_bad_handle schema-not-base64url 'mq1.ab+c/d'
+q_bad_handle schema-padded "$(henc "$good_payload")=="
+q_bad_handle pr-zero "$(henc "$(hjson MQE_prev 2026-12-11T04:41:00Z "$Q_OP2" 0)")"
+q_bad_handle pr-string "$(henc "$(hjson MQE_prev 2026-12-11T04:41:00Z "$Q_OP2" '"7"')")"
+q_bad_handle head-short "$(henc "${good_payload/$E_HEAD/cccc}")"
+q_bad_handle op-uppercase "$(henc "$(hjson MQE_prev 2026-12-11T04:41:00Z 9E8D7C6B-5A49-4382-A716-0F1E2D3C4B5A)")"
+q_bad_handle op-not-uuid "$(henc "$(hjson MQE_prev 2026-12-11T04:41:00Z op-1)")"
+q_bad_handle enqueued-at "$(henc "$(hjson MQE_prev yesterday "$Q_OP2")")"
+q_bad_handle other-pr "$(henc "$(hjson MQE_prev 2026-12-11T04:41:00Z "$Q_OP2" 8)")"
+q_usage handle_malformed_2_no_calls/args-pr '^mq: enqueue: ' x7 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$E_BASE" --result result.json --repo o/r
+q_usage handle_malformed_2_no_calls/args-pr-zero '^mq: enqueue: ' 0 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$E_BASE" --result result.json --repo o/r
+q_usage handle_malformed_2_no_calls/args-head '^mq: enqueue: ' 7 --op "$Q_OP" --head cccc --assessed-base "$E_BASE" --result result.json --repo o/r
+q_usage handle_malformed_2_no_calls/args-op '^mq: enqueue: ' 7 --op 3F2B8C1E-7D4A-4E6B-9C0D-1A2B3C4D5E6F --head "$E_HEAD" --assessed-base "$E_BASE" --result result.json --repo o/r
+q_usage handle_malformed_2_no_calls/args-assessed-base '^mq: enqueue: ' 7 --op "$Q_OP" --head "$E_HEAD" --assessed-base main --result result.json --repo o/r
+q_usage enqueue_usage_result_required '^mq: enqueue: ' 7 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$E_BASE" --repo o/r
+q_usage enqueue_usage_unknown_option '^mq: enqueue: unknown option --frob' "${Q_ARGV[@]}" --frob
+q_usage enqueue_usage_readmit_jump_refused '^mq: enqueue: ' "${Q_ARGV[@]}" --readmit --jump
+q_usage enqueue_usage_retry_needs_diagnosis '^mq: enqueue: ' "${Q_ARGV[@]}" --retry-of "$(henc "$good_payload")"
+q_usage enqueue_usage_readmit_with_retry '^mq: enqueue: ' "${Q_ARGV[@]}" --readmit --retry-of "$(henc "$good_payload")" --infra-retry x
+
+# --- mq enqueue -----------------------------------------------------------------------
+# Scenarios are generated at test time in $t/mode/<name>/ with the mode helpers (madd,
+# medit, mresp, mdrop, mjq) from the base payloads in testdata/mq/enqueue/, the mode
+# fixtures (queue state on main) and the evidence run and job. Shapes follow the Phase 0
+# traces (docs/superpowers/specs/merge-queue-probe/): pr.json is the GraphQL pull request
+# read (the snapshots.jsonl fields), timeline.json a timelineItems page (pr-timelines.json
+# shapes; the PullRequestCommit items are synthetic), enqueued.json and the
+# refusal-*.json bodies are mutations.log lines verbatim, except the two
+# refusal-*.synthetic.json bodies, which Phase 0 did not observe (their messages are
+# assumed), and queue.json is a mergeQueue entries page (snapshots.jsonl). The world: PR 7,
+# head feature@cccc…, target main at 1111… (the assessed base), post-ready run
+# 48700000007 (created 04:36:08 after the ready event at 04:36:05) with every Placeholder
+# step successful. Every read is one keyed line in <dir>/keys, rendered as the calls file,
+# so a skipped read is an unconsumed line and an extra read an unexpected call. Phases in
+# call order: pr (eligibility PR read), elig (+ mode), poll (PR, timeline, runs, jobs),
+# hist (timeline), snap (--jump only: queue and running group runs), final (PR,
+# timeline, open PRs, mode, target tip), send (the mutation).
+qb="$data/enqueue"
+qkey() { # <key>: the standard glob TAB response of one read
+  case $1 in
+    pr) printf 'api graphql *autoMergeRequest*-F number=7\tpr.json' ;;
+    timeline) printf 'api graphql *REMOVED_FROM_MERGE_QUEUE_EVENT*-F number=7\ttimeline.json' ;;
+    runs) printf 'api repos/o/r/actions/runs?event=pull_request&head_sha=%s&per_page=100&page=1\truns.json' "$E_HEAD" ;;
+    jobs) printf 'api repos/o/r/actions/runs/%s/attempts/1/jobs?per_page=100&page=1\tjobs.json' "$Q_RUN" ;;
+    openprs) printf 'api repos/o/r/pulls?state=open&head=o%%3Afeature&per_page=100&page=1\topen-prs.json' ;;
+    tip) printf 'api repos/o/r/branches/main\tbranch.json' ;;
+    mutation) printf 'api graphql *enqueuePullRequest*\tenqueued.json' ;;
+    queue) printf 'api graphql *mergeQueue(branch*-f branch=main\tqueue.json' ;;
+    mgruns) printf 'api repos/o/r/actions/runs?event=merge_group&status=in_progress&per_page=100&page=1\tmg-runs.json' ;;
+    mgqueued) printf 'api repos/o/r/actions/runs?event=merge_group&status=queued&per_page=100&page=1\tmg-none.json' ;;
+    *) harness_bug "qkey: unknown key $1" ;;
+  esac
+}
+qk() { printf '%s\t%s\n' "$2" "$(qkey "$3")" >>"$(mdir "$1")/keys"; } # <name> <label> <key>
+qmode() { # <name> <prefix>: the twelve reads of mq mode in the queue state
+  local k
+  for k in repo branch root github workflows ci nightly rules active ruleset vars orgvars; do
+    printf '%s.%s\t%s\n' "$2" "$k" "$(mkey "$k")" >>"$(mdir "$1")/keys"
+  done
+}
+# A pull_request run of the ready cycle: the evidence run as PR 7's run.
+Q_RUN_JQ='.id = $id | .event = "pull_request" | .head_branch = "feature" | .display_title = "Add the feature"
+  | .created_at = $at | .run_started_at = $at | .updated_at = "2026-12-11T04:39:10Z"
+  | .url = "https://api.github.com/repos/o/r/actions/runs/\($id)"
+  | .html_url = "https://github.com/o/r/actions/runs/\($id)"'
+qnew() { # <name> <last phase: pr|elig|poll|hist|final|send> [jump]
+  local n=$1 last=$2 jump=${3:-} d ph
+  d=$(mdir "$n")
+  [ ! -e "$d" ] || harness_bug "qnew: duplicate scenario $n"
+  mkdir -p "$d"
+  cp "$mb"/* "$qb"/* "$d/"
+  cp "$canonical" "$d/ci.yml"
+  cp "$example" "$d/policy.json"
+  jq '[.]' "$eb/pull.json" >"$d/open-prs.json"
+  jq --argjson id "$Q_RUN" --arg at 2026-12-11T04:36:08Z "$Q_RUN_JQ"' | {total_count: 1, workflow_runs: [.]}' \
+    "$eb/run.json" >"$d/runs.json"
+  jq '.workflow_runs[0] |= (.status = "in_progress" | .conclusion = null)' "$d/runs.json" >"$d/runs-pending.json"
+  # The placeholder run: in every required lane the Placeholder step ran and the rest skipped.
+  jq --argjson checks "$(jq -c .required_checks "$example")" --argjson id "$Q_RUN" '
+    . as $t
+    | {total_count: ($checks | length), jobs: [$checks | to_entries[] | . as $e | $t
+       | .id += $e.key | .name = $e.value | .run_id = $id | .head_branch = "feature"
+       | .steps = [.steps[] | select($e.value == "ci-required" or (.name != "Workflow contract" and .name != "Queue policy"))
+           | .conclusion = (if .name == "Placeholder" or .name == "Set up job" or .name == "Complete job" then "success" else "skipped" end)]
+       | .steps |= [to_entries[] | .value.number = .key + 1 | .value]]}' "$eb/job.json" >"$d/jobs.json"
+  jq --arg s "$Q_TIP2" '.commit.sha = $s' "$mb/branch.json" >"$d/branch-moved.json"
+  printf '{"total_count": 0, "workflow_runs": []}\n' >"$d/mg-none.json"
+  cp "$d/mg-none.json" "$d/mg-runs.json"
+  : >"$d/keys"
+  for ph in pr elig poll hist snap final send; do
+    case $ph in
+      pr) qk "$n" pr.1 pr ;;
+      elig) qmode "$n" m1 ;;
+      poll) qk "$n" pr.2 pr; qk "$n" tl.1 timeline; qk "$n" runs runs; qk "$n" jobs jobs ;;
+      hist) qk "$n" tl.2 timeline ;;
+      snap) if [ -n "$jump" ]; then qk "$n" queue queue; qk "$n" mgruns mgruns; qk "$n" mgqueued mgqueued; fi ;;
+      final) qk "$n" pr.3 pr; qk "$n" tl.3 timeline; qk "$n" openprs openprs; qmode "$n" m2; qk "$n" tip tip ;;
+      send) qk "$n" mutation mutation ;;
+    esac
+    [ "$ph" != "$last" ] || break
+  done
+  printf '%s\n' "${Q_ARGV[*]}${jump:+ --jump}" >"$d/args"
+}
+qrender() { cut -f2,3 "$(mdir "$1")/keys" | tr '\t' ' ' >"$(mdir "$1")/calls"; }
+qrun() { # [-e stderr-regex] <name> <exit> <stdout-regex> [extra mq enqueue args...]
+  local opts=() args=()
+  while :; do
+    case ${1:-} in
+      -e) opts+=("$1" "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  local n=$1 rc=$2 re=$3
+  shift 3
+  qrender "$n"
+  read -r -a args <"$(mdir "$n")/args"
+  run_scenario ${opts[@]+"${opts[@]}"} -d "$(mdir "$n")" "$n" "$rc" "$re" -- enqueue "${args[@]}" "$@"
+}
+qstart() { qrender "$1"; scenario_start "$1" "$(mdir "$1")"; }
+# qstep [-E N=V] [-e stderr-regex] <name> <exit> <stdout-regex> [extra args...]: one step
+# of a started scenario with its stored enqueue arguments; qspawn [-E N=V]... <tag> <name>
+# starts one in the background.
+qstep() {
+  local opts=() args=()
+  while :; do
+    case ${1:-} in
+      -E | -e) opts+=("$1" "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  local n=$1 rc=$2 re=$3
+  shift 3
+  read -r -a args <"$(mdir "$n")/args"
+  scenario_run ${opts[@]+"${opts[@]}"} "$rc" "$re" -- enqueue "${args[@]}" "$@"
+}
+qspawn() {
+  local opts=() args=()
+  while [ "${1:-}" = -E ]; do opts+=("$1" "$2"); shift 2; done
+  read -r -a args <"$(mdir "$2")/args"
+  scenario_spawn ${opts[@]+"${opts[@]}"} "$1" -- enqueue "${args[@]}"
+}
+qtl() { # <name> <file> <jq nodes edit>: a timeline page from the base one
+  local d
+  d=$(mdir "$1")
+  jq ".data.repository.pullRequest.timelineItems.nodes |= ($3)" "$qb/timeline.json" >"$d/$2"
+}
+qresult() { assert_json "$1" cwd/result.json "$2"; } # <name> <jq-expression>
+qintent() { # <name> <jq-expression>: the scenario's one intent file
+  local f
+  f=$(find "$t/s/$1/home/.local/state/mq/v1" -name 'intent-*.json' 2>/dev/null) || true
+  if [ -n "$f" ] && [ "$(printf '%s\n' "$f" | wc -l | tr -d ' ')" = 1 ] && jq -e "$2" "$f" >/dev/null 2>&1; then
+    ok "$1: intent satisfies $2"
+  else
+    { printf 'intent files: %s\n' "${f:-none}"; [ -z "$f" ] || cat "$f"; } >"$t/assert.detail"
+    not_ok "$1: intent does not satisfy $2" "$t/assert.detail"
+  fi
+}
+# qintent_dir: the current sandbox's intent directory for $Q_OP (created when absent).
+qintent_dir() {
+  local f
+  f=$(find "$sb/home/.local/state/mq/v1" -name "intent-$Q_OP.json" 2>/dev/null) || true
+  if [ -n "$f" ]; then dirname "$f"; else mkdir -p "$sb/no-intent" && printf '%s\n' "$sb/no-intent"; fi
+}
+no_sleep() { assert_calls "$1" '^sleep' 0; }
+no_mutation() { assert_calls "$1" 'enqueuePullRequest' 0; }
+one_mutation() { assert_calls "$1" 'enqueuePullRequest' 1; }
+PR_EDIT='.data.repository.pullRequest'
+qpr() { mjq "$1" "$2" "$PR_EDIT |= ($3)"; } # <name> <file> <edit>; the file must exist
+qprfile() { cp "$qb/pr.json" "$(mdir "$1")/$2"; qpr "$1" "$2" "$3"; } # <name> <new file> <edit>
+# A reconciliation: the PR and the timeline, read-only.
+qrecon() { qk "$1" pr.r pr; qk "$1" tl.r timeline; }
+
+# The admitted path.
+qnew enqueue_result_file_written send
+qrun enqueue_result_file_written 0 "$ok_handle"
+assert_out_lines enqueue_result_file_written 1
+qresult enqueue_result_file_written "keys == ([\"v\",\"command\",\"op\",\"exit\",\"outcome\",\"recovery\",\"handle\",\"position\",\"detail\",\"host\",\"pid\",\"at\"] | sort)
+  and .v == 1 and .command == \"enqueue\" and .op == \"$Q_OP\" and .exit == 0 and .outcome == \"admitted\"
+  and .recovery == \"none\" and .handle == \"$Q_HANDLE\" and .position == 1 and (.detail | type) == \"string\"
+  and (.host | type == \"string\" and length > 0) and (.pid | type) == \"number\" and (.at | test(\"^[0-9-]{10}T[0-9:]{8}Z$\"))"
+qintent enqueue_result_file_written ".state == \"accepted\" and .response.data.enqueuePullRequest.mergeQueueEntry.id == \"$Q_ENTRY\" and .post_ready_run == $Q_RUN"
+no_sleep enqueue_result_file_written
+assert_calls enqueue_result_file_written 'graphql .*autoMergeRequest' 3
+
+qnew enqueue_expected_head_oid_sent send
+qrun enqueue_expected_head_oid_sent 0 "$ok_handle"
+assert_calls enqueue_expected_head_oid_sent "^gh api graphql -f query=mutation.*enqueuePullRequest.* -f id=PR_kwDOsynthetic7 -f expectedHeadOid=$E_HEAD -F jump=false\$" 1
+# The final reads come before the claim and the one mutation, which is the last call.
+assert_order enqueue_expected_head_oid_sent 'repos/o/r/branches/main$' 'enqueuePullRequest'
+assert_order enqueue_expected_head_oid_sent 'pulls\?state=open' 'enqueuePullRequest'
+assert_calls enqueue_expected_head_oid_sent 'enqueuePullRequest' 1
+
+# Eligibility: refused before any wait (no sleep, no mutation).
+qnew enqueue_ineligible_no_sleep/closed pr
+qpr enqueue_ineligible_no_sleep/closed pr.json '.state = "CLOSED"'
+qnew enqueue_ineligible_no_sleep/cross-repo pr
+qpr enqueue_ineligible_no_sleep/cross-repo pr.json '.isCrossRepository = true | .headRepository.nameWithOwner = "fork/r"'
+qnew enqueue_ineligible_no_sleep/wrong-target elig
+qpr enqueue_ineligible_no_sleep/wrong-target pr.json '.baseRefName = "alt"'
+qnew enqueue_ineligible_no_sleep/non-queue elig
+mjq enqueue_ineligible_no_sleep/non-queue variables.json "$no_vars"
+qrun enqueue_ineligible_no_sleep/closed 15 '^refused: closed$'
+qrun enqueue_ineligible_no_sleep/cross-repo 15 '^refused: cross-repository'
+qrun enqueue_ineligible_no_sleep/wrong-target 15 '^refused: wrong-target alt'
+qrun enqueue_ineligible_no_sleep/non-queue 15 '^refused: mode hold: transition variable-absent$'
+for c in closed cross-repo wrong-target non-queue; do
+  no_sleep "enqueue_ineligible_no_sleep/$c"
+  no_mutation "enqueue_ineligible_no_sleep/$c"
+done
+qresult enqueue_ineligible_no_sleep/closed '.exit == 15 and .outcome == "refused" and .recovery == "new-op" and .handle == null'
+qintent enqueue_ineligible_no_sleep/closed '.state == "failed:15"'
+qnew enqueue_cross_repo_15 pr
+qpr enqueue_cross_repo_15 pr.json '.headRepository.nameWithOwner = "someone/r"'
+qrun enqueue_cross_repo_15 15 '^refused: cross-repository'
+qnew enqueue_head_changed_at_eligibility_12 pr
+qpr enqueue_head_changed_at_eligibility_12 pr.json '.headRefOid = "dddddddddddddddddddddddddddddddddddddddd"'
+qrun enqueue_head_changed_at_eligibility_12 12 '^head-changed: dddddddddddddddddddddddddddddddddddddddd$'
+qnew enqueue_already_queued_live_entry_15 pr
+qpr enqueue_already_queued_live_entry_15 pr.json '.mergeQueueEntry = {id: "MQE_other", state: "QUEUED", position: 1, enqueuedAt: "2026-12-11T04:39:00Z"}'
+qrun enqueue_already_queued_live_entry_15 15 '^refused: already-queued'
+qnew enqueue_mode_policy_15 elig
+mjq enqueue_mode_policy_15 rules.json "$strict_on"
+qrun enqueue_mode_policy_15 15 '^refused: mode hold: policy rules: '
+no_sleep enqueue_mode_policy_15
+qnew enqueue_mode_indeterminate_at_eligibility_20 elig
+mresp enqueue_mode_indeterminate_at_eligibility_20 m1.rules 500
+mdrop enqueue_mode_indeterminate_at_eligibility_20 m1.active m1.ruleset m1.vars m1.orgvars
+qrun enqueue_mode_indeterminate_at_eligibility_20 20 '^indeterminate: mode hold: indeterminate rules-500$'
+qresult enqueue_mode_indeterminate_at_eligibility_20 '.exit == 20 and .recovery == "resume"'
+qintent enqueue_mode_indeterminate_at_eligibility_20 '.state == "prepared"'
+
+# Armed requests (R6): at eligibility, in the final reads, and unreadable.
+qnew enqueue_armed_request_15 pr
+qpr enqueue_armed_request_15 pr.json '.autoMergeRequest = {enabledAt: "2026-12-11T04:37:00Z"}'
+qrun enqueue_armed_request_15 15 '^refused: armed$'
+qnew enqueue_armed_request_final_read_15 final
+qprfile enqueue_armed_request_final_read_15 pr-armed.json '.autoMergeRequest = {enabledAt: "2026-12-11T04:39:00Z"}'
+mresp enqueue_armed_request_final_read_15 pr.3 pr-armed.json
+mdrop enqueue_armed_request_final_read_15 tl.3 openprs m2.repo m2.branch m2.root m2.github m2.workflows m2.ci m2.nightly m2.rules m2.active m2.ruleset m2.vars m2.orgvars tip
+qrun enqueue_armed_request_final_read_15 15 '^refused: armed$'
+no_mutation enqueue_armed_request_final_read_15
+qnew enqueue_armed_unreadable_20 pr
+qpr enqueue_armed_unreadable_20 pr.json 'del(.autoMergeRequest)'
+qrun enqueue_armed_unreadable_20 20 '^indeterminate: pull request unreadable'
+qresult enqueue_armed_unreadable_20 '.exit == 20 and .recovery == "resume"'
+
+# The post-ready run (R3): the current ready cycle's run, waited for on the fake clock.
+qnew enqueue_full_run_without_placeholders_re_ready_15 poll
+mjq enqueue_full_run_without_placeholders_re_ready_15 jobs.json \
+  '.jobs |= map(.steps |= map(if .name == "Placeholder" then .conclusion = "skipped" elif .name == "Task" then .conclusion = "success" else . end))'
+qrun enqueue_full_run_without_placeholders_re_ready_15 15 '^refused: re-ready'
+no_sleep enqueue_full_run_without_placeholders_re_ready_15
+# Q18: a push while ready runs a synchronize run on the new head, but the ready cycle
+# needs a ready event after the head became current.
+qnew enqueue_synchronize_while_ready_per_q18 poll
+mdrop enqueue_synchronize_while_ready_per_q18 runs jobs
+qtl enqueue_synchronize_while_ready_per_q18 timeline.json '[{__typename: "PullRequestCommit", commit: {oid: "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", committedDate: "2026-12-11T04:20:00Z"}},
+  {__typename: "ReadyForReviewEvent", createdAt: "2026-12-11T04:25:00Z"}, .[0]]'
+qrun enqueue_synchronize_while_ready_per_q18 15 '^refused: not-ready'
+no_sleep enqueue_synchronize_while_ready_per_q18
+qnew enqueue_no_ready_event_15 poll
+mdrop enqueue_no_ready_event_15 runs jobs
+qtl enqueue_no_ready_event_15 timeline.json '[.[0]]'
+qrun enqueue_no_ready_event_15 15 '^refused: not-ready'
+
+qnew enqueue_waits_post_ready send
+mresp enqueue_waits_post_ready runs runs-pending.json
+madd enqueue_waits_post_ready runs.2 "$(qkey runs | cut -f1)" runs.json
+qk enqueue_waits_post_ready pr.2b pr
+qk enqueue_waits_post_ready tl.1b timeline
+qrun enqueue_waits_post_ready 0 "$ok_handle"
+assert_calls enqueue_waits_post_ready '^sleep 120$' 1
+assert_calls enqueue_waits_post_ready '^sleep' 1
+one_mutation enqueue_waits_post_ready
+
+qnew enqueue_old_green_from_previous_cycle_ignored send
+qtl enqueue_old_green_from_previous_cycle_ignored timeline.json '. + [{__typename: "ConvertToDraftEvent", createdAt: "2026-12-11T04:37:00Z"},
+  {__typename: "ReadyForReviewEvent", createdAt: "2026-12-11T04:50:00Z"}]'
+d=$(mdir enqueue_old_green_from_previous_cycle_ignored)
+jq --argjson id 48700000008 --arg at 2026-12-11T04:50:04Z ".workflow_runs += [.workflow_runs[0] | $Q_RUN_JQ]" "$d/runs.json" >"$d/runs-both.json"
+jq '.jobs |= map(.run_id = 48700000008)' "$d/jobs.json" >"$d/jobs-new.json"
+madd enqueue_old_green_from_previous_cycle_ignored runs.2 "$(qkey runs | cut -f1)" runs-both.json
+medit enqueue_old_green_from_previous_cycle_ignored jobs 2 'api repos/o/r/actions/runs/48700000008/attempts/1/jobs?per_page=100&page=1'
+mresp enqueue_old_green_from_previous_cycle_ignored jobs jobs-new.json
+qk enqueue_old_green_from_previous_cycle_ignored pr.2b pr
+qk enqueue_old_green_from_previous_cycle_ignored tl.1b timeline
+qrun enqueue_old_green_from_previous_cycle_ignored 0 "$ok_handle"
+assert_calls enqueue_old_green_from_previous_cycle_ignored "runs/$Q_RUN/attempts" 0
+assert_calls enqueue_old_green_from_previous_cycle_ignored '^sleep 120$' 1
+qintent enqueue_old_green_from_previous_cycle_ignored '.post_ready_run == 48700000008'
+
+# During the wait: draft, retarget and a head push end it; a 15 or 12 is persisted.
+during_wait() { # <name> <pr edit> <exit> <regex>
+  qnew "$1" poll
+  mresp "$1" runs runs-pending.json
+  mdrop "$1" jobs
+  qprfile "$1" pr-later.json "$2"
+  qk "$1" pr.2b pr
+  mresp "$1" pr.2b pr-later.json
+  qstart "$1"
+  qstep "$1" "$3" "$4"
+  # The replay of the same op returns the persisted outcome with no read.
+  qstep "$1" "$3" "$4"
+  scenario_end
+  assert_calls "$1" '^sleep 120$' 1
+  assert_calls "$1" 'autoMergeRequest' 3
+  no_mutation "$1"
+  qresult "$1" ".exit == $3 and .recovery == \"new-op\""
+}
+during_wait enqueue_convert_to_draft_during_wait_15 '.isDraft = true' 15 '^refused: draft$'
+during_wait enqueue_retarget_during_wait_15 '.baseRefName = "alt"' 15 '^refused: retargeted alt$'
+during_wait enqueue_head_push_during_wait_12 '.headRefOid = "dddddddddddddddddddddddddddddddddddddddd"' 12 '^head-changed: d{40}$'
+
+placeholder_case() { # <name> <run conclusion> <jobs edit> <regex>
+  qnew "$1" poll
+  mjq "$1" runs.json ".workflow_runs[0].conclusion = \"$2\""
+  mjq "$1" jobs.json "$3"
+  qrun "$1" 15 "$4"
+  no_mutation "$1"
+}
+placeholder_case enqueue_placeholder_failed_15 failure \
+  "$(ejob ci-desktop-web '.conclusion = "failure" | .steps |= map(if .name == "Placeholder" then .conclusion = "failure" else . end)')" \
+  '^refused: placeholder-failed'
+placeholder_case enqueue_placeholder_cancelled_15 cancelled \
+  "$(ejob ci-desktop-web '.conclusion = "cancelled" | .steps |= map(if .name == "Placeholder" then .conclusion = "cancelled" else . end)')" \
+  '^refused: placeholder-cancelled'
+
+# Still pending after 180 minutes: 91 polls, 90 sleeps of 120 s, then 20 with the run URL.
+qnew enqueue_pending_180_min_20 poll
+mdrop enqueue_pending_180_min_20 jobs
+mresp enqueue_pending_180_min_20 runs 'runs-pending.json*91'
+mresp enqueue_pending_180_min_20 pr.2 'pr.json*91'
+mresp enqueue_pending_180_min_20 tl.1 'timeline.json*91'
+qrun enqueue_pending_180_min_20 20 "^indeterminate: post-ready run pending after 180 minutes: https://github.com/o/r/actions/runs/$Q_RUN\$"
+assert_calls enqueue_pending_180_min_20 '^sleep 120$' 90
+no_mutation enqueue_pending_180_min_20
+qresult enqueue_pending_180_min_20 '.exit == 20 and .recovery == "resume"'
+qintent enqueue_pending_180_min_20 '.state == "prepared"'
+
+# A read outage backs off 120, 240, 480, 600, 600 s and ends after 30 minutes without a
+# successful read.
+qnew enqueue_wait_read_outage_20_resume poll
+mdrop enqueue_wait_read_outage_20_resume jobs
+mresp enqueue_wait_read_outage_20_resume runs '500*6'
+mresp enqueue_wait_read_outage_20_resume pr.2 'pr.json*6'
+mresp enqueue_wait_read_outage_20_resume tl.1 'timeline.json*6'
+qrun enqueue_wait_read_outage_20_resume 20 '^indeterminate: no successful read for 30 minutes'
+assert_calls enqueue_wait_read_outage_20_resume '^sleep (120|240|480)$' 3
+assert_calls enqueue_wait_read_outage_20_resume '^sleep 600$' 2
+qresult enqueue_wait_read_outage_20_resume '.recovery == "resume"'
+
+# The final reads, immediately before the claim: every refusal with zero mutations.
+qnew enqueue_target_change_during_history_read_15 hist
+qtl enqueue_target_change_during_history_read_15 timeline-retargeted.json '. + [{__typename: "BaseRefChangedEvent", createdAt: "2026-12-11T04:45:00Z", currentRefName: "alt"}]'
+mresp enqueue_target_change_during_history_read_15 tl.2 timeline-retargeted.json
+qrun enqueue_target_change_during_history_read_15 15 '^refused: retargeted alt$'
+no_mutation enqueue_target_change_during_history_read_15
+qnew enqueue_ready_change_during_jump_snapshot_15 final jump
+qprfile enqueue_ready_change_during_jump_snapshot_15 pr-draft.json '.isDraft = true'
+mresp enqueue_ready_change_during_jump_snapshot_15 pr.3 pr-draft.json
+mdrop enqueue_ready_change_during_jump_snapshot_15 tl.3 openprs m2.repo m2.branch m2.root m2.github m2.workflows m2.ci m2.nightly m2.rules m2.active m2.ruleset m2.vars m2.orgvars tip
+qrun enqueue_ready_change_during_jump_snapshot_15 15 '^refused: draft$'
+no_mutation enqueue_ready_change_during_jump_snapshot_15
+qnew enqueue_base_move_during_final_read_14_zero_mutations final
+mresp enqueue_base_move_during_final_read_14_zero_mutations tip branch-moved.json
+qrun enqueue_base_move_during_final_read_14_zero_mutations 14 "^base-moved $Q_TIP2\$"
+no_mutation enqueue_base_move_during_final_read_14_zero_mutations
+qnew enqueue_base_move_after_green_14_zero_mutations final
+mresp enqueue_base_move_after_green_14_zero_mutations m2.branch branch-moved.json
+mresp enqueue_base_move_after_green_14_zero_mutations tip branch-moved.json
+qrun enqueue_base_move_after_green_14_zero_mutations 14 "^base-moved $Q_TIP2\$"
+no_mutation enqueue_base_move_after_green_14_zero_mutations
+qnew enqueue_mode_indeterminate_20_zero_mutations final
+mresp enqueue_mode_indeterminate_20_zero_mutations m2.rules 500
+mdrop enqueue_mode_indeterminate_20_zero_mutations m2.active m2.ruleset m2.vars m2.orgvars tip
+qrun enqueue_mode_indeterminate_20_zero_mutations 20 '^indeterminate: mode hold: indeterminate rules-500$'
+no_mutation enqueue_mode_indeterminate_20_zero_mutations
+qintent enqueue_mode_indeterminate_20_zero_mutations '.state == "prepared"'
+qnew enqueue_same_head_open_pr_escalate_20 final
+mjq enqueue_same_head_open_pr_escalate_20 open-prs.json '. + [.[0] | .number = 8]'
+mdrop enqueue_same_head_open_pr_escalate_20 m2.repo m2.branch m2.root m2.github m2.workflows m2.ci m2.nightly m2.rules m2.active m2.ruleset m2.vars m2.orgvars tip
+qrun enqueue_same_head_open_pr_escalate_20 20 '^indeterminate: open pr 8 has the same head ref and SHA$'
+qresult enqueue_same_head_open_pr_escalate_20 '.recovery == "escalate"'
+
+# Persisted outcomes: the same op replays them with no read; changed inputs are a usage error.
+qnew enqueue_14_persisted_new_op_required final
+mresp enqueue_14_persisted_new_op_required tip branch-moved.json
+qstart enqueue_14_persisted_new_op_required
+qstep enqueue_14_persisted_new_op_required 14 "^base-moved $Q_TIP2\$"
+qstep enqueue_14_persisted_new_op_required 14 "^base-moved $Q_TIP2\$"
+scenario_end
+qresult enqueue_14_persisted_new_op_required '.exit == 14 and .outcome == "base-moved" and .recovery == "new-op"'
+qintent enqueue_14_persisted_new_op_required '.state == "failed:14"'
+assert_calls enqueue_14_persisted_new_op_required 'branches/main$' 3
+
+qnew enqueue_replay_changed_assessed_base_2 final
+mresp enqueue_replay_changed_assessed_base_2 tip branch-moved.json
+qstart enqueue_replay_changed_assessed_base_2
+qstep enqueue_replay_changed_assessed_base_2 14 "^base-moved $Q_TIP2\$"
+scenario_run -e "^mq: enqueue: op $Q_OP was recorded with other inputs" 2 '^$' -- \
+  enqueue 7 --op "$Q_OP" --head "$E_HEAD" --assessed-base "$Q_TIP2" --result result.json --repo o/r
+scenario_end
+qintent enqueue_replay_changed_assessed_base_2 ".state == \"failed:14\" and .assessed_base == \"$E_BASE\""
+
+refusal_case() { # <name> <response file> <exit> <regex>
+  qnew "$1" send
+  mresp "$1" mutation "$2"
+  qstart "$1"
+  qstep "$1" "$3" "$4"
+  qstep "$1" "$3" "$4"
+  scenario_end
+  one_mutation "$1"
+  qresult "$1" ".exit == $3 and .recovery == \"new-op\""
+  qintent "$1" ".state == \"failed:$3\""
+}
+refusal_case enqueue_stale_head_refusal_12_persisted refusal-stale-head.json 12 '^head-changed: stale-head'
+refusal_case enqueue_policy_refusal_15_persisted refusal-policy.synthetic.json 15 '^refused: policy'
+refusal_case enqueue_not_mergeable_refusal_15_persisted refusal-not-mergeable.synthetic.json 15 '^refused: not-mergeable'
+refusal_case enqueue_already_queued_refusal_15 refusal-already-queued.json 15 '^refused: already-queued$'
+
+# Lost or unrecognised responses (R5): never resent, never adopted.
+qnew enqueue_unrecognised_refusal_reconciles_20 send
+d=$(mdir enqueue_unrecognised_refusal_reconciles_20)
+jq '.errors[0].message = "Something new happened"' "$qb/refusal-already-queued.json" >"$d/refusal-new.json"
+mresp enqueue_unrecognised_refusal_reconciles_20 mutation refusal-new.json
+qrecon enqueue_unrecognised_refusal_reconciles_20
+qrun enqueue_unrecognised_refusal_reconciles_20 20 '^indeterminate: '
+qresult enqueue_unrecognised_refusal_reconciles_20 '.recovery == "escalate" and .handle == null'
+qintent enqueue_unrecognised_refusal_reconciles_20 '.state == "sending"'
+
+lost_world() { # <name> <mutation response>: a lost response, then the live entry and admission seen
+  qnew "$1" send
+  mresp "$1" mutation "$2"
+  qprfile "$1" pr-queued.json ".mergeQueueEntry = {id: \"$Q_ENTRY\", state: \"QUEUED\", position: 1, enqueuedAt: \"$Q_AT\"}"
+  qtl "$1" timeline-queued.json ". + [{__typename: \"AddedToMergeQueueEvent\", createdAt: \"$Q_AT\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}}]"
+}
+lost_world enqueue_lost_response_complete_reads_escalate_20 transport
+qrecon enqueue_lost_response_complete_reads_escalate_20
+mresp enqueue_lost_response_complete_reads_escalate_20 pr.r pr-queued.json
+mresp enqueue_lost_response_complete_reads_escalate_20 tl.r timeline-queued.json
+qk enqueue_lost_response_complete_reads_escalate_20 pr.r2 pr
+mresp enqueue_lost_response_complete_reads_escalate_20 pr.r2 pr-queued.json
+qk enqueue_lost_response_complete_reads_escalate_20 tl.r2 timeline
+mresp enqueue_lost_response_complete_reads_escalate_20 tl.r2 timeline-queued.json
+qstart enqueue_lost_response_complete_reads_escalate_20
+qstep enqueue_lost_response_complete_reads_escalate_20 20 "^indeterminate: .*live entry $Q_ENTRY"
+# The replay reconciles again, read-only.
+qstep enqueue_lost_response_complete_reads_escalate_20 20 "^indeterminate: .*live entry $Q_ENTRY"
+scenario_end
+one_mutation enqueue_lost_response_complete_reads_escalate_20
+qresult enqueue_lost_response_complete_reads_escalate_20 '.exit == 20 and .recovery == "escalate" and .handle == null'
+qintent enqueue_lost_response_complete_reads_escalate_20 '.state == "sending" and .response == null'
+
+# Q13: Josh's native admission competes with the lost call; two admissions are seen.
+lost_world enqueue_lost_response_competing_20_one_mutation 502
+qtl enqueue_lost_response_competing_20_one_mutation timeline-queued.json ". + [
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T04:39:40Z\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}},
+  {__typename: \"RemovedFromMergeQueueEvent\", createdAt: \"2026-12-11T04:40:30Z\", actor: {login: \"the-sarge\"}, reason: \"manual\", beforeCommit: null},
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"$Q_AT\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}}]"
+qrecon enqueue_lost_response_competing_20_one_mutation
+mresp enqueue_lost_response_competing_20_one_mutation pr.r pr-queued.json
+mresp enqueue_lost_response_competing_20_one_mutation tl.r timeline-queued.json
+qrun enqueue_lost_response_competing_20_one_mutation 20 '^indeterminate: .*2 admissions since the head became current'
+one_mutation enqueue_lost_response_competing_20_one_mutation
+qresult enqueue_lost_response_competing_20_one_mutation '.recovery == "escalate"'
+
+# A second host with no intent: --resume reconciles read-only and never sends.
+qnew enqueue_resume_second_host_never_sends pr
+mdrop enqueue_resume_second_host_never_sends pr.1
+qrecon enqueue_resume_second_host_never_sends
+qrun enqueue_resume_second_host_never_sends 20 "^indeterminate: op $Q_OP has no local intent" --resume
+no_mutation enqueue_resume_second_host_never_sends
+qresult enqueue_resume_second_host_never_sends '.recovery == "escalate"'
+if [ -e "$t/s/enqueue_resume_second_host_never_sends/home/.local/state/mq/v1" ] &&
+  [ -n "$(find "$t/s/enqueue_resume_second_host_never_sends/home/.local/state/mq/v1" -name 'intent-*')" ]; then
+  not_ok "enqueue_resume_second_host_never_sends: wrote an intent"
+else
+  ok "enqueue_resume_second_host_never_sends: no intent written"
+fi
+
+# Killed at each point, then resumed: at most one mutation ever.
+qnew enqueue_killed_after_prepared_resume_same_host_one_mutation send
+qstart enqueue_killed_after_prepared_resume_same_host_one_mutation
+qstep -E MQ_TEST_KILL_AT=after-prepared enqueue_killed_after_prepared_resume_same_host_one_mutation 137 '^$'
+qstep enqueue_killed_after_prepared_resume_same_host_one_mutation 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_killed_after_prepared_resume_same_host_one_mutation
+
+host2="XDG_STATE_HOME=$t/s/enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation/home2/.local/state"
+lost_world enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation enqueued.json
+# The second host's first reconciliation fails its PR read (502), the next one is complete.
+qk enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation pr.r0 pr
+mresp enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation pr.r0 502
+qrecon enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation
+mresp enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation pr.r pr-queued.json
+mresp enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation tl.r timeline-queued.json
+qstart enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation
+qstep -E MQ_TEST_KILL_AT=after-response enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation 137 '^$'
+qstep -E "$host2" enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation 20 '^indeterminate: .*reads incomplete \(pull-502\)' --resume
+qstep -E "$host2" enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation 20 "^indeterminate: op $Q_OP has no local intent.*live entry $Q_ENTRY" --resume
+scenario_end
+one_mutation enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation
+qresult enqueue_killed_after_sending_accepted_remotely_resume_second_host_one_mutation '.exit == 20 and .recovery == "escalate" and .handle == null'
+
+qnew enqueue_response_persisted_then_killed_resume_0 send
+qstart enqueue_response_persisted_then_killed_resume_0
+qstep -E MQ_TEST_KILL_AT=after-persist enqueue_response_persisted_then_killed_resume_0 137 '^$'
+qstep enqueue_response_persisted_then_killed_resume_0 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_response_persisted_then_killed_resume_0
+qresult enqueue_response_persisted_then_killed_resume_0 ".exit == 0 and .handle == \"$Q_HANDLE\""
+
+qnew enqueue_killed_after_result_resume_returns_handle send
+qstart enqueue_killed_after_result_resume_returns_handle
+qstep -E MQ_TEST_KILL_AT=after-result enqueue_killed_after_result_resume_returns_handle 137 '^$'
+qstep enqueue_killed_after_result_resume_returns_handle 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_killed_after_result_resume_returns_handle
+qresult enqueue_killed_after_result_resume_returns_handle ".exit == 0 and .recovery == \"none\" and .handle == \"$Q_HANDLE\""
+
+# Two concurrent senders of one op: the loser reads no intent, waits while the winner
+# admits, then loses the intent lock and replays the winner's handle.
+qnew enqueue_two_senders_one_mutation send
+qstart enqueue_two_senders_one_mutation
+qspawn -E MQ_TEST_HOLD_AT=after-absence loser enqueue_two_senders_one_mutation
+scenario_await after-absence
+qstep enqueue_two_senders_one_mutation 0 "$ok_handle"
+scenario_release after-absence
+scenario_join loser 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_two_senders_one_mutation
+
+# A claim that appears before this process claims: another sender; no mutation.
+qnew enqueue_claim_exists_escalate final
+qstart enqueue_claim_exists_escalate
+qspawn -E MQ_TEST_HOLD_AT=before-claim held enqueue_claim_exists_escalate
+scenario_await before-claim
+mkdir "$(qintent_dir)/claim-$Q_OP"
+scenario_release before-claim
+scenario_join held 20 "^indeterminate: claim-$Q_OP exists"
+scenario_end
+no_mutation enqueue_claim_exists_escalate
+qresult enqueue_claim_exists_escalate '.recovery == "escalate"'
+# A claim already held when the op resumes: escalate before any read.
+scenario_start enqueue_claim_held_on_resume_escalate
+scenario_run -E MQ_TEST_KILL_AT=after-prepared 137 '^$' -- enqueue "${Q_ARGV[@]}"
+mkdir "$(qintent_dir)/claim-$Q_OP"
+scenario_run 20 "^indeterminate: claim-$Q_OP exists" -- enqueue "${Q_ARGV[@]}"
+scenario_end
+assert_calls enqueue_claim_held_on_resume_escalate '^gh ' 0
+
+# An op names one request: reusing it for another head is a usage error.
+scenario_start enqueue_op_reused_for_other_head_2
+scenario_run -E MQ_TEST_KILL_AT=after-prepared 137 '^$' -- enqueue "${Q_ARGV[@]}"
+scenario_run -e "^mq: enqueue: op $Q_OP already names another request" 2 '^$' -- \
+  enqueue 7 --op "$Q_OP" --head dddddddddddddddddddddddddddddddddddddddd --assessed-base "$E_BASE" --result result.json --repo o/r
+scenario_end
+
+# --- the retry rule -------------------------------------------------------------------
+# History since the head became current, in timeline order (R27).
+added() { printf '{__typename: "AddedToMergeQueueEvent", createdAt: "%s", actor: {login: "the-sarge"}, enqueuer: {login: "the-sarge"}}' "$1"; }
+removed() { # <at> <reason> <actor>
+  printf '{__typename: "RemovedFromMergeQueueEvent", createdAt: "%s", actor: {login: "%s"}, reason: "%s", beforeCommit: {oid: "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}}' "$1" "$3" "$2"
+}
+PREV_HANDLE=$(henc "$(hjson MQE_prev 2026-12-11T04:41:00Z "$Q_OP2")")
+RETRY_ARGS=(--retry-of "$PREV_HANDLE" --infra-retry 'runner lost its network')
+retry_world() { # <name> <last phase> <nodes appended to the base timeline>
+  qnew "$1" "$2"
+  qtl "$1" timeline.json ". + [$3]"
+}
+FAIL1="$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:50:00Z failed_checks github-merge-queue)"
+retry_world retry_after_failure_ok send "$FAIL1"
+qrun retry_after_failure_ok 0 '^mq1\.' "${RETRY_ARGS[@]}"
+one_mutation retry_after_failure_ok
+qintent retry_after_failure_ok ".state == \"accepted\" and .retry_of == \"$PREV_HANDLE\" and .infra_retry == \"runner lost its network\""
+retry_world retry_failure_without_retry_flag_15 hist "$FAIL1"
+qrun retry_failure_without_retry_flag_15 15 '^refused: removed-needs-retry'
+retry_world retry_second_failure_15_empty_state hist \
+  "$FAIL1, $(added 2026-12-11T04:52:00Z), $(removed 2026-12-11T04:58:00Z merge_conflict github-merge-queue)"
+qrun retry_second_failure_15_empty_state 15 '^refused: second-failure' "${RETRY_ARGS[@]}"
+no_mutation retry_second_failure_15_empty_state
+WITHDRAWN="$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:45:00Z manual the-sarge)"
+retry_world retry_withdrawn_retry_15 hist "$WITHDRAWN"
+qrun retry_withdrawn_retry_15 15 '^refused: withdrawn-retry' "${RETRY_ARGS[@]}"
+retry_world retry_withdrawn_needs_readmit_15 hist "$WITHDRAWN"
+qrun retry_withdrawn_needs_readmit_15 15 '^refused: withdrawn-needs-readmit'
+retry_world retry_readmit_after_withdrawal send "$WITHDRAWN"
+qrun retry_readmit_after_withdrawal 0 '^mq1\.' --readmit
+one_mutation retry_readmit_after_withdrawal
+qnew retry_readmit_without_withdrawal_15 hist
+qrun retry_readmit_without_withdrawal_15 15 '^refused: readmit-without-withdrawal' --readmit
+retry_world retry_unknown_reason_20 hist "$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:50:00Z status_check_timeout github-merge-queue)"
+qrun retry_unknown_reason_20 20 '^indeterminate: removal status_check_timeout by github-merge-queue' "${RETRY_ARGS[@]}"
+qresult retry_unknown_reason_20 '.recovery == "escalate"'
+no_mutation retry_unknown_reason_20
+# Closing the PR ended the attempt (decision 3's close rule): not a retry case.
+retry_world retry_closed_attempt_20 hist "$(added 2026-12-11T04:41:00Z), {__typename: \"ClosedEvent\", createdAt: \"2026-12-11T04:44:00Z\"},
+  $(removed 2026-12-11T04:44:00Z manual github-merge-queue), {__typename: \"ReopenedEvent\", createdAt: \"2026-12-11T04:46:00Z\"}"
+qrun retry_closed_attempt_20 20 '^indeterminate: an attempt ended when the pr was closed'
+# An admission without a removal or a live entry (a vanished entry): escalate.
+retry_world retry_vanished_admission_20 hist "$(added 2026-12-11T04:41:00Z)"
+qrun retry_vanished_admission_20 20 '^indeterminate: admission at 2026-12-11T04:41:00Z has no removal and no live entry'
+# A failed attempt the handle cannot be tied to (two admissions, no receipt): escalate.
+retry_world retry_unattributable_failure_20 hist "$WITHDRAWN, $(added 2026-12-11T04:46:00Z), $(removed 2026-12-11T04:50:00Z failed_checks github-merge-queue)"
+qrun retry_unattributable_failure_20 20 '^indeterminate: the failed attempt cannot be tied to --retry-of' "${RETRY_ARGS[@]}"
+# The history is read in full: a second failure on page 2 refuses the retry.
+retry_world retry_history_later_page hist "$FAIL1"
+d=$(mdir retry_history_later_page)
+jq '.data.repository.pullRequest.timelineItems.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjQ="}' "$d/timeline.json" >"$d/timeline-p1.json"
+jq ".data.repository.pullRequest.timelineItems.nodes = [$(added 2026-12-11T04:52:00Z), $(removed 2026-12-11T04:58:00Z failed_checks github-merge-queue)]" \
+  "$d/timeline.json" >"$d/timeline-p2.json"
+mresp retry_history_later_page tl.2 timeline-p1.json
+madd retry_history_later_page tl.2p2 'api graphql *REMOVED_FROM_MERGE_QUEUE_EVENT*-F number=7 -f after=Y3Vyc29yOjQ=' timeline-p2.json
+qrun retry_history_later_page 15 '^refused: second-failure' "${RETRY_ARGS[@]}"
+retry_world retry_history_page_fails_20 hist "$FAIL1"
+d=$(mdir retry_history_page_fails_20)
+jq '.data.repository.pullRequest.timelineItems.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjQ="}' "$d/timeline.json" >"$d/timeline-p1.json"
+mresp retry_history_page_fails_20 tl.2 timeline-p1.json
+madd retry_history_page_fails_20 tl.2p2 'api graphql *REMOVED_FROM_MERGE_QUEUE_EVENT*-F number=7 -f after=Y3Vyc29yOjQ=' 500
+qrun retry_history_page_fails_20 20 '^indeterminate: history unreadable' "${RETRY_ARGS[@]}"
+qresult retry_history_page_fails_20 '.recovery == "resume"'
+no_mutation retry_history_page_fails_20
+# The new head's commit is backdated before the old head's failure: timeline order, not
+# the commit date, decides what happened since the head became current.
+qnew retry_backdated_commit_uses_timeline_order send
+qtl retry_backdated_commit_uses_timeline_order timeline.json "[
+  {__typename: \"PullRequestCommit\", commit: {oid: \"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b\", committedDate: \"2026-12-11T04:10:00Z\"}},
+  {__typename: \"ReadyForReviewEvent\", createdAt: \"2026-12-11T04:15:00Z\"},
+  $(added 2026-12-11T04:16:00Z), $(removed 2026-12-11T04:25:00Z failed_checks github-merge-queue),
+  {__typename: \"ConvertToDraftEvent\", createdAt: \"2026-12-11T04:28:00Z\"},
+  {__typename: \"PullRequestCommit\", commit: {oid: \"$E_HEAD\", committedDate: \"2026-12-11T04:00:00Z\"}},
+  {__typename: \"ReadyForReviewEvent\", createdAt: \"2026-12-11T04:36:05Z\"}]"
+qrun retry_backdated_commit_uses_timeline_order 0 "$ok_handle"
+
+# --- jump: the pre-jump snapshot and its bounded cleanup (decision 6 (b)) -------------
+# Snapshot: entry A (PR 3) building at 7bcf… with run R1 on it; entry B (PR 4) not yet
+# built, and run R2 on a commit no entry was read at.
+R1=48700000101
+R2=48700000102
+A_OLD=7bcf4a0a24e119a0c027565496f3886da7e1b07d
+jump_world() { # <name>
+  local d
+  qnew "$1" send jump
+  d=$(mdir "$1")
+  jq -c --arg a "$A_OLD" '{total_count: 2, workflow_runs: [
+      (.id = 48700000101 | .head_sha = $a | .head_branch = "gh-readonly-queue/main/pr-3-1111111111111111111111111111111111111111"),
+      (.id = 48700000102 | .head_sha = "5050505050505050505050505050505050505050" | .head_branch = "gh-readonly-queue/main/pr-4-1111111111111111111111111111111111111111")]}
+    | .workflow_runs |= map(.status = "in_progress" | .conclusion = null)' "$eb/run.json" >"$d/mg-runs.json"
+  jq --argjson id "$R1" --arg a "$A_OLD" '.id = $id | .head_sha = $a | .status = "in_progress" | .conclusion = null' "$eb/run.json" >"$d/run-r1.json"
+  jq --argjson id "$R2" '.id = $id | .head_sha = "5050505050505050505050505050505050505050" | .status = "in_progress" | .conclusion = null' \
+    "$eb/run.json" >"$d/run-r2.json"
+  jq '.status = "completed" | .conclusion = "success"' "$d/run-r2.json" >"$d/run-r2-done.json"
+  # A rebuilding (null), then rebuilt on the jumper's merge commit (another non-null commit).
+  jq '.data.repository.mergeQueue.entries.nodes[0].headCommit = null' "$qb/queue.json" >"$d/queue-rebuilding.json"
+  jq '.data.repository.mergeQueue.entries.nodes[0].headCommit = {oid: "94e9bda9000000000000000000000000000000aa"}
+    | .data.repository.mergeQueue.entries.nodes[1].headCommit = {oid: "5151515151515151515151515151515151515151"}' \
+    "$qb/queue.json" >"$d/queue-rebuilt.json"
+  jq '.data.enqueuePullRequest.mergeQueueEntry.jump = true' "$qb/enqueued.json" >"$d/enqueued.json"
+}
+qrunread() { printf 'api repos/o/r/actions/runs/%s' "$1"; }
+qcancel() { printf 'api -X POST repos/o/r/actions/runs/%s/cancel' "$1"; }
+
+jump_world jump_cancels_only_proven_obsolete
+madd jump_cancels_only_proven_obsolete c.queue1 "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd jump_cancels_only_proven_obsolete c.r1 "$(qrunread $R1)" run-r1.json
+madd jump_cancels_only_proven_obsolete c.cancel1 "$(qcancel $R1)" 202
+madd jump_cancels_only_proven_obsolete c.r2 "$(qrunread $R2)" run-r2.json
+madd jump_cancels_only_proven_obsolete c.queue2 "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd jump_cancels_only_proven_obsolete c.r2b "$(qrunread $R2)" run-r2-done.json
+qrun jump_cancels_only_proven_obsolete 0 "$ok_handle"
+assert_calls jump_cancels_only_proven_obsolete "cancel" 1
+assert_calls jump_cancels_only_proven_obsolete "$(qcancel $R1)\$" 1
+assert_calls jump_cancels_only_proven_obsolete "-F jump=true\$" 1
+assert_order jump_cancels_only_proven_obsolete 'status=queued' 'enqueuePullRequest'
+assert_order jump_cancels_only_proven_obsolete 'enqueuePullRequest' 'cancel'
+qresult jump_cancels_only_proven_obsolete ".exit == 0 and (.detail | test(\"cancelled $R1\")) and (.detail | test(\"left for the owner: none\"))"
+
+# Never proven obsolete within 30 minutes: 16 rounds, 15 sleeps, R1 left for the owner.
+jump_world enqueue_jump_cleanup_bounded
+mjq enqueue_jump_cleanup_bounded mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
+madd enqueue_jump_cleanup_bounded c.queue "$(qkey queue | cut -f1)" 'queue-rebuilding.json*16'
+madd enqueue_jump_cleanup_bounded c.r1 "$(qrunread $R1)" 'run-r1.json*16'
+qrun enqueue_jump_cleanup_bounded 0 "$ok_handle"
+assert_calls enqueue_jump_cleanup_bounded '^sleep 120$' 15
+assert_calls enqueue_jump_cleanup_bounded 'cancel' 0
+qresult enqueue_jump_cleanup_bounded ".exit == 0 and .recovery == \"none\" and (.detail | test(\"left for the owner: $R1\$\"))"
+
+# Killed after the first cleanup round: the resume finishes the cleanup from the persisted
+# snapshot (no new snapshot read, no second mutation).
+jump_world enqueue_jump_cleanup_interrupted_resumes_from_snapshot
+mjq enqueue_jump_cleanup_interrupted_resumes_from_snapshot mg-runs.json '.workflow_runs |= .[0:1] | .total_count = 1'
+madd enqueue_jump_cleanup_interrupted_resumes_from_snapshot c.queue1 "$(qkey queue | cut -f1)" queue-rebuilding.json
+madd enqueue_jump_cleanup_interrupted_resumes_from_snapshot c.r1 "$(qrunread $R1)" 'run-r1.json*2'
+madd enqueue_jump_cleanup_interrupted_resumes_from_snapshot c.queue2 "$(qkey queue | cut -f1)" queue-rebuilt.json
+madd enqueue_jump_cleanup_interrupted_resumes_from_snapshot c.cancel "$(qcancel $R1)" 202
+qstart enqueue_jump_cleanup_interrupted_resumes_from_snapshot
+qstep -E MQ_TEST_KILL_AT=in-cleanup enqueue_jump_cleanup_interrupted_resumes_from_snapshot 137 '^$'
+qstep enqueue_jump_cleanup_interrupted_resumes_from_snapshot 0 "$ok_handle"
+scenario_end
+one_mutation enqueue_jump_cleanup_interrupted_resumes_from_snapshot
+assert_calls enqueue_jump_cleanup_interrupted_resumes_from_snapshot 'status=in_progress' 1
+assert_calls enqueue_jump_cleanup_interrupted_resumes_from_snapshot "$(qcancel $R1)\$" 1
+qresult enqueue_jump_cleanup_interrupted_resumes_from_snapshot ".exit == 0 and (.detail | test(\"cancelled $R1\"))"
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1

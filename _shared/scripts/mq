@@ -10,7 +10,7 @@
 #             13 merged-unverified; 20 indeterminate; 2 usage
 #   status    0 report printed; 20 unreadable; 2 usage
 # Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq;
-# evidence needs yq too) or an unresolvable repository.
+# evidence and enqueue need yq too) or an unresolvable repository.
 #
 # mq shape <workflow-file> --policy <policy-file> [--others <dir>]
 #   Checks a merge-queue variant ci.yml against a version-1 policy (schema, rules
@@ -34,6 +34,14 @@
 #   verified <run-id> attempt <N> <event> <sha> (exit 0), or one line per reason
 #   (mismatch: exit 15; unreadable: or pending: exit 20). The predicate is documented
 #   in the evidence section below.
+#
+# mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE [--repo OWNER/NAME]
+#            [--jump] [--retry-of HANDLE --infra-retry TEXT] [--readmit] [--resume]
+#   Admits a certified head to the merge queue with at most one enqueuePullRequest call
+#   per op ID, across killed processes and hosts. Prints the attempt handle (exit 0),
+#   base-moved <sha> (14) or <outcome>: <detail>, and writes the result file. The
+#   handle, the state directory, the result file and the steps are documented in the
+#   attempts and enqueue sections below.
 #
 # Building blocks for the commands:
 #   gh_call <out-var> api <gh api args...>
@@ -67,6 +75,11 @@
 #   MQ_SLEEP=fake    now and mq_sleep use a fake clock kept in $MQ_TEST_STATE/clock,
 #                    seeded from MQ_TEST_NOW (epoch seconds); mq_sleep advances it at
 #                    once and appends "sleep <seconds>" to $MQ_TEST_CALLS if set.
+#   MQ_TEST_KILL_AT=<point>, MQ_TEST_HOLD_AT=<point>
+#                    kill mq with SIGKILL, or hold it until released, at a named
+#                    point (mq_test_point). Enqueue's points: after-absence,
+#                    after-prepared, before-claim, after-sending, after-response,
+#                    after-persist, after-result, in-cleanup.
 set -euo pipefail
 
 usage() {
@@ -95,10 +108,16 @@ Usage of evidence: mq evidence <run-id> --attempt N --expect-sha SHA
   --pr and --base-ref are required for pull_request; prints verified <run-id> attempt
   <N> <event> <sha> (exit 0) or one line per reason: mismatch: (exit 15), unreadable:
   or pending: (exit 20)
+Usage of enqueue: mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE
+                    [--repo OWNER/NAME] [--jump] [--retry-of HANDLE --infra-retry TEXT]
+                    [--readmit] [--resume]
+  prints the attempt handle (exit 0), base-moved <sha> (14), or head-changed: (12),
+  refused: (15) or indeterminate: (20) with a detail; the result file says how to
+  recover: none, resume (the same op again), escalate (the owner) or new-op
 
 Without --repo, the repository comes from the checkout's origin remote.
 Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
-yq; evidence needs yq too) or an unresolvable repository.
+yq; evidence and enqueue need yq too) or an unresolvable repository.
 EOF
   printf '%s' "$text"
 }
@@ -106,9 +125,12 @@ EOF
 die() { # <exit> <message...>
   local code=$1
   shift
+  # Kept for a command's EXIT trap (enqueue reports it in its result file).
+  MQ_DIE_MSG=$*
   printf 'mq: %s\n' "$*" >&2
   exit "$code"
 }
+MQ_DIE_MSG=''
 
 require_tools() { # <tool...>
   local tool missing=()
@@ -1099,6 +1121,68 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 }
 GQL
 
+# The ready cycle (R3, decision 9), shared by evidence and enqueue. Input: the nodes of
+# a PR's timeline in timeline order (R27: never commit or event dates). mq_timeline_ok:
+# every node has a type, and every node but a PullRequestCommit a createdAt.
+# mq_head_index($s): the index of the latest event that made $s the head
+# (PullRequestCommit or HeadRefForcePushedEvent), -1 for none. mq_ready($s): "no-head",
+# "no-ready" (no ReadyForReviewEvent after the head became current, the latest
+# BaseRefChangedEvent and the latest ConvertToDraftEvent) or "ok <its createdAt>".
+IFS= read -r -d '' MQ_READY_DEFS <<'JQ' || true
+def mq_at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+def mq_last_index(f): [to_entries[] | select(.value | f) | .key] | if length == 0 then -1 else max end;
+def mq_timeline_ok: type == "array" and all(.[]; type == "object" and (.__typename | type) == "string"
+  and (if .__typename == "PullRequestCommit" then true else .createdAt | mq_at end));
+def mq_head_index($s):
+  [mq_last_index(.__typename == "PullRequestCommit" and .commit.oid? == $s),
+   mq_last_index(.__typename == "HeadRefForcePushedEvent" and .afterCommit.oid? == $s)] | max;
+def mq_ready($s):
+  mq_head_index($s) as $h
+  | ([$h, mq_last_index(.__typename == "BaseRefChangedEvent"), mq_last_index(.__typename == "ConvertToDraftEvent")] | max) as $m
+  | [to_entries[] | select(.key > $m and .value.__typename == "ReadyForReviewEvent") | .value.createdAt][0] as $ready
+  | if $h < 0 then "no-head" elif $ready == null then "no-ready" else "ok \($ready)" end;
+JQ
+
+# The candidate post-ready runs (R3). Input: a runs list. Arguments: $p (workflow path),
+# $ref (the PR's head ref), $repo, $s (head SHA), $ready (the ready event's createdAt).
+# Output: the candidate runs, or an error when an entry lacks a field the filter reads
+# (an unreadable list, never a shorter one).
+IFS= read -r -d '' MQ_CANDIDATES_JQ <<'JQ' || true
+def s: type == "string";
+if type == "array" and all(.[]; type == "object" and (.id | type) == "number" and (.path | s) and (.event | s)
+    and (.head_sha | s) and (.head_branch | s) and (.head_repository | type) == "object"
+    and (.head_repository.full_name | s) and (.created_at | s))
+then [.[] | select(.path == $p and .event == "pull_request" and .head_sha == $s and .head_branch == $ref
+    and .head_repository.full_name == $repo and .created_at >= $ready)]
+else error("malformed") end
+JQ
+
+# mq_same_head_prs <out-var> <pr> <head-ref> <sha>: the other open PRs of this repository
+# with the same head ref and SHA (R3: a run could be either's), space-separated. Returns
+# 1 with mq_read_detail (open-pulls-<status> or open-pulls-malformed) when unreadable.
+mq_same_head_prs() {
+  local _sh_out=$1 _sh_body _sh_r _sh_q
+  printf -v "$_sh_out" '%s' ''
+  _sh_q=$(jq -rn --arg h "${mq_repo%%/*}:$3" '$h | @uri')
+  gh_paginate _sh_body . "repos/$mq_repo/pulls?state=open&head=$_sh_q"
+  if [ "$MQ_ERR" != ok ]; then
+    mq_read_detail="open-pulls-$(mq_status)"
+    return 1
+  fi
+  if ! _sh_r=$(jq -r --argjson n "$2" --arg s "$4" --arg ref "$3" --arg repo "$mq_repo" '
+    def s: type == "string";
+    if all(.[]; type == "object" and (.number | type) == "number" and (.head | type) == "object"
+        and (.head.ref | s) and (.head.sha | s) and (.head.repo | type) == "object" and (.head.repo.full_name | s))
+    then [.[] | select(.number != $n and .head.sha == $s and .head.ref == $ref and .head.repo.full_name == $repo)
+      | .number] | unique | map(tostring) | join(" ")
+    else error("malformed") end' <<<"$_sh_body" 2>/dev/null); then
+    mq_read_detail=open-pulls-malformed
+    return 1
+  fi
+  printf -v "$_sh_out" '%s' "$_sh_r"
+}
+mq_read_detail=''
+
 # gql_nodes <out-var> <connection-jq> <gh api graphql args...>: every page of one
 # GraphQL connection (cursor in $after, appended as -f after=<cursor>), its nodes
 # concatenated into <out-var>; its temporary file lives in $mq_tmp. A failed call, an errors array, or a page without a
@@ -1229,7 +1313,7 @@ ev_group() {
 
 # ev_pull_request: step 2 for pull_request. Sets ev_head_tree, ev_base_sha, ev_base_tree.
 ev_pull_request() {
-  local body r state merged merge_sha head_ref head_sha head_repo base_ref q parents
+  local body r state merged merge_sha head_ref head_sha head_repo base_ref parents
   gh_call body api "repos/$mq_repo/pulls/$ev_pr"
   [ "$MQ_ERR" = ok ] || ev_stop "pull-$(mq_status)"
   r=$(jq -r 'def s: type == "string";
@@ -1247,36 +1331,16 @@ ev_pull_request() {
   ev_gate
 
   # No other open PR may share the head ref and SHA: the run could be either's.
-  q=$(jq -rn --arg h "${mq_repo%%/*}:$head_ref" '$h | @uri')
-  gh_paginate body . "repos/$mq_repo/pulls?state=open&head=$q"
-  [ "$MQ_ERR" = ok ] || ev_stop "open-pulls-$(mq_status)"
-  r=$(jq -r --argjson n "$ev_pr" --arg s "$ev_sha" --arg ref "$head_ref" --arg repo "$mq_repo" '
-    def s: type == "string";
-    if all(.[]; type == "object" and (.number | type) == "number" and (.head | type) == "object"
-        and (.head.ref | s) and (.head.sha | s) and (.head.repo | type) == "object" and (.head.repo.full_name | s))
-    then [.[] | select(.number != $n and .head.sha == $s and .head.ref == $ref and .head.repo.full_name == $repo)
-      | .number] | unique | map(tostring) | join(" ")
-    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop open-pulls-malformed
+  mq_same_head_prs r "$ev_pr" "$head_ref" "$ev_sha" || ev_stop "$mq_read_detail"
   [ -z "$r" ] || ev_escalate "open pr $r has the same head ref and SHA"
 
   # The ready cycle, in timeline order.
   gql_nodes body '.data.repository.pullRequest.timelineItems' -f "query=$MQ_TIMELINE_QUERY" \
     -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -F "number=$ev_pr"
   [ "$MQ_ERR" = ok ] || ev_stop "timeline-$(mq_status)"
-  r=$(jq -r --arg s "$ev_sha" --arg created "$ev_created" '
-    def at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
-    def last_index(f): [to_entries[] | select(.value | f) | .key] | if length == 0 then -1 else max end;
-    if all(.[]; type == "object" and (.__typename | type) == "string"
-        and (if .__typename == "PullRequestCommit" then true else .createdAt | at end))
-    then
-      ([last_index(.__typename == "PullRequestCommit" and .commit.oid? == $s),
-        last_index(.__typename == "HeadRefForcePushedEvent" and .afterCommit.oid? == $s)] | max) as $h
-      | ([$h, last_index(.__typename == "BaseRefChangedEvent"), last_index(.__typename == "ConvertToDraftEvent")] | max) as $m
-      | [to_entries[] | select(.key > $m and .value.__typename == "ReadyForReviewEvent") | .value.createdAt][0] as $ready
-      | if $h < 0 then "no-head"
-        elif $ready == null then "no-ready"
-        elif $created < $ready then "early \($ready)"
-        else "ok \($ready)" end
+  r=$(jq -r --arg s "$ev_sha" --arg created "$ev_created" "$MQ_READY_DEFS"'
+    if mq_timeline_ok
+    then mq_ready($s) | if startswith("ok ") and $created < .[3:] then "early \(.[3:])" else . end
     else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop timeline-malformed
   case $r in
     no-head) ev_mismatch "no timeline event of pr $ev_pr made $ev_sha its head" ;;
@@ -1289,15 +1353,8 @@ ev_pull_request() {
   # The one candidate run of the ready cycle.
   gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=pull_request&head_sha=$ev_sha"
   [ "$MQ_ERR" = ok ] || ev_stop "runs-$(mq_status)"
-  r=$(jq -r --arg p "$MQ_CI_PATH" --arg ref "$head_ref" --arg repo "$mq_repo" --arg s "$ev_sha" --arg ready "$ev_ready" '
-    def s: type == "string";
-    if all(.[]; type == "object" and (.id | type) == "number" and (.path | s) and (.event | s) and (.head_sha | s)
-        and (.head_branch | s) and (.head_repository | type) == "object" and (.head_repository.full_name | s)
-        and (.created_at | s))
-    then [.[] | select(.path == $p and .event == "pull_request" and .head_sha == $s and .head_branch == $ref
-        and .head_repository.full_name == $repo and .created_at >= $ready) | .id]
-      | unique | map(tostring) | join(" ")
-    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop runs-malformed
+  r=$(jq -r --arg p "$MQ_CI_PATH" --arg ref "$head_ref" --arg repo "$mq_repo" --arg s "$ev_sha" --arg ready "$ev_ready" \
+    "$MQ_CANDIDATES_JQ"' | [.[].id] | unique | map(tostring) | join(" ")' <<<"$body" 2>/dev/null) || ev_stop runs-malformed
   case " $r " in
     *" $ev_id "*) ;;
     *) ev_stop "runs-incomplete: run $ev_id is not listed" ;;
@@ -1525,8 +1582,1001 @@ cmd_evidence() {
   printf 'verified %s attempt %s %s %s\n' "$ev_id" "$ev_attempt" "$ev_want_event" "$ev_sha"
 }
 
+# --- attempts: handle, state and result files (enqueue now; wait and status reuse) ---
+# Handle: "mq1." + unpadded base64url of the compact JSON
+#   {"v":1,"repo":"o/r","base":"main","pr":N,"head":"<sha>","entry":"<id>","enqueued_at":"<iso>","op":"<uuid>"}
+# with the keys in that order. The base64 is jq's (@base64/@base64d), so BSD and GNU
+# base64 flags never matter. A handle is valid only when it decodes to exactly those
+# keys with valid values and re-encodes to itself.
+#
+# State: mq_state_dir: ${XDG_STATE_HOME:-$HOME/.local/state}/mq/v1/<sha256(repo)>/<pr>/<head>/
+# (sha256 of the repository name without a newline, mode 0700) holds, per op,
+#   intent-<op>.lock/     mkdir'd once, never removed: the right to write `prepared`
+#   intent-<op>.json      inputs and state prepared -> claimed -> sending -> accepted |
+#                         failed:<exit> (temp file and mv; never backwards)
+#   claim-<op>/           mkdir'd by the one process that may send (host, pid inside)
+#   snapshot-<op>.json    the pre-jump queue and group-run snapshot (--jump)
+#   cleanup-<op>.json     the jump cleanup's progress
+# and per handle receipt-<sha256(handle)>.json (mq_receipt_path; fields of the status
+# JSON, merged by mq_receipt_merge).
+#
+# Result file (--result FILE, temp file and mv before exit): mq_result_write.
+MQ_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+MQ_SHA_RE='^[0-9a-f]{40}$'
+MQ_ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+
+# mq_capture <out-var> <rc-var> <function> [args...]: runs the function in a subshell
+# with errexit on (a `||` context would turn it off in bash 4+) and captures stdout.
+mq_capture() {
+  local _mc_out=$1 _mc_rcv=$2 _mc_v _mc_rc
+  shift 2
+  set +e
+  _mc_v=$(
+    set -e
+    "$@"
+  )
+  _mc_rc=$?
+  set -e
+  printf -v "$_mc_out" '%s' "$_mc_v"
+  printf -v "$_mc_rcv" '%s' "$_mc_rc"
+}
+
+# mq_iso: ISO 8601 UTC of now() (the fake clock under test).
+mq_iso() { jq -rn --argjson s "$(now)" '$s | todate'; }
+
+# mq_sha256_text <text>: SHA-256 of the text (no trailing newline), lowercase hex.
+mq_sha256_text() { printf '%s' "$1" | ciq_sha256; }
+
+mq_host() { uname -n 2>/dev/null || printf 'unknown-host'; }
+
+# mq_handle_make <out-var> <repo> <base> <pr> <head> <entry> <enqueued_at> <op>
+mq_handle_make() {
+  local _hm_out=$1 _hm_h
+  _hm_h=$(jq -rn --arg repo "$2" --arg base "$3" --argjson pr "$4" --arg head "$5" --arg entry "$6" \
+    --arg at "$7" --arg op "$8" '{v: 1, repo: $repo, base: $base, pr: $pr, head: $head, entry: $entry,
+      enqueued_at: $at, op: $op} | tojson | @base64 | gsub("\\+"; "-") | gsub("/"; "_") | gsub("="; "") | "mq1." + .') ||
+    die 2 "internal error: cannot encode a handle"
+  printf -v "$_hm_out" '%s' "$_hm_h"
+}
+
+# mq_handle_parse <handle>: validates one handle and sets mqh_repo, mqh_base, mqh_pr,
+# mqh_head, mqh_entry, mqh_enqueued_at and mqh_op; on any deviation returns 1 with
+# mqh_error naming it. No path and no remote call depend on an unvalidated handle.
+mq_handle_parse() {
+  local h=$1 p r
+  mqh_error='' mqh_repo='' mqh_base='' mqh_pr='' mqh_head='' mqh_entry='' mqh_enqueued_at='' mqh_op=''
+  case $h in
+    mq1.*) ;;
+    *) mqh_error='version: want an mq1. handle'; return 1 ;;
+  esac
+  p=${h#mq1.}
+  if ! [[ $p =~ ^[A-Za-z0-9_-]+$ ]]; then mqh_error='schema: not unpadded base64url'; return 1; fi
+  r=$(jq -rn --arg p "$p" --arg h "$h" --arg uuid "$MQ_UUID_RE" --arg iso "$MQ_ISO_RE" '
+    def str: type == "string" and length > 0;
+    def enc: {v, repo, base, pr, head, entry, enqueued_at, op} | tojson | @base64
+      | gsub("\\+"; "-") | gsub("/"; "_") | gsub("="; "") | "mq1." + .;
+    ($p | gsub("-"; "+") | gsub("_"; "/")) as $b
+    | ($b | length % 4) as $m
+    | if $m == 1 then "schema: not base64url"
+      else
+        (try ($b + ("==" | .[0:((4 - $m) % 4)]) | @base64d | fromjson) catch "\u0000") as $j
+        | if $j == "\u0000" then "schema: not base64url JSON"
+          elif ($j | type) != "object" then "schema: not a JSON object"
+          elif ($j | keys) != (["base", "entry", "enqueued_at", "head", "op", "pr", "repo", "v"] | sort)
+          then "schema: keys \($j | keys | join(",")), want v,repo,base,pr,head,entry,enqueued_at,op"
+          elif $j.v != 1 then "version: v is \($j.v | tojson), want 1"
+          elif ($j.repo | type == "string" and test("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")) | not then "schema: repo"
+          elif ($j.base | str) | not then "schema: base"
+          elif ($j.pr | type == "number" and . == floor and . > 0 and . < 10000000000) | not then "pr: want a positive integer"
+          elif ($j.head | type == "string" and test("^[0-9a-f]{40}$")) | not then "head: want 40 lowercase hex"
+          elif ($j.entry | str and (explode | all(. >= 32 and . != 127))) | not then "schema: entry"
+          elif ($j.enqueued_at | type == "string" and test($iso)) | not then "schema: enqueued_at"
+          elif ($j.op | type == "string" and test($uuid)) | not then "op: want a lowercase UUID"
+          elif ($j | enc) != $h then "schema: not the canonical encoding"
+          else "ok\u001f" + ([$j.repo, $j.base, ($j.pr | tostring), $j.head, $j.entry, $j.enqueued_at, $j.op] | join("\u001f"))
+          end
+      end' 2>/dev/null) || r='schema: undecodable'
+  case $r in
+    ok$'\x1f'*) ;;
+    *) mqh_error=$r; return 1 ;;
+  esac
+  # shellcheck disable=SC2034 # mqh_entry is for wait and status
+  IFS=$'\x1f' read -r _ mqh_repo mqh_base mqh_pr mqh_head mqh_entry mqh_enqueued_at mqh_op <<<"$r"
+}
+
+# mq_state_root: the version-1 state root (an absolute XDG_STATE_HOME, else ~/.local/state).
+mq_state_root() {
+  local base=${XDG_STATE_HOME:-}
+  case $base in
+    /*) ;;
+    *)
+      [ -n "${HOME:-}" ] || die 2 "neither XDG_STATE_HOME nor HOME is set"
+      base=$HOME/.local/state
+      ;;
+  esac
+  printf '%s/mq/v1' "$base"
+}
+
+# mq_state_dir <out-var> <repo> <pr> <head>
+mq_state_dir() {
+  local _sd_root
+  _sd_root=$(mq_state_root)
+  printf -v "$1" '%s/%s/%s/%s' "$_sd_root" "$(mq_sha256_text "$2")" "$3" "$4"
+}
+
+# mq_write_json <file> <json>: the JSON, compact, by a temp file beside it and mv.
+mq_write_json() {
+  local tmp
+  case $1 in
+    */*) tmp="${1%/*}/.${1##*/}.$$.tmp" ;;
+    *) tmp=".$1.$$.tmp" ;;
+  esac
+  jq -c . <<<"$2" >"$tmp" || { rm -f "$tmp"; die 2 "cannot write ${1##*/}"; }
+  mv -f "$tmp" "$1" || die 2 "cannot write $1"
+}
+
+# mq_receipt_path <dir> <handle>; mq_receipt_merge <dir> <handle> <json-object>: the
+# receipt's fields merged with the object's (keys of the status JSON).
+mq_receipt_path() { printf '%s/receipt-%s.json' "$1" "$(mq_sha256_text "$2")"; }
+mq_receipt_merge() {
+  local f old='{}'
+  f=$(mq_receipt_path "$1" "$2")
+  if [ -f "$f" ]; then old=$(jq -c 'if type == "object" then . else {} end' "$f" 2>/dev/null) || old='{}'; fi
+  mq_write_json "$f" "$(jq -cn --argjson a "$old" --argjson b "$3" --arg h "$2" '$a + $b + {v: 1, handle: $h}')"
+}
+
+# mq_result_write <file> <command> <op> <exit> <recovery> <detail> [handle] [position]:
+# {"v":1,"command","op","exit","outcome","recovery","handle","position","detail","host",
+# "pid","at"}. Outcomes: 0 admitted, 10 removed, 11 closed, 12 head-changed (enqueue) or
+# superseded (wait), 13 merged-unverified, 14 base-moved, 15 refused, 16 withdrawn,
+# 20 indeterminate, else error. Recovery: none (0), resume, escalate, new-op.
+mq_result_write() {
+  local file=$1 cmd=$2 outcome
+  case $4 in
+    0) outcome=admitted; [ "$cmd" != wait ] || outcome=merged ;;
+    10) outcome=removed ;;
+    11) outcome=closed ;;
+    12) outcome='head-changed'; [ "$cmd" != wait ] || outcome=superseded ;;
+    13) outcome='merged-unverified' ;;
+    14) outcome='base-moved' ;;
+    15) outcome=refused ;;
+    16) outcome=withdrawn ;;
+    20) outcome=indeterminate ;;
+    *) outcome=error ;;
+  esac
+  mq_write_json "$file" "$(jq -cn --arg cmd "$cmd" --arg op "$3" --argjson exit "$4" --arg outcome "$outcome" \
+    --arg recovery "$5" --arg detail "$6" --arg handle "${7:-}" --arg position "${8:-}" --arg host "$(mq_host)" \
+    --argjson pid "$$" --arg at "$(mq_iso)" '{v: 1, command: $cmd, op: (if $op == "" then null else $op end),
+      exit: $exit, outcome: $outcome, recovery: $recovery, handle: (if $handle == "" then null else $handle end),
+      position: (if $position == "" then null else ($position | tonumber) end), detail: $detail, host: $host,
+      pid: $pid, at: $at}')"
+}
+
+# mq_test_point <name>: test hooks, inert unless test-mq.sh sets them. MQ_TEST_HOLD_AT
+# names a point where mq creates $MQ_TEST_STATE/held-<point> and waits (wall clock, at
+# most 60 s) for $MQ_TEST_STATE/release-<point>; MQ_TEST_KILL_AT names a point where mq
+# kills itself with SIGKILL (no trap runs), as a killed agent would leave it.
+mq_test_point() {
+  local n=0
+  if [ "${MQ_TEST_HOLD_AT:-}" = "$1" ]; then
+    : >"${MQ_TEST_STATE:?}/held-$1"
+    until [ -e "$MQ_TEST_STATE/release-$1" ]; do
+      n=$((n + 1))
+      [ "$n" -lt 1200 ] || die 2 "test hold $1 was never released"
+      sleep 0.05
+    done
+  fi
+  if [ "${MQ_TEST_KILL_AT:-}" = "$1" ]; then kill -KILL "$$"; fi
+  return 0
+}
+
+# --- enqueue --------------------------------------------------------------------------
+# mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE [--repo R]
+#   [--jump] [--retry-of HANDLE --infra-retry TEXT] [--readmit] [--resume]
+# Admits a certified head with at most one enqueuePullRequest call per op, whichever
+# processes and hosts run the op. Prints the handle (0), base-moved <sha> (14) or
+# <outcome>: <detail>; the result file carries the same with its recovery.
+#
+# 1. The op's intent (state above). Recorded inputs that differ from the arguments, or
+#    the op recorded for another PR or head: exit 2. accepted: the handle again (and a
+#    jump cleanup left unfinished); failed:<exit>: that exit, recovery new-op; sending:
+#    the persisted successful response gives 0, else step 8. No local intent with
+#    --resume: step 8 (it never sends). Otherwise `prepared` is created behind the
+#    intent lock; a process that loses the lock follows the winner's intent. A held
+#    claim on a prepared or claimed op: 20 escalate.
+# 2. Eligibility, before any wait: the PR (GraphQL) is open, its head in this repository,
+#    its head --head (else 12), not armed (autoMergeRequest, R6), not queued; `mq mode`
+#    of the default branch (the queue target) is queue; the PR targets it.
+# 3. The post-ready run of the current ready cycle (R3, MQ_READY_DEFS and
+#    MQ_CANDIDATES_JQ): one candidate, completed, with every required lane's (the
+#    target's policy) Placeholder step successful. A full run (Placeholders skipped):
+#    15 re-ready; failed or cancelled: 15. Pending: poll every 120 s, 20 after 180
+#    minutes with the run's URL; unreadable: back off 120, 240, 480, 600 s, 20 after 30
+#    minutes without a successful read. Each poll rereads the PR: draft, retarget, closed
+#    15, head 12.
+# 4. The retry rule (MQ_HISTORY_JQ) on the timeline since the head became current, every
+#    page; the ready cycle must be the one waited on, the target unchanged.
+# 5. --jump: the queue's entries and its running ci.yml merge_group runs (snapshot).
+# 6. Final reads: PR, timeline, other open PRs with the head ref and SHA (escalate),
+#    `mq mode`, the target's tip (≠ --assessed-base: 14 base-moved <tip>).
+# 7. mkdir claim-<op> (exists: 20 escalate), `claimed`, `sending`, one
+#    enqueuePullRequest(expectedHeadOid: --head, jump). Recorded refusals: stale head 12,
+#    already queued 15 already-queued, and two synthetic ones (not mergeable, policy) 15.
+# 8. Reconciliation, read-only: no admission is adopted without the persisted response
+#    (R5); 20 resume while the PR or timeline read fails, else 20 escalate.
+# 9. The response is persisted, then `accepted`, the receipt and the result; with --jump
+#    the bounded cleanup (decision 6 (b)) and the result again; exit 0.
+# Every 12, 14 and 15 is persisted as failed:<exit> (taking the claim first); 20 leaves
+# the state where it was. Any failed read, 403 included (R11), is unreadable.
+IFS= read -r -d '' MQ_PR_QUERY <<'GQL' || true
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id state isDraft headRefName headRefOid baseRefName isCrossRepository
+      headRepository { nameWithOwner }
+      autoMergeRequest { enabledAt }
+      mergeQueueEntry { id state position enqueuedAt }
+    }
+  }
+}
+GQL
+IFS= read -r -d '' MQ_HISTORY_QUERY <<'GQL' || true
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(first: 100, after: $after, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, BASE_REF_CHANGED_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, CLOSED_EVENT, REOPENED_EVENT, MERGED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on PullRequestCommit { commit { oid committedDate } }
+          ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } }
+          ... on ReadyForReviewEvent { createdAt }
+          ... on ConvertToDraftEvent { createdAt }
+          ... on BaseRefChangedEvent { createdAt currentRefName }
+          ... on AddedToMergeQueueEvent { createdAt actor { login } enqueuer { login } }
+          ... on RemovedFromMergeQueueEvent { createdAt actor { login } reason beforeCommit { oid } }
+          ... on ClosedEvent { createdAt }
+          ... on ReopenedEvent { createdAt }
+          ... on MergedEvent { createdAt commit { oid } }
+        }
+      }
+    }
+  }
+}
+GQL
+IFS= read -r -d '' MQ_QUEUE_QUERY <<'GQL' || true
+query($owner: String!, $name: String!, $branch: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: $branch) {
+      entries(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id state position headCommit { oid } pullRequest { number } }
+      }
+    }
+  }
+}
+GQL
+IFS= read -r -d '' MQ_ENQUEUE_MUTATION <<'GQL' || true
+mutation($id: ID!, $expectedHeadOid: GitObjectID!, $jump: Boolean!) {
+  enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $expectedHeadOid, jump: $jump}) {
+    mergeQueueEntry { id position state enqueuedAt jump headCommit { oid } baseCommit { oid } }
+  }
+}
+GQL
+
+# The retry rule (step 4; decisions 1 and 3). Input: the timeline nodes. Arguments: $s
+# (head), $readmit and $retry ("true"/"false"), $retry_at (the --retry-of handle's
+# enqueued_at) and $group (a group commit the handle's receipt recorded, or "").
+# Attempts since the head became current pair each AddedToMergeQueueEvent with the next
+# RemovedFromMergeQueueEvent, in timeline order. A removal's class: failed_checks and
+# merge_conflict are failure; manual by a user is withdrawn; manual by
+# github-merge-queue while the PR was closed (the latest ClosedEvent or ReopenedEvent at
+# or before the removal is a ClosedEvent) is closed; anything else is indeterminate.
+# Output, one line: "ok <first|readmit|retry>", "refuse <detail>" or "escalate <detail>".
+IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
+def user: type == "string" and length > 0 and . != "github-merge-queue" and (endswith("[bot]") | not);
+. as $all
+| mq_head_index($s) as $h
+| (reduce ([to_entries[] | select(.key > $h) | .value][]) as $v ({open: null, attempts: [], err: null};
+    if .err != null then .
+    elif $v.__typename == "AddedToMergeQueueEvent" then
+      if .open != null then .err = "two admissions without a removal (\(.open) and \($v.createdAt))"
+      else .open = $v.createdAt end
+    elif $v.__typename == "RemovedFromMergeQueueEvent" then
+      if .open == null then .err = "removal \($v.reason // "without a reason") at \($v.createdAt) has no admission since the head became current"
+      else .attempts += [{added: .open, at: $v.createdAt, reason: $v.reason, actor: ($v.actor.login? // null),
+          before: ($v.beforeCommit.oid? // null)}] | .open = null end
+    else . end)) as $w
+| def closed_at($at): [$all[] | select((.__typename == "ClosedEvent" or .__typename == "ReopenedEvent") and .createdAt <= $at)]
+    | if length == 0 then false else last.__typename == "ClosedEvent" end;
+  ($w.attempts | map(. + {class: (
+      if .reason == "failed_checks" or .reason == "merge_conflict" then "failure"
+      elif .reason == "manual" and (.actor | user) then "withdrawn"
+      elif .reason == "manual" and .actor == "github-merge-queue" and closed_at(.at) then "closed"
+      else "indeterminate" end)})) as $a
+| ([$a[] | select(.class == "failure")] | length) as $failures
+| ($a | last) as $last
+| if $w.err != null then "escalate \($w.err)"
+  elif $w.open != null then "escalate admission at \($w.open) has no removal and no live entry"
+  elif any($a[]; .class == "indeterminate") then
+    ([$a[] | select(.class == "indeterminate")][0]) as $x
+    | "escalate removal \($x.reason // "null") by \($x.actor // "unknown") at \($x.at) has no known outcome"
+  elif any($a[]; .class == "closed") then "escalate an attempt ended when the pr was closed"
+  elif ($a | length) == 0 then
+    if $readmit == "true" then "refuse readmit-without-withdrawal"
+    elif $retry == "true" then "refuse retry-without-failure"
+    else "ok first" end
+  elif $last.class == "withdrawn" then
+    if $readmit == "true" then "ok readmit"
+    elif $retry == "true" then "refuse withdrawn-retry"
+    else "refuse withdrawn-needs-readmit" end
+  elif $failures >= 2 then "refuse second-failure (\($failures) failure-class removals since the head became current)"
+  elif $readmit == "true" then "refuse readmit-after-failure"
+  elif $retry != "true" then "refuse removed-needs-retry (\($last.reason) at \($last.at))"
+  # Decision 1: a group commit recorded for the handle, else exactly one admission, at
+  # or after the handle's enqueue time (mutation and event times differed by up to 1 s).
+  elif ($group != "" and $last.before == $group)
+    or (($a | length) == 1 and ($last.added | fromdate) >= ($retry_at | fromdate) - 1) then "ok retry"
+  else "escalate the failed attempt cannot be tied to --retry-of (\($a | length) admissions, no recorded group commit)" end
+JQ
+
+# Output state of one enqueue run.
+enq_result=''
+enq_result_ready=0
+enq_result_done=0
+enq_claimed=0
+enq_dir=''
+enq_timeline=''
+enq_mode_line=''
+
+# enq_end <exit> <recovery> <detail> [handle] [position]: the result file, the stdout
+# line, and the exit.
+enq_end() {
+  local rc=$1 recovery=$2 detail=${3//$'\n'/ }
+  mq_result_write "$enq_result" enqueue "$enq_op" "$rc" "$recovery" "$detail" "${4:-}" "${5:-}"
+  enq_result_done=1
+  case $rc in
+    0) printf '%s\n' "$4" ;;
+    12) printf 'head-changed: %s\n' "$detail" ;;
+    14) printf '%s\n' "$detail" ;;
+    15) printf 'refused: %s\n' "$detail" ;;
+    20) printf 'indeterminate: %s\n' "$detail" ;;
+  esac
+  exit "$rc"
+}
+
+# enq_on_exit: removes the private directory; a run that ends without a result (a die,
+# a set -e abort) still writes one, as an error for the owner.
+enq_on_exit() {
+  local rc=$?
+  if [ -n "$mq_tmp" ]; then rm -rf "$mq_tmp"; fi
+  if [ "$enq_result_done" = 0 ] && [ "$enq_result_ready" = 1 ]; then
+    enq_result_done=1
+    (mq_result_write "$enq_result" enqueue "$enq_op" "$rc" escalate "${MQ_DIE_MSG:-mq exited with $rc}") || true
+  fi
+  return "$rc"
+}
+
+# The intent ---------------------------------------------------------------------------
+enq_state_rank() {
+  case $1 in
+    prepared) printf 1 ;;
+    claimed) printf 2 ;;
+    sending) printf 3 ;;
+    accepted | failed:*) printf 4 ;;
+    *) printf 0 ;;
+  esac
+}
+
+# enq_intent_get <jq-path>: one field of the intent, raw ("" for null).
+enq_intent_get() { jq -r "$1 // \"\" | tostring" "$enq_intent"; }
+
+# enq_intent_update <new-state or ""> <jq-program> [jq args...]: the intent rewritten;
+# a new state must be later than the recorded one.
+enq_intent_update() {
+  local state=$1 prog=$2 cur json
+  shift 2
+  if [ -n "$state" ]; then
+    cur=$(enq_intent_get .state)
+    [ "$(enq_state_rank "$state")" -gt "$(enq_state_rank "$cur")" ] ||
+      die 2 "enqueue: internal error: state $cur cannot move to $state"
+  fi
+  json=$(jq -c --arg state "$state" --arg now "$(mq_iso)" "$@" \
+    "$prog | (if \$state == \"\" then . else .state = \$state end) | .updated_at = \$now" "$enq_intent") ||
+    die 2 "enqueue: cannot update intent-$enq_op.json"
+  mq_write_json "$enq_intent" "$json"
+}
+
+# enq_take_claim: mkdir claim-<op>; fails when it exists.
+enq_take_claim() {
+  if [ "$enq_claimed" = 1 ]; then return 0; fi
+  mkdir "$enq_claim" 2>/dev/null || return 1
+  enq_claimed=1
+  printf '%s\n' "$(mq_host)" >"$enq_claim/host"
+  printf '%s\n' "$$" >"$enq_claim/pid"
+}
+
+enq_claim_holder() {
+  local h='' p=''
+  if [ -f "$enq_claim/host" ]; then read -r h <"$enq_claim/host" || true; fi
+  if [ -f "$enq_claim/pid" ]; then read -r p <"$enq_claim/pid" || true; fi
+  printf 'claim-%s exists (host %s, pid %s): another process sends this op' "$enq_op" "${h:-unknown}" "${p:-unknown}"
+}
+
+# enq_fail <exit> <detail>: a definitive 12, 14 or 15, persisted as failed:<exit> by the
+# claim holder (claiming first), then ended with recovery new-op.
+enq_fail() {
+  enq_take_claim || enq_end 20 escalate "$(enq_claim_holder)"
+  # shellcheck disable=SC2016 # a jq program
+  enq_intent_update "failed:$1" '.exit = ($e | tonumber) | .detail = $d' --arg e "$1" --arg d "$2"
+  enq_end "$1" new-op "$2"
+}
+
+# Reads ----------------------------------------------------------------------------------
+# enq_read_pr: the PR (GraphQL). Sets enq_p_* and returns 0, or returns 1 with
+# mq_read_detail when the read or any field it needs (autoMergeRequest included) fails.
+enq_read_pr() {
+  local body r
+  gh_call body api graphql -f "query=$MQ_PR_QUERY" -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -F "number=$enq_pr"
+  if [ "$MQ_ERR" != ok ]; then mq_read_detail="pull-$(mq_status)"; return 1; fi
+  if ! r=$(jq -r 'def s: type == "string" and length > 0;
+    if type == "object" and (has("errors") | not) and (.data.repository.pullRequest | type) == "object" then
+      .data.repository.pullRequest as $p
+      | if ($p.id | s) and ($p.state | s) and ($p.isDraft | type) == "boolean" and ($p.headRefName | s)
+          and ($p.headRefOid | s) and ($p.baseRefName | s) and ($p.isCrossRepository | type) == "boolean"
+          and ($p | has("headRepository")) and ($p | has("autoMergeRequest")) and ($p | has("mergeQueueEntry"))
+          and ($p.mergeQueueEntry == null or ($p.mergeQueueEntry.id | s))
+        then [$p.id, $p.state, ($p.isDraft | tostring), $p.headRefName, $p.headRefOid, $p.baseRefName,
+          ($p.isCrossRepository | tostring), ($p.headRepository.nameWithOwner? // "" | strings),
+          (if $p.autoMergeRequest == null then "none" else "armed" end),
+          ($p.mergeQueueEntry.id? // ""), ($p.mergeQueueEntry.enqueuedAt? // "" | strings)] | join("\u001f")
+        else error("fields") end
+    else error("malformed") end' <<<"$body" 2>/dev/null); then
+    mq_read_detail=pull-malformed
+    return 1
+  fi
+  IFS=$'\x1f' read -r enq_p_id enq_p_state enq_p_draft enq_p_head_ref enq_p_head enq_p_base enq_p_cross \
+    enq_p_head_repo enq_p_armed enq_p_entry enq_p_entry_at <<<"$r"
+}
+
+# enq_check_pr <eligibility|wait|final>: the PR checks every read repeats.
+enq_check_pr() {
+  [ "$enq_p_state" = OPEN ] || enq_fail 15 "$(tr '[:upper:]' '[:lower:]' <<<"$enq_p_state")"
+  if [ "$enq_p_cross" != false ] || [ "$enq_p_head_repo" != "$mq_repo" ]; then
+    enq_fail 15 "cross-repository: the head is in ${enq_p_head_repo:-no repository}, want $mq_repo"
+  fi
+  [ "$enq_p_head" = "$enq_head" ] || enq_fail 12 "$enq_p_head"
+  [ "$enq_p_draft" = false ] || enq_fail 15 draft
+  if [ -n "$enq_target" ] && [ "$enq_p_base" != "$enq_target" ]; then enq_fail 15 "retargeted $enq_p_base"; fi
+  if [ "$1" != wait ]; then
+    [ "$enq_p_armed" = none ] || enq_fail 15 armed
+    [ -z "$enq_p_entry" ] || enq_fail 15 "already-queued: live entry $enq_p_entry"
+  fi
+}
+
+# enq_read_timeline: every page of the history timeline into enq_timeline; returns 1
+# with mq_read_detail when unreadable.
+enq_read_timeline() {
+  gql_nodes enq_timeline '.data.repository.pullRequest.timelineItems' -f "query=$MQ_HISTORY_QUERY" \
+    -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -F "number=$enq_pr"
+  if [ "$MQ_ERR" != ok ]; then mq_read_detail="timeline-$(mq_status)"; return 1; fi
+  if ! jq -e "$MQ_READY_DEFS"' mq_timeline_ok' >/dev/null 2>&1 <<<"$enq_timeline"; then
+    mq_read_detail=timeline-malformed
+    return 1
+  fi
+}
+
+# enq_cycle: on enq_timeline, the target unchanged (the latest BaseRefChangedEvent) and
+# the ready cycle; sets enq_ready (its ready event's createdAt) or ends with 15.
+enq_cycle() {
+  local r
+  r=$(jq -r --arg t "$enq_target" '[.[] | select(.__typename == "BaseRefChangedEvent")] | last
+    | if . == null or .currentRefName == $t then "" else (.currentRefName // "unknown") end' <<<"$enq_timeline") ||
+    die 2 "enqueue: internal error: timeline retarget check"
+  [ -z "$r" ] || enq_fail 15 "retargeted $r"
+  r=$(jq -r --arg s "$enq_head" "$MQ_READY_DEFS"' mq_ready($s)' <<<"$enq_timeline") ||
+    die 2 "enqueue: internal error: ready cycle"
+  case $r in
+    no-head) enq_fail 15 "not-ready: no timeline event made $enq_head the head" ;;
+    no-ready) enq_fail 15 "not-ready: no ready-for-review event follows the latest draft conversion, retarget and the head becoming current" ;;
+  esac
+  enq_ready=${r#ok }
+}
+
+# enq_mode <n>: `mq mode` for the default branch in a subshell; its reads stay in
+# $mq_tmp/mode<n>. Sets enq_mode_line and enq_default (the default branch it read).
+enq_mode() {
+  local dir="$mq_tmp/mode$1" rc
+  mkdir -p "$dir"
+  mq_capture enq_mode_line rc enq_mode_sub "$dir"
+  case $rc in
+    0 | 3) ;;
+    *) die 2 "enqueue: mq mode failed (exit $rc)" ;;
+  esac
+  case $enq_mode_line in
+    'hold: indeterminate '*) enq_end 20 resume "mode $enq_mode_line" ;;
+  esac
+  enq_default=$(jq -r '.default_branch | strings' "$dir/repo.json" 2>/dev/null) || enq_default=''
+  [ -n "$enq_default" ] || enq_end 20 resume "mode: the default branch was not read"
+  enq_mode_dir=$dir
+}
+enq_mode_sub() {
+  mf_indeterminate='' mf_policy='' mf_value='' mf_unsafe='' mf_transition=''
+  rev_stop=mode_stop rev_find=mode_find_indeterminate
+  mode_tmp=$1 mq_tmp=$1
+  mode_resolve ''
+}
+
+# Step 3: the post-ready run ------------------------------------------------------------
+# enq_poll: one poll. Sets enq_poll_state to green, pending or unreadable (with
+# mq_read_detail); refusals end the run.
+enq_poll() {
+  local body r n id status conclusion attempt url verdict
+  enq_poll_state=unreadable
+  enq_read_pr || return 0
+  enq_check_pr wait
+  enq_read_timeline || return 0
+  enq_cycle
+  gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=pull_request&head_sha=$enq_head"
+  if [ "$MQ_ERR" != ok ]; then mq_read_detail="runs-$(mq_status)"; return 0; fi
+  if ! r=$(jq -c --arg p "$MQ_CI_PATH" --arg ref "$enq_p_head_ref" --arg repo "$mq_repo" --arg s "$enq_head" \
+    --arg ready "$enq_ready" "$MQ_CANDIDATES_JQ" <<<"$body" 2>/dev/null); then
+    mq_read_detail=runs-malformed
+    return 0
+  fi
+  n=$(jq length <<<"$r")
+  if [ "$n" = 0 ]; then
+    enq_poll_state=pending enq_run_url=''
+    return 0
+  fi
+  if [ "$n" != 1 ]; then
+    enq_end 20 escalate "$n candidate runs in the ready cycle: $(jq -r '[.[].id] | map(tostring) | join(" ")' <<<"$r")"
+  fi
+  if ! r=$(jq -r '.[0] | if (.status | type) == "string" and (.run_attempt | type) == "number"
+      and (.conclusion | type == "string" or . == null)
+    then [(.id | tostring), .status, (.conclusion // ""), (.run_attempt | tostring), (.html_url // "" | strings)] | join("\u001f")
+    else error("malformed") end' <<<"$r" 2>/dev/null); then
+    mq_read_detail=runs-malformed
+    return 0
+  fi
+  IFS=$'\x1f' read -r id status conclusion attempt url <<<"$r"
+  enq_run_url=$url
+  if [ "$status" != completed ]; then
+    enq_poll_state=pending
+    return 0
+  fi
+  gh_paginate body .jobs "repos/$mq_repo/actions/runs/$id/attempts/$attempt/jobs"
+  if [ "$MQ_ERR" != ok ]; then mq_read_detail="jobs-$(mq_status)"; return 0; fi
+  # Every required lane: exactly one job, with exactly one Placeholder step.
+  if ! verdict=$(jq -r --argjson checks "$enq_checks" '
+    if type == "array" and all(.[]; type == "object" and (.name | type) == "string" and (.steps | type) == "array")
+    then . as $jobs
+      | [$checks[] as $c | [$jobs[] | select(.name == $c)]
+         | if length != 1 then "missing"
+           else [.[0].steps[] | select(.name == "Placeholder")] | if length != 1 then "missing" else .[0].conclusion end end]
+      | if all(. == "success") then "green" elif all(. == "skipped") then "full" else "bad" end
+    else error("malformed") end' <<<"$body" 2>/dev/null); then
+    mq_read_detail=jobs-malformed
+    return 0
+  fi
+  case $verdict:$conclusion in
+    full:*) enq_fail 15 "re-ready: run $id on $enq_head ran the lanes in full (Placeholder skipped); convert to draft and ready again" ;;
+    green:success)
+      enq_poll_state=green enq_run_id=$id
+      return 0
+      ;;
+    *:cancelled) enq_fail 15 "placeholder-cancelled: run $id" ;;
+    *:failure | *:timed_out | *:startup_failure) enq_fail 15 "placeholder-failed: run $id concluded $conclusion" ;;
+    *) enq_fail 15 "placeholder-failed: run $id concluded ${conclusion:-without a conclusion}, Placeholder steps $verdict" ;;
+  esac
+}
+
+enq_wait() {
+  local start t last_ok backoff=0
+  start=$(now)
+  last_ok=$start
+  while :; do
+    enq_poll
+    t=$(now)
+    case $enq_poll_state in
+      green) return 0 ;;
+      pending)
+        last_ok=$t backoff=0
+        if [ $((t - start)) -ge 10800 ]; then
+          enq_end 20 resume "post-ready run pending after 180 minutes: ${enq_run_url:-no candidate run yet}"
+        fi
+        mq_sleep 120
+        ;;
+      *)
+        if [ $((t - last_ok)) -ge 1800 ]; then
+          enq_end 20 resume "no successful read for 30 minutes ($mq_read_detail)"
+        fi
+        if [ "$backoff" = 0 ]; then backoff=120; else backoff=$((backoff * 2)); fi
+        [ "$backoff" -le 600 ] || backoff=600
+        mq_sleep "$backoff"
+        ;;
+    esac
+  done
+}
+
+# Step 4: the retry rule ------------------------------------------------------------------
+enq_history() {
+  local ready=$enq_ready group='' retry=false retry_at='' r receipt
+  enq_read_timeline || enq_end 20 resume "history unreadable ($mq_read_detail)"
+  enq_cycle
+  [ "$enq_ready" = "$ready" ] || enq_fail 15 "ready-cycle-changed: ready at $enq_ready, waited on $ready"
+  if [ -n "$enq_retry_of" ]; then
+    retry=true retry_at=$enq_retry_at
+    [ "$enq_retry_base" = "$enq_target" ] || enq_fail 15 "retry-of-other-target: the handle targets $enq_retry_base"
+    receipt=$(mq_receipt_path "$enq_dir" "$enq_retry_of")
+    if [ -f "$receipt" ]; then group=$(jq -r '.group_sha // "" | strings' "$receipt" 2>/dev/null) || group=''; fi
+  fi
+  r=$(jq -r --arg s "$enq_head" --arg readmit "$enq_readmit" --arg retry "$retry" --arg retry_at "$retry_at" \
+    --arg group "$group" "$MQ_READY_DEFS$MQ_HISTORY_JQ" <<<"$enq_timeline") || die 2 "enqueue: internal error: retry rule"
+  case $r in
+    ok\ *) ;;
+    refuse\ *) enq_fail 15 "${r#refuse }" ;;
+    escalate\ *) enq_end 20 escalate "${r#escalate }" ;;
+    *) die 2 "enqueue: internal error: retry rule said $r" ;;
+  esac
+}
+
+# Step 5: the pre-jump snapshot ------------------------------------------------------------
+# enq_queue_entries <out-var>: the target's queue entries as [{id, head}] (head null
+# until built); returns 1 with mq_read_detail when unreadable.
+enq_queue_entries() {
+  local _qe_body _qe_r
+  gql_nodes _qe_body '.data.repository.mergeQueue.entries' -f "query=$MQ_QUEUE_QUERY" \
+    -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -f "branch=$enq_target"
+  if [ "$MQ_ERR" != ok ]; then mq_read_detail="queue-$(mq_status)"; return 1; fi
+  if ! _qe_r=$(jq -c 'if all(.[]; type == "object" and (.id | type) == "string"
+      and (.headCommit == null or (.headCommit.oid | type) == "string"))
+    then map({id, head: .headCommit.oid?}) else error("malformed") end' <<<"$_qe_body" 2>/dev/null); then
+    mq_read_detail=queue-malformed
+    return 1
+  fi
+  printf -v "$1" '%s' "$_qe_r"
+}
+
+enq_snapshot() {
+  local entries running queued
+  enq_queue_entries entries || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
+  gh_paginate running .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&status=in_progress"
+  [ "$MQ_ERR" = ok ] || enq_end 20 resume "jump snapshot unreadable (group-runs-$(mq_status))"
+  gh_paginate queued .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&status=queued"
+  [ "$MQ_ERR" = ok ] || enq_end 20 resume "jump snapshot unreadable (group-runs-$(mq_status))"
+  enq_snap=$(jq -cn --argjson e "$entries" --argjson a "$running" --argjson b "$queued" --arg p "$MQ_CI_PATH" \
+    --arg at "$(mq_iso)" '
+    if all(($a + $b)[]; type == "object" and (.id | type) == "number" and (.path | type) == "string"
+        and (.head_sha | type) == "string")
+    then {taken_at: $at, entries: $e,
+      runs: [($a + $b)[] | select(.path == $p) | {id, head_sha}] | unique_by(.id)}
+    else error("malformed") end' 2>/dev/null) || enq_end 20 resume "jump snapshot unreadable (group-runs-malformed)"
+}
+
+# Step 6: the final reads -------------------------------------------------------------------
+enq_final_reads() {
+  local ready=$enq_ready others body tip
+  enq_read_pr || enq_end 20 resume "final reads: pull request unreadable ($mq_read_detail)"
+  enq_check_pr final
+  enq_read_timeline || enq_end 20 resume "final reads: timeline unreadable ($mq_read_detail)"
+  enq_cycle
+  [ "$enq_ready" = "$ready" ] || enq_fail 15 "ready-cycle-changed: ready at $enq_ready, waited on $ready"
+  mq_same_head_prs others "$enq_pr" "$enq_p_head_ref" "$enq_head" ||
+    enq_end 20 resume "final reads: $mq_read_detail"
+  [ -z "$others" ] || enq_end 20 escalate "open pr $others has the same head ref and SHA"
+  enq_mode 2
+  [ "$enq_default" = "$enq_target" ] || enq_fail 15 "target-changed: the default branch is now $enq_default"
+  [ "$enq_mode_line" = queue ] || enq_fail 15 "mode $enq_mode_line"
+  gh_call body api "repos/$mq_repo/branches/$(jq -rn --arg b "$enq_target" '$b | @uri')"
+  [ "$MQ_ERR" = ok ] || enq_end 20 resume "final reads: target tip unreadable (branch-$(mq_status))"
+  tip=$(jq -r '.commit.sha | strings' <<<"$body" 2>/dev/null) || tip=''
+  [[ $tip =~ $MQ_SHA_RE ]] || enq_end 20 resume "final reads: target tip unreadable (branch-malformed)"
+  [ "$tip" = "$enq_assessed" ] || enq_fail 14 "base-moved $tip"
+}
+
+# Steps 7 and 8: claim, send once, reconcile ------------------------------------------------
+enq_send() {
+  local body verdict
+  mq_test_point before-claim
+  enq_take_claim || enq_end 20 escalate "$(enq_claim_holder)"
+  # shellcheck disable=SC2016 # a jq program
+  enq_intent_update claimed '.target = $t | .post_ready_run = ($run | tonumber)' --arg t "$enq_target" --arg run "$enq_run_id"
+  if [ "$enq_jump" = true ]; then mq_write_json "$enq_dir/snapshot-$enq_op.json" "$enq_snap"; fi
+  # shellcheck disable=SC2016 # a jq program
+  enq_intent_update sending '.'
+  mq_test_point after-sending
+  gh_call body api graphql -f "query=$MQ_ENQUEUE_MUTATION" -f "id=$enq_p_id" -f "expectedHeadOid=$enq_head" \
+    -F "jump=$enq_jump"
+  mq_test_point after-response
+  verdict=unknown
+  if [ "$MQ_ERR" = ok ]; then
+    verdict=$(jq -r --arg iso "$MQ_ISO_RE" '
+      if type != "object" then "unknown"
+      elif has("errors") then
+        if (.errors | type) == "array" and (.errors | length) == 1 and .errors[0].type == "UNPROCESSABLE"
+          and (.data.enqueuePullRequest? == null) and (.errors[0].message | type) == "string"
+        then .errors[0].message as $m
+          # Recorded in Phase 0 (Q13): the stale head and the duplicate. Assumed (synthetic
+          # fixtures): not mergeable and the queue policy. Any other message: unknown.
+          | if ($m | test("expected head oid does not match the current head oid")) then "12 stale-head: \($m)"
+            elif $m == "Pull request is already in the queue" then "15 already-queued"
+            elif $m == "Pull request is not mergeable" then "15 not-mergeable"
+            elif $m == "Pull request does not meet the merge queue requirements of the base branch" then "15 policy: \($m)"
+            else "unknown" end
+        else "unknown" end
+      elif (.data.enqueuePullRequest.mergeQueueEntry | type) == "object"
+        and (.data.enqueuePullRequest.mergeQueueEntry.id | type == "string" and length > 0)
+        and (.data.enqueuePullRequest.mergeQueueEntry.enqueuedAt | type == "string" and test($iso))
+      then "accepted"
+      else "unknown" end' <<<"$body" 2>/dev/null) || verdict=unknown
+  fi
+  case $verdict in
+    accepted)
+      # shellcheck disable=SC2016 # a jq program
+      enq_intent_update '' '.response = $r' --argjson r "$body"
+      mq_test_point after-persist
+      enq_accept
+      ;;
+    12\ * | 15\ *) enq_fail "${verdict%% *}" "${verdict#* }" ;;
+    *) enq_reconcile "the enqueue response was lost or not recognised (${MQ_HTTP:-no status}, $MQ_ERR)" ;;
+  esac
+}
+
+# enq_reconcile <why>: step 8, read-only, never a second call (R5).
+enq_reconcile() {
+  local why=$1 n
+  enq_read_pr || enq_end 20 resume "$why; reads incomplete ($mq_read_detail)"
+  enq_read_timeline || enq_end 20 resume "$why; reads incomplete ($mq_read_detail)"
+  n=$(jq --arg s "$enq_head" "$MQ_READY_DEFS"' mq_head_index($s) as $h
+    | [to_entries[] | select(.key > $h and .value.__typename == "AddedToMergeQueueEvent")] | length' <<<"$enq_timeline") ||
+    die 2 "enqueue: internal error: admissions count"
+  enq_end 20 escalate "$why; no persisted response proves an admission is this op's: live entry ${enq_p_entry:-none}${enq_p_entry_at:+ enqueued $enq_p_entry_at}, $n admissions since the head became current"
+}
+
+# Step 9: accepted ---------------------------------------------------------------------------
+# enq_accept: from the persisted response: `accepted`, the receipt, the result, the jump
+# cleanup, exit 0. A resumed accepted op comes here too.
+enq_accept() {
+  local entry at position target handle detail
+  entry=$(enq_intent_get .response.data.enqueuePullRequest.mergeQueueEntry.id)
+  at=$(enq_intent_get .response.data.enqueuePullRequest.mergeQueueEntry.enqueuedAt)
+  position=$(jq -r '.response.data.enqueuePullRequest.mergeQueueEntry.position | numbers | tostring' "$enq_intent")
+  target=$(enq_intent_get .target)
+  if [ -z "$entry" ] || [ -z "$at" ] || [ -z "$target" ]; then
+    die 2 "enqueue: intent-$enq_op.json lacks the response or target"
+  fi
+  enq_target=$target
+  mq_handle_make handle "$mq_repo" "$target" "$enq_pr" "$enq_head" "$entry" "$at" "$enq_op"
+  if [ "$(enq_intent_get .state)" != accepted ]; then
+    # shellcheck disable=SC2016 # a jq program
+    enq_intent_update accepted '.handle = $h' --arg h "$handle"
+  fi
+  mq_receipt_merge "$enq_dir" "$handle" "$(jq -cn --arg op "$enq_op" --argjson pr "$enq_pr" --arg head "$enq_head" \
+    --arg entry "$entry" --arg at "$at" --arg base "$enq_assessed" --arg pos "$position" --arg retry "$enq_retry_of" \
+    --arg infra "$enq_infra" '{op: $op, pr: $pr, certified_head: $head, entry: $entry, enqueued_at: $at,
+      assessed_base: $base, position: (if $pos == "" then null else ($pos | tonumber) end),
+      retry_of: (if $retry == "" then null else $retry end), infra_retry: (if $infra == "" then null else $infra end)}')"
+  detail="admitted entry $entry at position ${position:-unknown}; post-ready run $(enq_intent_get .post_ready_run)"
+  if [ "$enq_jump" = true ] && ! jq -e '.done == true' "$enq_dir/cleanup-$enq_op.json" >/dev/null 2>&1; then
+    mq_result_write "$enq_result" enqueue "$enq_op" 0 none "$detail; jump cleanup in progress (run the same op again to finish it)" "$handle" "$position"
+    mq_test_point after-result
+    enq_cleanup
+  else
+    mq_result_write "$enq_result" enqueue "$enq_op" 0 none "$detail" "$handle" "$position"
+    mq_test_point after-result
+  fi
+  if [ "$enq_jump" = true ]; then detail="$detail; $(jq -r .detail "$enq_dir/cleanup-$enq_op.json")"; fi
+  enq_end 0 none "$detail" "$handle" "$position"
+}
+
+# enq_cleanup: decision 6 (b) on the persisted snapshot: a snapshot run is cancelled only
+# when the entry whose non-null headCommit it ran on now reads a different non-null
+# headCommit. Rounds every 120 s until every snapshot run is cancelled or completed, at
+# most 30 minutes from the first round (persisted, so a resume keeps the bound); the
+# runs left go to the result detail for the owner. Admission never depends on it.
+enq_cleanup() {
+  local snap="$enq_dir/snapshot-$enq_op.json" prog="$enq_dir/cleanup-$enq_op.json" state start pending id
+  local entries body status head proof_entry now_head left
+  [ -f "$snap" ] || die 2 "enqueue: snapshot-$enq_op.json is missing"
+  if [ -f "$prog" ]; then
+    state=$(jq -c . "$prog") || die 2 "enqueue: cleanup-$enq_op.json is unreadable"
+  else
+    state=$(jq -cn --argjson t "$(now)" '{started: $t, cancelled: [], finished: [], done: false}')
+    mq_write_json "$prog" "$state"
+  fi
+  start=$(jq -r .started <<<"$state")
+  while :; do
+    pending=$(jq -r --argjson s "$state" '[.runs[].id] - $s.cancelled - $s.finished | .[]' "$snap")
+    [ -n "$pending" ] || break
+    entries=''
+    enq_queue_entries entries || entries=''
+    for id in $pending; do
+      gh_call body api "repos/$mq_repo/actions/runs/$id"
+      [ "$MQ_ERR" = ok ] || continue
+      status=$(jq -r '.status | strings' <<<"$body" 2>/dev/null) || status=''
+      if [ "$status" = completed ]; then
+        state=$(jq -c --argjson id "$id" '.finished += [$id]' <<<"$state")
+        continue
+      fi
+      [ -n "$entries" ] || continue
+      head=$(jq -r --argjson id "$id" '.runs[] | select(.id == $id) | .head_sha' "$snap")
+      proof_entry=$(jq -r --arg h "$head" '[.entries[] | select(.head == $h)] | if length == 1 then .[0].id else "" end' "$snap")
+      [ -n "$proof_entry" ] || continue
+      now_head=$(jq -r --arg e "$proof_entry" '[.[] | select(.id == $e)] | if length == 1 then (.[0].head // "") else "" end' <<<"$entries")
+      if [ -n "$now_head" ] && [ "$now_head" != "$head" ]; then
+        gh_call body api -X POST "repos/$mq_repo/actions/runs/$id/cancel"
+        if [ "$MQ_ERR" = ok ]; then
+          state=$(jq -c --argjson id "$id" '.cancelled += [$id]' <<<"$state")
+        else
+          printf 'mq: enqueue: jump cleanup: cancelling run %s failed (%s)\n' "$id" "$(mq_status)" >&2
+        fi
+      fi
+    done
+    mq_write_json "$prog" "$state"
+    mq_test_point in-cleanup
+    pending=$(jq -r --argjson s "$state" '[.runs[].id] - $s.cancelled - $s.finished | .[]' "$snap")
+    [ -n "$pending" ] || break
+    [ $(($(now) - start)) -lt 1800 ] || break
+    mq_sleep 120
+  done
+  left=$(jq -r --argjson s "$state" '[.runs[].id] - $s.cancelled - $s.finished | map(tostring) | join(" ")' "$snap")
+  state=$(jq -c --arg left "$left" '.done = true
+    | .detail = "jump cleanup: cancelled \(if (.cancelled | length) == 0 then "none" else .cancelled | map(tostring) | join(" ") end); left for the owner: \(if $left == "" then "none" else $left end)"' <<<"$state")
+  mq_write_json "$prog" "$state"
+}
+
+# Steps 2 to 7 for a prepared or claimed op.
+enq_run() {
+  # 2. Eligibility.
+  enq_read_pr || enq_end 20 resume "pull request unreadable ($mq_read_detail)"
+  enq_check_pr eligibility
+  enq_mode 1
+  enq_target=$enq_default
+  [ "$enq_p_base" = "$enq_target" ] || enq_fail 15 "wrong-target $enq_p_base (the queue target is $enq_target)"
+  [ "$enq_mode_line" = queue ] || enq_fail 15 "mode $enq_mode_line"
+  enq_checks=$(jq -c '.required_checks | arrays' "$enq_mode_dir/active.json" 2>/dev/null) || enq_checks=''
+  [ -n "$enq_checks" ] || die 2 "enqueue: internal error: queue mode without a readable policy"
+  # 3-7.
+  enq_wait
+  enq_history
+  if [ "$enq_jump" = true ]; then enq_snapshot; fi
+  enq_final_reads
+  enq_send
+}
+
+cmd_enqueue() {
+  local repo_flag='' opt val have_result=0 root f
+  enq_pr='' enq_op='' enq_head='' enq_assessed='' enq_result='' enq_jump=false enq_readmit=false
+  enq_retry_of='' enq_infra='' enq_resume=0 enq_target='' enq_run_id='' enq_snap=''
+  local have_infra=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --op=* | --head=* | --assessed-base=* | --result=* | --repo=* | --retry-of=* | --infra-retry=*)
+        opt=${1%%=*} val=${1#*=}
+        shift
+        set -- "$opt" "$val" "$@"
+        ;;
+    esac
+    case $1 in
+      --op | --head | --assessed-base | --result | --repo | --retry-of | --infra-retry)
+        [ $# -ge 2 ] || die 2 "enqueue: $1 needs a value"
+        case $1 in
+          --op) [ -z "$enq_op" ] || die 2 "enqueue: --op given twice"; enq_op=$2 ;;
+          --head) [ -z "$enq_head" ] || die 2 "enqueue: --head given twice"; enq_head=$2 ;;
+          --assessed-base) [ -z "$enq_assessed" ] || die 2 "enqueue: --assessed-base given twice"; enq_assessed=$2 ;;
+          --result) [ "$have_result" = 0 ] || die 2 "enqueue: --result given twice"; enq_result=$2 have_result=1 ;;
+          --repo) [ -z "$repo_flag" ] || die 2 "enqueue: --repo given twice"; repo_flag=$2 ;;
+          --retry-of) [ -z "$enq_retry_of" ] || die 2 "enqueue: --retry-of given twice"; enq_retry_of=$2 ;;
+          --infra-retry) [ "$have_infra" = 0 ] || die 2 "enqueue: --infra-retry given twice"; enq_infra=$2 have_infra=1 ;;
+        esac
+        shift 2
+        ;;
+      --jump) [ "$enq_jump" = false ] || die 2 "enqueue: --jump given twice"; enq_jump=true; shift ;;
+      --readmit) [ "$enq_readmit" = false ] || die 2 "enqueue: --readmit given twice"; enq_readmit=true; shift ;;
+      --resume) [ "$enq_resume" = 0 ] || die 2 "enqueue: --resume given twice"; enq_resume=1; shift ;;
+      -*) die 2 "enqueue: unknown option $1" ;;
+      *)
+        [ -z "$enq_pr" ] || die 2 "enqueue: one pull request number only"
+        enq_pr=$1
+        shift
+        ;;
+    esac
+  done
+  # The result file first, so every later refusal is reported in it.
+  [ -n "$enq_result" ] || die 2 "enqueue: --result FILE is required"
+  case $enq_result in */*) f=${enq_result%/*} ;; *) f=. ;; esac
+  [ -d "${f:-/}" ] || die 2 "enqueue: --result: no such directory: ${f:-/}"
+  mq_tmp=''
+  trap enq_on_exit EXIT
+  enq_result_ready=1
+  [[ $enq_pr =~ ^[1-9][0-9]{0,9}$ ]] || die 2 "enqueue: want a pull request number, got '$enq_pr'"
+  [[ $enq_op =~ $MQ_UUID_RE ]] || die 2 "enqueue: --op must be a lowercase UUID (8-4-4-4-12 hex)"
+  [[ $enq_head =~ $MQ_SHA_RE ]] || die 2 "enqueue: --head must be a 40-hex lowercase commit SHA"
+  [[ $enq_assessed =~ $MQ_SHA_RE ]] || die 2 "enqueue: --assessed-base must be a 40-hex lowercase commit SHA"
+  if [ -n "$enq_retry_of" ] || [ "$have_infra" = 1 ]; then
+    if [ -z "$enq_retry_of" ] || [ -z "$enq_infra" ]; then
+      die 2 "enqueue: --retry-of HANDLE and --infra-retry DIAGNOSIS go together"
+    fi
+    mq_handle_parse "$enq_retry_of" || die 2 "enqueue: --retry-of: $mqh_error"
+    [ "$mqh_pr" = "$enq_pr" ] || die 2 "enqueue: --retry-of: the handle names pr $mqh_pr, not $enq_pr"
+    [ "$mqh_head" = "$enq_head" ] || die 2 "enqueue: --retry-of: the handle names head $mqh_head, not --head"
+    [ "$mqh_op" != "$enq_op" ] || die 2 "enqueue: --retry-of: the handle is this op's own"
+  fi
+  if [ "$enq_readmit" = true ] && [ -n "$enq_retry_of" ]; then die 2 "enqueue: --readmit and --retry-of exclude each other"; fi
+  if [ "$enq_readmit" = true ] && [ "$enq_jump" = true ]; then
+    die 2 "enqueue: --readmit --jump is not supported: promotion is the owner's native dequeue and admission"
+  fi
+  resolve_repo mq_repo "$repo_flag"
+  if [ -n "$enq_retry_of" ]; then
+    [ "$mqh_repo" = "$mq_repo" ] || die 2 "enqueue: --retry-of: the handle names $mqh_repo, not $mq_repo"
+    enq_retry_at=$mqh_enqueued_at enq_retry_base=$mqh_base
+  fi
+  mq_load_ciq
+
+  # Step 1: the op's intent.
+  mq_state_dir enq_dir "$mq_repo" "$enq_pr" "$enq_head"
+  enq_intent="$enq_dir/intent-$enq_op.json"
+  enq_claim="$enq_dir/claim-$enq_op"
+  root=$(mq_state_root)
+  for f in "$root"/*/*/*/intent-"$enq_op".json; do
+    if [ -e "$f" ] && [ "$f" != "$enq_intent" ]; then
+      die 2 "enqueue: op $enq_op already names another request (${f#"$root"/})"
+    fi
+  done
+  mq_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "enqueue: cannot create a temporary directory"
+  if [ ! -f "$enq_intent" ]; then
+    mq_test_point after-absence
+    if [ "$enq_resume" = 1 ] && [ ! -e "$enq_dir/intent-$enq_op.lock" ]; then
+      enq_reconcile "op $enq_op has no local intent (it was launched elsewhere)"
+    fi
+    (umask 077 && mkdir -p "$enq_dir") || die 2 "enqueue: cannot create $enq_dir"
+    if mkdir "$enq_dir/intent-$enq_op.lock" 2>/dev/null; then
+      mq_write_json "$enq_intent" "$(jq -cn --arg op "$enq_op" --arg repo "$mq_repo" --argjson pr "$enq_pr" \
+        --arg head "$enq_head" --arg base "$enq_assessed" --argjson jump "$enq_jump" --argjson readmit "$enq_readmit" \
+        --arg retry "$enq_retry_of" --arg infra "$enq_infra" --arg at "$(mq_iso)" --arg host "$(mq_host)" --argjson pid "$$" '
+        def opt: if . == "" then null else . end;
+        {v: 1, op: $op, repo: $repo, pr: $pr, head: $head, assessed_base: $base, jump: $jump, readmit: $readmit,
+         retry_of: ($retry | opt), infra_retry: ($infra | opt), state: "prepared", created_at: $at,
+         created_host: $host, created_pid: $pid, updated_at: $at}')"
+      mq_test_point after-prepared
+    else
+      # Another process holds the lock: follow its intent once it is written.
+      f=0
+      until [ -f "$enq_intent" ]; do
+        f=$((f + 1))
+        [ "$f" -lt 100 ] || enq_end 20 escalate "intent-$enq_op.lock exists without an intent: its writer stopped"
+        sleep 0.1
+      done
+    fi
+  fi
+  jq -e --arg op "$enq_op" '.v == 1 and .op == $op and (.state | type) == "string"' "$enq_intent" >/dev/null 2>&1 ||
+    die 2 "enqueue: $enq_intent is not a version-1 intent of op $enq_op"
+  jq -e --arg repo "$mq_repo" --argjson pr "$enq_pr" --arg head "$enq_head" --arg base "$enq_assessed" \
+    --argjson jump "$enq_jump" --argjson readmit "$enq_readmit" --arg retry "$enq_retry_of" --arg infra "$enq_infra" '
+    def opt: if . == "" then null else . end;
+    .repo == $repo and .pr == $pr and .head == $head and .assessed_base == $base and .jump == $jump
+      and .readmit == $readmit and .retry_of == ($retry | opt) and .infra_retry == ($infra | opt)' \
+    "$enq_intent" >/dev/null 2>&1 || die 2 "enqueue: op $enq_op was recorded with other inputs; a new request needs a new op"
+  case $(enq_intent_get .state) in
+    accepted) enq_accept ;;
+    failed:12 | failed:14 | failed:15)
+      f=$(enq_intent_get .state)
+      enq_end "${f#failed:}" new-op "$(enq_intent_get .detail)"
+      ;;
+    sending)
+      if [ -n "$(enq_intent_get .response)" ]; then enq_accept; fi
+      enq_reconcile "op $enq_op was sending when its process ended; the response is unknown"
+      ;;
+    prepared | claimed)
+      if [ -d "$enq_claim" ]; then enq_end 20 escalate "$(enq_claim_holder)"; fi
+      enq_run
+      ;;
+    *) die 2 "enqueue: intent-$enq_op.json has an unknown state" ;;
+  esac
+}
+
 # --- commands ---------------------------------------------------------------------
-cmd_enqueue() { die 2 "enqueue: not implemented"; }
 cmd_wait() { die 2 "wait: not implemented"; }
 cmd_status() { die 2 "status: not implemented"; }
 
@@ -1555,7 +2605,7 @@ main() {
   # shape is local: it reads no network and no checkout.
   case $cmd in
     shape) require_tools jq yq ;;
-    evidence) require_tools gh jq git yq ;;
+    evidence | enqueue) require_tools gh jq git yq ;;
     *) require_tools gh jq git ;;
   esac
   "cmd_$cmd" "$@"

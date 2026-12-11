@@ -1,0 +1,13 @@
+{"data": {"repository": {"pullRequest": {
+  "id": "PR_kwDOsynthetic7",
+  "number": 7,
+  "state": "OPEN",
+  "isDraft": false,
+  "headRefName": "feature",
+  "headRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+  "baseRefName": "main",
+  "isCrossRepository": false,
+  "headRepository": {"nameWithOwner": "o/r"},
+  "autoMergeRequest": null,
+  "mergeQueueEntry": null
+}}}}

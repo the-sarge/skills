@@ -1,0 +1,8 @@
+{"data": {"repository": {"mergeQueue": {"entries": {
+  "pageInfo": {"hasNextPage": false, "endCursor": "Y3Vyc29yOjE="},
+  "nodes": [
+    {"id": "MQE_lQDOWO_DNs8AAAABV8T_B84ABiW_zgTLETE", "state": "AWAITING_CHECKS", "position": 1,
+     "headCommit": {"oid": "7bcf4a0a24e119a0c027565496f3886da7e1b07d"}, "pullRequest": {"number": 3}},
+    {"id": "MQE_lQDOWO_DNs8AAAABV8UChM4ABiW_zgTLEdU", "state": "QUEUED", "position": 2,
+     "headCommit": null, "pullRequest": {"number": 4}}
+  ]}}}}}
