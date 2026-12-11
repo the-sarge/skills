@@ -4,8 +4,14 @@
 #   kind policy: <name>.policy.json = the expression applied to ../../policy.example.json
 #   kind others: <name>.others.yml = the standalone file beside this one (expression -),
 #                checked with --others beside the canonical ci.yml
-# mq shape must print a line starting with the prefix and exit 15. The comment line
-# above each row describes the mutation.
+#   kind invalid-policy: <name>.invalid.policy.json = the expression applied to the policy,
+#                checked against canonical.yml
+#   kind invalid-pair: the expression applied to both, <name>.yml and
+#                <name>.invalid.policy.json, checked together (a policy and a workflow that
+#                agree on a substitution the version-1 schema forbids)
+# mq shape must print a line starting with the prefix and exit 15; for the two invalid
+# kinds it must reject the policy (exit 2) and print the prefix as a line of its report
+# on stderr. The comment line above each row describes the mutation.
 # job_guard_altered: a lane's job guard drops the same-repository check
 job_guard_altered	yml	.jobs["ci-native-windows"].if = "${{ github.event_name == 'merge_group' || !github.event.pull_request.draft }}"	job ci-native-windows: if: got "${{ github.event_name == 'merge_group' || !github.event.pull_request.draft }}"
 # pr_only_guard: a lane keeps the direct-mode guard, so it never runs in the queue
@@ -108,3 +114,7 @@ other_workflow_job_name_ci_native_windows	others	-	others other_workflow_job_nam
 other_workflow_job_name_expression	others	-	others other_workflow_job_name_expression.others.yml: job lint name ${{ matrix.lane }} is an expression: it could report a required check name
 # other_workflow_job_name_not_string: another workflow names a job with a non-string value, which mq cannot compare with the required check names
 other_workflow_job_name_not_string	others	-	others other_workflow_job_name_not_string.others.yml: job lint name is not a plain string (array): it could report a required check name
+# ci_required_mapped_away: the policy maps ci-required away from task ci (a schema error)
+ci_required_mapped_away	invalid-policy	.task_map["ci-required"] = "task ci-required"	task_map.ci-required: got "task ci-required", want "task ci"
+# task_map_substituted_pair: policy and workflow agree on a lane running another lane's task
+task_map_substituted_pair	invalid-pair	with(select(has("jobs")); .jobs["ci-desktop-windows"].steps[6].run = "task ci-desktop-web") | with(select(has("task_map")); .task_map["ci-desktop-windows"] = "task ci-desktop-web")	task_map.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"

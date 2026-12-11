@@ -548,6 +548,9 @@ example_json=$(jq -cS . "$example")
 unchanged() { # <materialized file>: succeeds when it parses equal to its base (a no-op)
   case $1 in
     *.others.yml) return 1 ;;
+    *.invalid.policy.json)
+      [ "$(jq -cS . "$1")" = "$example_json" ] ||
+        { [ -f "${1%.invalid.policy.json}.yml" ] && unchanged "${1%.invalid.policy.json}.yml"; } ;;
     *.policy.json) [ "$(jq -cS . "$1")" = "$example_json" ] ;;
     *) [ "$(yq -o=json -I=0 'explode(.)' "$1")" = "$canonical_json" ] ;;
   esac
@@ -561,6 +564,15 @@ while IFS=$'\t' read -r f line; do
       cp "$canonical" "$t/others/$name/ci.yml"
       cp "$corpus/$f" "$t/others/$name/$f"
       set -- shape "$t/others/$name/ci.yml" --policy "$example" --others "$t/others/$name"
+      ;;
+    *.invalid.policy.json)
+      # A policy the version-1 schema rejects (the global task mapping, C-013), checked
+      # alone or with the workflow of its pair: exit 2, the prefix a line of the report.
+      wf=$canonical
+      [ ! -f "$corpus/$name.yml" ] || wf=$corpus/$name.yml
+      run_scenario -e "^  $(ere_quote "$line")" "shape_$name" 2 '^$' -- shape "$wf" --policy "$corpus/$f"
+      if unchanged "$corpus/$f"; then not_ok "shape corpus: $f is unchanged from its base"; fi
+      continue
       ;;
     *.policy.json)
       set -- shape "$canonical" --policy "$corpus/$f"
@@ -631,15 +643,6 @@ run_scenario -e '^mq: shape: ' shape_usage_missing_workflow_file 2 '^$' -- shape
 run_scenario -e '^mq: shape: ' shape_usage_unknown_option 2 '^$' -- shape "$canonical" --policy "$example" --frob
 jq '.version = 2 | .job_env.CI_BASE_SHA = "x"' "$example" >"$t/policy-invalid.json"
 run_scenario -e 'version: got 2, want 1' shape_invalid_policy_2 2 '^$' -- shape "$canonical" --policy "$t/policy-invalid.json"
-# The global task mapping is the schema's (C-013): a policy that substitutes a lane's
-# command, paired with a workflow running the same substitute, is no version-1 policy,
-# as is one mapping ci-required away from `task ci`.
-jq '.task_map["ci-desktop-windows"] = "task ci-desktop-web"' "$example" >"$t/policy-task-substituted.json"
-run_scenario -e 'task_map\.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"' \
-  shape_task_map_paired_substitution_2 2 '^$' -- shape "$corpus/task_substituted.yml" --policy "$t/policy-task-substituted.json"
-jq '.task_map["ci-required"] = "task ci-required"' "$example" >"$t/policy-ci-required-mapped-away.json"
-run_scenario -e 'task_map\.ci-required: got "task ci-required", want "task ci"' \
-  shape_ci_required_mapped_away_2 2 '^$' -- shape "$canonical" --policy "$t/policy-ci-required-mapped-away.json"
 printf 'jobs: [unclosed\n' >"$t/broken.yml"
 run_scenario shape_unparseable_workflow_15 15 '^workflow: cannot parse as YAML$' -- shape "$t/broken.yml" --policy "$example"
 printf -- '- just\n- a list\n' >"$t/list.yml"
