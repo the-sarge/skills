@@ -1,0 +1,1 @@
+{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","path":["enqueuePullRequest"],"locations":[{"line":1,"column":46}],"message":"Failed to add PR #27: expected head oid does not match the current head oid"}]}

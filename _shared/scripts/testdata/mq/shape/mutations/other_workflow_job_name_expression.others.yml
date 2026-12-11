@@ -1,0 +1,16 @@
+# mutation other_workflow_job_name_expression: another workflow names a job with an expression, which could evaluate to a required check name
+name: lint
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    name: "${{ matrix.lane }}"
+    strategy:
+      matrix:
+        lane: [ci-native-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo green

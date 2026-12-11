@@ -1,0 +1,7 @@
+{"data": {
+  "node": null,
+  "repository": {"pullRequest": {"state": "MERGED", "headRefOid": "abababababababababababababababababababab",
+    "baseRefName": "main", "mergeCommit": {"oid": "cccccccccccccccccccccccccccccccccccccccc"}}}
+},
+"errors": [{"type": "NOT_FOUND", "path": ["node"], "locations": [{"line": 2, "column": 3}],
+  "message": "Could not resolve to a node with the global id of 'MQE_lQDOWO_DNs8AAAABV9wa1t4ABiX2zgTLwai'."}]}

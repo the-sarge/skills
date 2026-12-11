@@ -1,0 +1,12 @@
+# mutation other_workflow_merge_group: another workflow also runs in the merge queue
+name: lint
+on:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo lint

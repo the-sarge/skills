@@ -1,0 +1,13 @@
+# mutation other_workflow_job_id_ci_required: another workflow reports a required check by job ID
+name: nightly
+on:
+  schedule:
+    - cron: '0 3 * * *'
+permissions:
+  contents: read
+jobs:
+  ci-required:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo green

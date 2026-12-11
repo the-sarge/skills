@@ -1,0 +1,124 @@
+# The shared mq shape mutation corpus. materialize.sh writes one file per row.
+# Columns, tab-separated: name, kind, yq expression, expected deviation-line prefix.
+#   kind yml:    <name>.yml = the expression applied to canonical.yml
+#   kind policy: <name>.policy.json = the expression applied to ../../policy.example.json
+#   kind others: <name>.others.yml = the standalone file beside this one (expression -),
+#                checked with --others beside the canonical ci.yml
+#   kind invalid-policy: <name>.invalid.policy.json = the expression applied to the policy,
+#                checked against canonical.yml
+#   kind invalid-pair: the expression applied to both, <name>.yml and
+#                <name>.invalid.policy.json, checked together (a policy and a workflow that
+#                agree on a substitution the version-1 schema forbids)
+# mq shape must print a line starting with the prefix and exit 15; for the two invalid
+# kinds it must reject the policy (exit 2) and print the prefix as a line of its report
+# on stderr. The comment line above each row describes the mutation.
+# job_guard_altered: a lane's job guard drops the same-repository check
+job_guard_altered	yml	.jobs["ci-native-windows"].if = "${{ github.event_name == 'merge_group' || !github.event.pull_request.draft }}"	job ci-native-windows: if: got "${{ github.event_name == 'merge_group' || !github.event.pull_request.draft }}"
+# pr_only_guard: a lane keeps the direct-mode guard, so it never runs in the queue
+pr_only_guard	yml	.jobs["ci-desktop-web"].if = "${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}"	job ci-desktop-web: if: got "${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}"
+# runner_expression_altered: the runner expression's predicate differs from the canonical text
+runner_expression_altered	yml	.jobs["ci-native-macos-arm64"]["runs-on"] |= sub("MERGE_QUEUE == 'on'"; "MERGE_QUEUE != ''")	job ci-native-macos-arm64: runs-on: got "${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE != '') && 'gridcast-garm-linux-container' || 'gridcast-garm-macos-arm64-small' }}"
+# placeholder_not_first: checkout runs before the Placeholder step
+placeholder_not_first	yml	.jobs["ci-required"].steps |= ([.[1], .[0]] + .[2:])	job ci-required: first step is actions/checkout, want Placeholder
+# placeholder_body_differs: the inline Placeholder body differs from placeholder.sh
+placeholder_body_differs	yml	.jobs["ci-desktop-macos"].steps[0].run |= sub("exit 1"; "exit 0")	job ci-desktop-macos: step Placeholder: run: sha256 differs from placeholder_sha256
+# placeholder_guard_altered: the Placeholder step's condition drops the target check
+placeholder_guard_altered	yml	.jobs["ci-native-linux-arm64"].steps[0].if = "${{ github.event_name == 'pull_request' && vars.MERGE_QUEUE == 'on' }}"	job ci-native-linux-arm64: step Placeholder: if: got "${{ github.event_name == 'pull_request' && vars.MERGE_QUEUE == 'on' }}"
+# standard_step_guard_altered: a real setup step runs under always()
+standard_step_guard_altered	yml	.jobs["ci-desktop-web"].steps[2].if = "${{ always() }}"	job ci-desktop-web: step actions/setup-go: if: got "${{ always() }}"
+# group_step_guard_altered: the Queue policy step's condition differs
+group_step_guard_altered	yml	.jobs["ci-required"].steps[6].if = "${{ github.event_name != 'pull_request' }}"	job ci-required: step Queue policy: if: got "${{ github.event_name != 'pull_request' }}"
+# workflow_contract_missing: ci-required has no Workflow contract step
+workflow_contract_missing	yml	del(.jobs["ci-required"].steps[5])	job ci-required: missing step Workflow contract
+# workflow_contract_differs: the Workflow contract step masks its failure
+workflow_contract_differs	yml	.jobs["ci-required"].steps[5].run |= . + " || true"	job ci-required: step Workflow contract: run: got "go -C scripts/ci-workflow-contract run . \"$GITHUB_WORKSPACE\" || true"
+# queue_policy_env_missing: the Queue policy step has no env
+queue_policy_env_missing	yml	del(.jobs["ci-required"].steps[6].env)	job ci-required: step Queue policy: missing env
+# task_step_renamed: the task step is renamed
+task_step_renamed	yml	.jobs["ci-native-windows"].steps[6].name = "Run task"	job ci-native-windows: missing step Task
+# task_substituted: a lane runs another lane's task
+task_substituted	yml	.jobs["ci-desktop-windows"].steps[6].run = "task ci-desktop-web"	job ci-desktop-windows: step Task: run: got "task ci-desktop-web", want "task ci-desktop-windows"
+# step_continue_on_error: the task step masks its failure
+step_continue_on_error	yml	.jobs["ci-native-linux-arm64"].steps[5]["continue-on-error"] = true	job ci-native-linux-arm64: step Task: continue-on-error not allowed
+# job_continue_on_error: a lane job masks its failure
+job_continue_on_error	yml	.jobs["ci-desktop-web"]["continue-on-error"] = true	job ci-desktop-web: continue-on-error not allowed
+# workflow_defaults_shell: workflow-level defaults.run.shell
+workflow_defaults_shell	yml	.defaults = {"run": {"shell": "bash"}}	workflow: defaults not allowed
+# job_defaults_shell: job-level defaults.run.shell
+job_defaults_shell	yml	.jobs["ci-native-macos-arm64"].defaults = {"run": {"shell": "bash"}}	job ci-native-macos-arm64: defaults not allowed
+# working_directory: the task step runs in another directory
+working_directory	yml	.jobs["ci-required"].steps[7]["working-directory"] = "desktop"	job ci-required: step Task: working-directory not allowed
+# checkout_ref: checkout pins another ref
+checkout_ref	yml	.jobs["ci-native-windows"].steps[1].with.ref = "${{ github.event.pull_request.head.sha }}"	job ci-native-windows: step actions/checkout: with.ref not allowed
+# checkout_repository: checkout reads another repository
+checkout_repository	yml	.jobs["ci-desktop-web"].steps[1].with.repository = "GridCastIO/gridcast"	job ci-desktop-web: step actions/checkout: with.repository not allowed
+# checkout_path: checkout writes to a subdirectory
+checkout_path	yml	.jobs["ci-desktop-macos"].steps[1].with.path = "src"	job ci-desktop-macos: step actions/checkout: with.path not allowed
+# second_checkout: a second checkout before the task step
+second_checkout	yml	.jobs["ci-desktop-web"].steps |= (.[0:5] + [.[1]] + .[5:])	job ci-desktop-web: second checkout
+# job_container: a lane runs in a job container
+job_container	yml	.jobs["ci-native-linux-arm64"].container = "golang:1.27"	job ci-native-linux-arm64: container not allowed
+# job_services: a lane declares services
+job_services	yml	.jobs["ci-required"].services = {"redis": {"image": "redis:7"}}	job ci-required: services not allowed
+# job_matrix: a lane fans out with a matrix
+job_matrix	yml	.jobs["ci-desktop-macos"].strategy = {"matrix": {"shard": [1, 2]}}	job ci-desktop-macos: strategy not allowed
+# job_needs: a lane waits on another lane
+job_needs	yml	.jobs["ci-desktop-windows"].needs = "ci-required"	job ci-desktop-windows: needs not allowed
+# array_runs_on: a lane selects its runner with a label array
+array_runs_on	yml	.jobs["ci-native-macos-arm64"]["runs-on"] = ["self-hosted", "macOS"]	job ci-native-macos-arm64: runs-on: got ["self-hosted","macOS"]
+# job_name_differs: a lane's display name differs from its job ID
+job_name_differs	yml	.jobs["ci-desktop-web"].name = "Desktop web"	job ci-desktop-web: name: got "Desktop web", want "ci-desktop-web"
+# concurrency_key: the concurrency group keys on the queue ref
+concurrency_key	yml	.concurrency.group = "ci-${{ github.event.pull_request.number || github.ref }}"	workflow: concurrency.group: got "ci-${{ github.event.pull_request.number || github.ref }}"
+# extra_trigger: the workflow also runs on push
+extra_trigger	yml	.on.push = {"branches": ["main"]}	workflow: on: unexpected trigger push
+# ci_base_sha_missing: a lane does not pass CI_BASE_SHA
+ci_base_sha_missing	yml	del(.jobs["ci-required"].env.CI_BASE_SHA)	job ci-required: missing env.CI_BASE_SHA
+# shell_on_placeholder: the Placeholder step names a shell
+shell_on_placeholder	yml	.jobs["ci-native-windows"].steps[0].shell = "bash"	job ci-native-windows: step Placeholder: shell not allowed
+# shell_on_workflow_contract: the Workflow contract step names a shell
+shell_on_workflow_contract	yml	.jobs["ci-required"].steps[5].shell = "bash"	job ci-required: step Workflow contract: shell not allowed
+# shell_on_queue_policy: the Queue policy step names a shell
+shell_on_queue_policy	yml	.jobs["ci-required"].steps[6].shell = "bash"	job ci-required: step Queue policy: shell not allowed
+# shell_on_task: the task step names a shell
+shell_on_task	yml	.jobs["ci-desktop-windows"].steps[6].shell = "bash"	job ci-desktop-windows: step Task: shell not allowed
+# env_on_task: the task step sets env
+env_on_task	yml	.jobs["ci-desktop-web"].steps[5].env = {"GOFLAGS": "-count=1"}	job ci-desktop-web: step Task: env not allowed
+# extra_setup_step: an extra step among the setup steps
+extra_setup_step	yml	.jobs["ci-native-linux-arm64"].steps |= (.[0:4] + [{"uses": "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "if": .[1].if, "with": {"path": "~/go/pkg/mod", "key": "go"}}] + .[4:])	job ci-native-linux-arm64: unexpected step actions/cache (step 5)
+# windows_setup_shell: the Windows Task setup runs under pwsh
+windows_setup_shell	yml	.jobs["ci-native-windows"].steps[3].shell = "pwsh"	job ci-native-windows: step Set up Task: shell: got "pwsh", want "powershell"
+# extra_job_env_key: a lane sets job env the policy does not list
+extra_job_env_key	yml	.jobs["ci-desktop-windows"].env.GOFLAGS = "-mod=mod"	job ci-desktop-windows: env.GOFLAGS not allowed
+# job_env_key_missing: a lane drops a job_env key
+job_env_key_missing	yml	del(.jobs["ci-native-windows"].env.RAPTORQ_DEPLOY_KEY)	job ci-native-windows: missing env.RAPTORQ_DEPLOY_KEY
+# lane_env_key_missing: a macOS lane drops its lane env key
+lane_env_key_missing	yml	del(.jobs["ci-desktop-macos"].env.GRIDCAST_TEST_KEYCHAIN)	job ci-desktop-macos: missing env.GRIDCAST_TEST_KEYCHAIN
+# workflow_env: workflow-level env reaches every lane
+workflow_env	yml	.env = {"GOFLAGS": "-mod=mod"}	workflow: env not allowed
+# job_permissions: a lane widens its token
+job_permissions	yml	.jobs["ci-desktop-macos"].permissions = {"contents": "write"}	job ci-desktop-macos: permissions not allowed
+# wrong_timeout: a lane's timeout differs from the policy
+wrong_timeout	yml	.jobs["ci-native-linux-arm64"]["timeout-minutes"] = 30	job ci-native-linux-arm64: timeout-minutes: got 30, want 60
+# wrong_lane_label: a lane's real runner differs from the policy
+wrong_lane_label	yml	.jobs["ci-desktop-windows"]["runs-on"] |= sub("'gridcast-garm-windows-amd64'"; "'gridcast-garm-windows-amd64-large'")	job ci-desktop-windows: runs-on: got "${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on') && 'gridcast-garm-linux-container' || 'gridcast-garm-windows-amd64-large' }}"
+# placeholder_digest_mismatch: the policy pins another placeholder digest
+placeholder_digest_mismatch	policy	.placeholder_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"	job ci-required: step Placeholder: run: sha256 differs from placeholder_sha256
+# other_workflow_merge_group: another workflow also runs in the merge queue
+other_workflow_merge_group	others	-	others other_workflow_merge_group.others.yml: merge_group trigger
+# other_workflow_job_id_ci_required: another workflow reports a required check by job ID
+other_workflow_job_id_ci_required	others	-	others other_workflow_job_id_ci_required.others.yml: job ID ci-required is a required check name
+# other_workflow_job_name_ci_native_windows: another workflow reports a required check by display name
+other_workflow_job_name_ci_native_windows	others	-	others other_workflow_job_name_ci_native_windows.others.yml: job lint name ci-native-windows is a required check name
+# other_workflow_job_name_expression: another workflow names a job with an expression, which could evaluate to a required check name
+other_workflow_job_name_expression	others	-	others other_workflow_job_name_expression.others.yml: job lint name ${{ matrix.lane }} is an expression: it could report a required check name
+# other_workflow_job_name_not_string: another workflow names a job with a non-string value, which mq cannot compare with the required check names
+other_workflow_job_name_not_string	others	-	others other_workflow_job_name_not_string.others.yml: job lint name is not a plain string (array): it could report a required check name
+# ci_required_mapped_away: the policy maps ci-required away from task ci (a schema error)
+ci_required_mapped_away	invalid-policy	.task_map["ci-required"] = "task ci-required"	task_map.ci-required: got "task ci-required", want "task ci"
+# task_map_substituted_pair: policy and workflow agree on a lane running another lane's task
+task_map_substituted_pair	invalid-pair	with(select(has("jobs")); .jobs["ci-desktop-windows"].steps[6].run = "task ci-desktop-web") | with(select(has("task_map")); .task_map["ci-desktop-windows"] = "task ci-desktop-web")	task_map.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"
+# ci_required_mapping_missing: the checks declare ci-required, the task map omits it (a schema error)
+ci_required_mapping_missing	invalid-policy	del(.task_map["ci-required"])	task_map.ci-required: missing, want "task ci"
+# two_policy_objects: the policy file holds two distinct policy objects (a schema error)
+two_policy_objects	invalid-policy	.version as $v | ., (. * {"lanes": {"ci-desktop-web": {"timeout_minutes": 61}}})	not one JSON object

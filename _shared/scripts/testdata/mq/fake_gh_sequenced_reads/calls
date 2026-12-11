@@ -1,0 +1,4 @@
+# Two answers for pulls/1, served in order; pulls/2 interleaves freely.
+api repos/o/r/pulls/1   pr-a.json
+api repos/o/r/pulls/1   404
+api repos/o/r/pulls/2   pr-b.json

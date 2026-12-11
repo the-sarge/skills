@@ -1,0 +1,1 @@
+{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","path":["enqueuePullRequest"],"locations":[{"line":1,"column":46}],"message":"Pull request is not mergeable"}],"extensions":{"synthetic":"not observed in Phase 0: the recorded refusal shape with an assumed message"}}

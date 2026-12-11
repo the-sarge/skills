@@ -1,0 +1,2 @@
+# GraphQL answers 200 with an errors array; gh_call keeps the body for the caller.
+api graphql -f query=*nope*   200:gql-errors.json

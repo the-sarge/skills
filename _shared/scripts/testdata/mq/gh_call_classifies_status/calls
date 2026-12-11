@@ -1,0 +1,13 @@
+# One line per status class; the snippet reads each endpoint once.
+api c/ok-file     body.json
+api c/201         201
+api c/204         204
+api c/404         404
+api c/401         401
+api c/403         403
+api c/429         429
+api c/500         500
+api c/503         503
+api c/422         422:error-422.json
+api c/302         302
+api c/transport   transport

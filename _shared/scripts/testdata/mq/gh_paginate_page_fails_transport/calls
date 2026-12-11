@@ -1,0 +1,2 @@
+api repos/o/r/actions/runs?per_page=100&page=1   ../gh_paginate_follows_next/runs-p1.json+next
+api repos/o/r/actions/runs?per_page=100&page=2   500

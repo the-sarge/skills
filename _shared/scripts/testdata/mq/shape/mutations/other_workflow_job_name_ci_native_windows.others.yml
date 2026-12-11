@@ -1,0 +1,13 @@
+# mutation other_workflow_job_name_ci_native_windows: another workflow reports a required check by display name
+name: lint
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    name: ci-native-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo green
