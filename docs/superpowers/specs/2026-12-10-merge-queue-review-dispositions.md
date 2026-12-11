@@ -122,3 +122,34 @@ Not acted on (per synthesis): separate Claude/Codex watcher edits (symlinked), d
 | V10 | audit mapping, re-standardization test, portfolio validator contract (×2 + new) | Task 7 audit mapping table, `select-ci-asset.sh`, `workflow_contract_run` in policy |
 | V11 | owner procedure text: F8 wording, rollback write and re-ready ownership, F18 channel (×3 + new) | Task 7 `migration.md` content; design line 91 corrected |
 | V12 | new: wrapper invocation, canary vs activation commit, task ordering, alternate-integration case, inline placeholder tests, later-page live entry/run, receipt keys | direct `go -C … run` validator step; hold-start SHA allows activation + canary; shape before mode and scripts owned by PR 1; Q7 and Task 12 integration case; empty-dir placeholder tests; page fixtures; exact receipt keys with sources |
+
+## Plan round 3: replacement consideration `20261210T234639-e5ad818d234477edeb6963c5` of plan `2e582dd`
+
+24 findings (12 high, 10 medium, 2 low), none critical. All `fix-now`; none rejected; nothing needs Josh. Approach-stop check: R8–R11 again touch attempt identity and enqueue recovery, the seam escalated in design round 2. They refine the approved mandatory-handle design (exclusive claim, terminal states, credited attempt) rather than show it cannot work, so no stop; Phase 0 Q16–Q19 supply the observations.
+
+| R# | Fix in the plan |
+| --- | --- |
+| R1 | `merged` requires run `head_sha` = group SHA = `mergeCommit.oid`; `wait_group_sha_differs_from_landed_13` |
+| R2 | Pre-upload isolation checks for probe and qualification repos; Actions off during import |
+| R3 | `hold: transition` only for a fully conforming active config; precedence order; candidate must carry the active filename and full schema |
+| R4 | PR evidence uses active-or-pending policy at the base; override only on a proven policy-free base; `dormant_baseline` recorded from live readback |
+| R5 | Qualification, report merge and confirmations gate Task 14; turn drained before the hold-start SHA; pre-canary history read |
+| R6 | Exact setup steps per `lanes.<id>.setup`, shells, job env, timeouts in the policy; shared mutation corpus for both validators; literal validator invocation test |
+| R7 | Placeholder checked by `placeholder_sha256` in the pinned policy, not the installed template |
+| R8 | Q16 (group base), Q17 (credited attempt across reruns); evidence fixtures for both orderings |
+| R9 | `mkdir` claim, `claimed` state, cross-host `--resume` never sends; two-sender fixture |
+| R10 | Immutable op inputs; `failed:<exit>` persisted; fresh op after 12/14/15; Q13 refusals mapped |
+| R11 | `recovery` field (`none`/`resume`/`escalate`/`new-op`); one watcher per entry; PID checks |
+| R12 | Shape verified against the candidate revision's policy; policy-change procedure covers shape changes |
+| R13 | Proven absence from parent-tree reads; substring trigger detection; non-default targets |
+| R14 | Evidence bound to PR, target and ready cycle; mode re-read before the direct merge |
+| R15 | Initial assessed base recorded with `git merge-tree` before queue certification |
+| R16 | Eligibility before waiting; `re-ready` disposition; Q18; exact retry and readmit arguments |
+| R17 | Armed-request cancellation in rollback; abort path; reactivation without activation commit |
+| R18 | Wizard is a reviewed skills script; inventory in a GridCast issue log, resumable from any host |
+| R19 | Job-token Q8 rows first; image tools from definitions; host readiness runs the variant parser and reads |
+| R20 | Q6 and qualification test drift after `Queue policy` passed |
+| R21 | Jump and withdrawal only on Josh's request; pre-jump snapshot persisted; bounded cleanup |
+| R22 | Cache rule applied through expression-selected runners; two fixtures |
+| R23 | Handle and op validation before any path or call |
+| R24 | Dotfiles PR depends on PR 3; Task 12 publication step; F1–F19 falsification tests listed |
