@@ -2409,6 +2409,11 @@ qresult retry_merge_conflict_refuses_infra_retry_15 '.recovery == "new-op"'
 no_mutation retry_merge_conflict_refuses_infra_retry_15
 retry_world retry_merge_conflict_without_retry_15 hist "$CONFLICT1"
 qrun retry_merge_conflict_without_retry_15 15 '^refused: merge-conflict-needs-recertification'
+# Decision 3's table, shared with wait: a failure-class reason by anyone but the queue
+# is no failure (an unknown removal): escalate.
+retry_world retry_failure_class_by_user_20 hist "$(added 2026-12-11T04:41:00Z), $(removed 2026-12-11T04:50:00Z merge_conflict the-sarge)"
+qrun retry_failure_class_by_user_20 20 '^indeterminate: removal merge_conflict by the-sarge' "${RETRY_ARGS[@]}"
+no_mutation retry_failure_class_by_user_20
 retry_world retry_conflict_then_failure_second_failure_15 hist \
   "$CONFLICT1, $(added 2026-12-11T04:52:00Z), $(removed 2026-12-11T04:58:00Z failed_checks github-merge-queue)"
 qrun retry_conflict_then_failure_second_failure_15 15 '^refused: second-failure' "${RETRY_ARGS[@]}"
@@ -2805,16 +2810,16 @@ wrun -e "^mq: wait: cancelling run $E_RUN failed" wait_cancel_failure_keeps_outc
 qresult wait_cancel_failure_keeps_outcome '.exit == 10 and .outcome == "removed" and .recovery == "new-op"'
 wreceipt wait_cancel_failure_keeps_outcome '.outcome == "removed"'
 
-# Head pushed while the attempt is unresolved (gone, no removal yet): 12, and the run on
-# the recorded group commit is cancelled (the entry ended and the PR is not merged).
+# Head pushed while the attempt is unresolved (gone, no removal yet): the defensive 12,
+# and nothing is cancelled: an entry gone without its removal is no proven unmerged end
+# (it is also rule loss's signature), so decision 6 grants no cancellation.
 wnew wait_head_pushed_12 none
 mjq wait_head_pushed_12 entry-gone.json ".data.repository.pullRequest.headRefOid = \"$W_Z\""
 wrun_on "$(mdir wait_head_pushed_12)/group-runs.json" "$E_RUN" "$W_G" in_progress
-wk wait_head_pushed_12 c.g gruns
-madd wait_head_pushed_12 c.cancel "$(qcancel $E_RUN)" 202
 wrun wait_head_pushed_12 12 "$(wout superseded)"
 qresult wait_head_pushed_12 ".exit == 12 and .outcome == \"superseded\" and .recovery == \"new-op\" and (.detail | test(\"$W_Z\"))"
-assert_calls wait_head_pushed_12 "/cancel\$" 1
+no_cancel wait_head_pushed_12
+assert_calls wait_head_pushed_12 'actions/runs' 0
 # On a live entry: 12 without cleanup (the entry has not ended).
 wnew wait_head_pushed_live_12 none
 mdrop wait_head_pushed_live_12 e.gone tl
@@ -2872,7 +2877,7 @@ no_cancel wait_run_page_fails_20_no_cancel
 qresult wait_run_page_fails_20_no_cancel '.exit == 20 and .recovery == "resume" and (.detail | test("30 minutes"))'
 wno_outcome wait_run_page_fails_20_no_cancel
 
-# Read failures back off 120, 240, 480, 600, 600 s; a complete read resets the backoff.
+# Read failures back off 120, 240, 480, 600, 600 s.
 wnew wait_backoff_caps_600 removed
 wafter wait_backoff_caps_600 e.live e.fail "$(wglob entry)" '500*5'
 wrun wait_backoff_caps_600 10 "$(wout removed)"
@@ -2882,6 +2887,19 @@ assert_calls wait_backoff_caps_600 '^sleep 480$' 1
 assert_calls wait_backoff_caps_600 '^sleep 600$' 2
 assert_calls wait_backoff_caps_600 '^sleep ([0-9]+)$' 6
 assert_calls wait_backoff_caps_600 '^sleep (6[0-9][1-9]|[7-9][0-9][0-9]|[0-9]{4,})$' 0
+
+# A complete read resets the backoff: fail, fail, live, fail sleeps 120, 240, then 120 again.
+wnew wait_backoff_resets_after_complete_read removed
+wafter wait_backoff_resets_after_complete_read e.live e.fail "$(wglob entry)" '500*2'
+wafter wait_backoff_resets_after_complete_read e.fail e.live2 "$(wglob entry)" entry-live.json
+wafter wait_backoff_resets_after_complete_read e.live2 e.fail2 "$(wglob entry)" 500
+wrun wait_backoff_resets_after_complete_read 10 "$(wout removed)"
+w_sleeps=$(grep -E '^sleep' "$t/s/wait_backoff_resets_after_complete_read/calls.log" | tr '\n' ' ')
+if [ "$w_sleeps" = 'sleep 120 sleep 120 sleep 240 sleep 120 sleep 120 ' ]; then
+  ok "wait_backoff_resets_after_complete_read: sleeps $w_sleeps"
+else
+  not_ok "wait_backoff_resets_after_complete_read: sleeps $w_sleeps, want 120 120 240 120 120"
+fi
 
 # 30 minutes without a successful read: 20 resume (six reads: 0, 120, 360, 840, 1440, 2040 s).
 scenario_start wait_outage_30_min_20 "$(mdir wait_outage_30_min_20)"
@@ -2977,6 +2995,29 @@ wrun wait_merged_event_missing_20_resume 20 "$(wout indeterminate)"
 qresult wait_merged_event_missing_20_resume '.recovery == "resume" and (.detail | test("without a merged event"))'
 wno_outcome wait_merged_event_missing_20_resume
 
+# M3: a run_attempt that is not a whole number of at least 1 makes the runs list
+# unreadable, never shorter: the merge is not credited; 20 resume at the read cutoff.
+wnew wait_run_attempt_zero_unreadable merged-bare
+mjq wait_run_attempt_zero_unreadable group-runs.json '.workflow_runs[0].run_attempt = 0'
+mresp wait_run_attempt_zero_unreadable e.gone 'entry-gone.json*6'
+mresp wait_run_attempt_zero_unreadable tl 'timeline.json*6'
+madd wait_run_attempt_zero_unreadable gruns "$(wglob gruns)" 'group-runs.json*6'
+wrun wait_run_attempt_zero_unreadable 20 "$(wout indeterminate)"
+qresult wait_run_attempt_zero_unreadable '.recovery == "resume"'
+wno_outcome wait_run_attempt_zero_unreadable
+
+# A complete runs read lists no ci.yml merge_group run of this PR's queue ref on the group
+# commit: polled once more (the list can lag), then 13; never an endless 20 resume.
+wnew wait_merged_no_group_run_13 merged-bare
+jq '{total_count: 0, workflow_runs: []}' -n >"$(mdir wait_merged_no_group_run_13)/group-runs-empty.json"
+mresp wait_merged_no_group_run_13 e.gone 'entry-gone.json*2'
+mresp wait_merged_no_group_run_13 tl 'timeline.json*2'
+madd wait_merged_no_group_run_13 gruns "$(wglob gruns)" 'group-runs-empty.json*2'
+wrun -e "no ci.yml merge_group run" wait_merged_no_group_run_13 13 "$(wout merged-unverified)"
+qresult wait_merged_no_group_run_13 '.exit == 13 and .recovery == "escalate" and (.detail | test("two complete reads"))'
+wreceipt wait_merged_no_group_run_13 '.outcome == "merged-unverified"'
+wsleeps wait_merged_no_group_run_13 2
+
 # Q12: same head, entry A dequeued (manual by the-sarge, on 7bcf…), entry B merged (cccc…).
 # Each handle gets its own attempt's outcome; A's handle on a host without its receipt
 # escalates (two admissions since the head became current).
@@ -3040,6 +3081,62 @@ wrun wait_gone_without_removal_30_min_escalate 20 "$(wout indeterminate)"
 qresult wait_gone_without_removal_30_min_escalate '.recovery == "escalate" and (.detail | test("30 minutes"))'
 assert_calls wait_gone_without_removal_30_min_escalate '^sleep 120$' 16
 
+# The gone clock counts successful reads only: ten gone reads (1,080 s), an outage
+# (two failed reads), then gone again. Measured from the first gone read the clock would
+# escalate at 1,800 s; restarted by the outage it keeps polling and the removal arrives.
+wnew wait_gone_clock_counts_only_successful_reads removed
+n=wait_gone_clock_counts_only_successful_reads
+mdrop $n c.g
+mresp $n e.gone 'entry-gone.json*10'
+wafter $n e.gone e.fail "$(wglob entry)" '500*2'
+wafter $n e.fail e.gone2 "$(wglob entry)" 'entry-gone.json*4'
+cp "$(mdir $n)/timeline.json" "$(mdir $n)/timeline-removed.json"
+wtl $n timeline.json '[]'
+mresp $n tl 'timeline.json*13'
+wafter $n tl tl2 "$(wglob timeline)" timeline-removed.json
+wk $n c.g gruns
+wrun $n 10 "$(wout removed)"
+wreceipt $n '.outcome == "removed"'
+
+# The receipt-free fallback (decision 1): the one admission since the head became current
+# counts only within 1 s of the handle's enqueued_at (03:54:50); otherwise the attempt is
+# unresolved and the gone clock escalates.
+wfallback() { # <name> <admission at> <exit>
+  wnew "$1" removed
+  mdrop "$1" e.live
+  mjq "$1" timeline.json ".data.repository.pullRequest.timelineItems.nodes |= map(if .__typename == \"AddedToMergeQueueEvent\" then .createdAt = \"$2\" else . end)"
+  if [ "$3" = 20 ]; then
+    mdrop "$1" c.g
+    mresp "$1" e.gone 'entry-gone.json*16'
+    mresp "$1" tl 'timeline.json*16'
+    wrun -e 'admissions' "$1" 20 "$(wout indeterminate)"
+    qresult "$1" '.recovery == "escalate" and (.detail | test("30 minutes"))'
+    wno_outcome "$1"
+  else
+    wrun "$1" 10 "$(wout removed)"
+  fi
+}
+wfallback wait_fallback_tolerance_minus_1s 2026-12-11T03:54:49Z 10
+wfallback wait_fallback_tolerance_plus_1s 2026-12-11T03:54:51Z 10
+wfallback wait_fallback_tolerance_minus_2s_unresolved 2026-12-11T03:54:48Z 20
+wfallback wait_fallback_tolerance_plus_2s_unresolved 2026-12-11T03:54:52Z 20
+wfallback wait_fallback_older_admission_unresolved 2026-12-11T03:51:00Z 20
+
+# merge_conflict by the queue is decision 3's 10, like failed_checks.
+wnew wait_merge_conflict_10 removed
+wtl wait_merge_conflict_10 timeline.json "[$(wremoved merge_conflict github-merge-queue)]"
+wrun wait_merge_conflict_10 10 "$(wout removed)"
+qresult wait_merge_conflict_10 '.exit == 10 and .recovery == "new-op"'
+# Closed, then reopened, then a manual removal by the queue: the PR was not closed at the
+# removal (R27, timeline order), so the ending is unknown: 20 escalate.
+wnew wait_closed_reopened_manual_by_queue_20 unknown
+wtl wait_closed_reopened_manual_by_queue_20 timeline.json "[{__typename: \"ClosedEvent\", createdAt: \"2026-12-11T03:57:00Z\"},
+  {__typename: \"ReopenedEvent\", createdAt: \"2026-12-11T03:58:00Z\"}, $(wremoved manual github-merge-queue)]"
+wrun wait_closed_reopened_manual_by_queue_20 20 "$(wout indeterminate)"
+qresult wait_closed_reopened_manual_by_queue_20 '.exit == 20 and .recovery == "escalate"'
+wno_outcome wait_closed_reopened_manual_by_queue_20
+no_cancel wait_closed_reopened_manual_by_queue_20
+
 # One watcher per entry: a live watcher on this host refuses a second; a dead one is replaced;
 # another host's lock is the coordinator's to transfer.
 wnew wait_second_watcher_refused removed
@@ -3061,6 +3158,28 @@ wstep -E MQ_TEST_KILL_AT=wait-locked wait_dead_watcher_replaced 137 '^$'
 wstep wait_dead_watcher_replaced 10 "$(wout removed)"
 [ ! -e "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")" ] || problem "the watcher lock was not removed on exit"
 scenario_end
+
+# Two watchers find the same dead lock: A passes the dead check and is held before its
+# move; B replaces the lock and holds it; A's move takes B's live lock, so A puts it back
+# and escalates, and B finishes and removes only its own lock.
+wnew wait_dead_lock_race_loser_escalates removed
+qstart wait_dead_lock_race_loser_escalates
+wstep -E MQ_TEST_KILL_AT=wait-locked wait_dead_lock_race_loser_escalates 137 '^$'
+read -r -a w_args <"$(mdir wait_dead_lock_race_loser_escalates)/args"
+scenario_spawn -E MQ_TEST_HOLD_AT=wait-stale a -- wait "$W_HANDLE" --result a.json
+scenario_await wait-stale
+scenario_spawn -E MQ_TEST_HOLD_AT=wait-locked b -- "${w_args[@]}"
+scenario_await wait-locked
+scenario_release wait-stale
+scenario_join a 20 "$(wout indeterminate)"
+[ -f "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")/pid" ] || problem "the loser left the winner without its lock"
+scenario_release wait-locked
+scenario_join b 10 "$(wout removed)"
+[ ! -e "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")" ] || problem "the winner's lock was not removed on exit"
+w_left=$(find "$sb/$W_STATE_REL" -maxdepth 1 -name 'wait-*' | tr '\n' ' ')
+[ -z "$w_left" ] || problem "lock directories left behind: $w_left"
+scenario_end
+assert_json wait_dead_lock_race_loser_escalates cwd/a.json '.exit == 20 and .recovery == "escalate" and (.detail | test("another watcher"))'
 
 scenario_start wait_other_host_lock_escalate
 mkdir -p "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")"
