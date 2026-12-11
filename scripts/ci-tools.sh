@@ -8,8 +8,8 @@
 #   ci-tools.sh path ROOT     print the PATH prefix: one version-keyed directory per tool
 #   ci-tools.sh install ROOT  make every tool available at its pinned version
 #
-# install trusts ROOT/<tool>-<version>/ only when it holds exactly one file, the binary,
-# whose SHA-256 matches the pinned value below, and removes the directory otherwise. With no
+# install trusts ROOT/<tool>-<version>/ only when it holds exactly one entry, the binary
+# as a regular file (not a symlink), whose SHA-256 matches the pinned value below, and removes the directory otherwise. With no
 # trusted copy it uses the one on PATH when that reports the pinned version, else it
 # downloads the pinned release for this platform, checks the archive's and the
 # binary's SHA-256, and moves the binary into place. So putting the prefix first on
@@ -86,7 +86,7 @@ ensure() {
 
   if test -e "$dir" || test -L "$dir"; then
     if test -n "$binsum" && test -d "$dir" && ! test -L "$dir" && test "$(ls -A "$dir" | wc -l | tr -d ' ')" = 1 \
-      && test -f "$dir/$bin" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
+      && test -f "$dir/$bin" && ! test -L "$dir/$bin" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
       return 0
     fi
     printf 'ci-tools: removing %s, which does not hold only the pinned %s binary\n' "$dir" "$tool" >&2
@@ -106,8 +106,11 @@ ensure() {
     rm -rf "$stage"
     return 1
   fi
-  rm -rf "$dir"
-  mv "$stage/bin" "$dir"
+  if ! { rm -rf "$dir" && mv "$stage/bin" "$dir"; }; then
+    printf 'ci-tools: cannot move %s into %s\n' "$bin" "$dir" >&2
+    rm -rf "$stage"
+    return 1
+  fi
   rm -rf "$stage"
   printf 'ci-tools: installed %s in %s\n' "$want" "$dir"
 }
