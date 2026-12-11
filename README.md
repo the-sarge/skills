@@ -15,7 +15,7 @@ plus any scripts, assets, or agent configs it needs.
 _shared/            # protocol documents several skills compose
 _releases/          # reviewed installation states that are not installed
 vendor/<source>/    # third-party skills, pinned and checked (see Vendored skills)
-scripts/            # install-skills.sh and the vendor tools, with their tests
+scripts/            # install-skills.sh, the vendor tools and the CI helpers, with their tests
 ```
 
 `_shared/` is not a skill. It holds protocol documents that skills reference as
@@ -151,9 +151,11 @@ Claude's hosted GitHub proxy rejects GraphQL-backed `gh pr` commands. Without a 
 ## Tests
 
 ```bash
-scripts/test-install-skills.sh
-scripts/test-check-vendor.sh
-scripts/check-vendor.sh
+task check          # every check, with the bash on PATH
+task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH, nested scripts included
+task ci             # the PR gate: a change only to docs/ or licence files runs task docs-check alone
 ```
 
-The tests use temporary homes and fixture repositories and need no network. Run them on macOS (bash 3.2) and Linux.
+`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. The tests use temporary homes and fixture repositories and need no network. The exception is `scripts/ci-tools.sh`, which downloads the pinned `actionlint` or `rg` and verifies its checksum when neither its cache (`RUNNER_TEMP`, else `~/.cache/skills-ci-tools`; a cached binary must match its pinned checksum) nor `PATH` already holds that version.
+
+Pull requests follow the [portfolio CI standard](standardize-github-ci/references/ci-policy.md): `.github/workflows/ci.yml` requires `ci-required` (`task ci` on Linux) and `ci-macos` (`task ci-macos`, which runs `task check-macos` when shell code, its fixtures, vendored files or CI files change). Only changes under `docs/` and licence files count as docs-only; skill text runs the full check.

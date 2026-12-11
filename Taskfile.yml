@@ -1,0 +1,70 @@
+# Portfolio CI contract (standardize-github-ci). `ci` and `ci-macos` are the only
+# targets .github/workflows/ci.yml calls; `docs-check` and `check` hold this
+# repository's own checks. Plan: docs/superpowers/plans/2026-12-10-skills-ci.md.
+version: '3'
+
+vars:
+  # Plans, specs and research only. Skill text is Markdown but it is the product,
+  # so every other path, any SKILL.md included, runs the full check.
+  CI_DOCS_GLOBS: 'docs/* LICENSE LICENSE.*'
+  # What bash 3.2 can break: shell code, its fixtures, vendored files and CI wiring.
+  CI_MACOS_GLOBS: '*.sh scripts/* */scripts/* standardize-github-ci/assets/* vendor/* Taskfile.yml .github/workflows/*'
+  # Interpreter for the scripts check runs directly; check-macos sets /bin/bash and also
+  # puts it first on PATH so scripts those scripts start run under it too.
+  CI_BASH: bash
+  # Pinned actionlint and ripgrep (scripts/ci-tools.sh), one version-keyed directory each,
+  # under a directory only this user can write (never a shared /tmp).
+  CI_TOOLS_ROOT:
+    sh: printf '%s/skills-ci-tools' "${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}"
+  CI_TOOLS_PATH:
+    sh: bash scripts/ci-tools.sh path "{{.CI_TOOLS_ROOT}}"
+
+tasks:
+  ci:
+    desc: Required merge gate; docs-only changes run docs-check, everything else runs check
+    cmds:
+      - |
+        result="$(CI_DOCS_GLOBS='{{.CI_DOCS_GLOBS}}' scripts/ci-classify.sh)"
+        case "$result" in
+          docs_only=true) task docs-check ;;
+          *) task check ;;
+        esac
+
+  ci-macos:
+    desc: Required macOS lane; runs check under /bin/bash (3.2) when shell code or its fixtures changed
+    cmds:
+      - |
+        result="$(CI_MATCH_GLOBS='{{.CI_MACOS_GLOBS}}' scripts/ci-classify.sh)"
+        case "$result" in
+          matches=false) echo "no shell-relevant changes; macOS lane not applicable" ;;
+          *) task check-macos ;;
+        esac
+
+  check-macos:
+    desc: check under /bin/bash (bash 3.2 on macOS), with /bin/bash first on PATH for nested scripts
+    cmds:
+      - |
+        shim="$(mktemp -d)"
+        trap 'rm -rf "$shim"' EXIT
+        ln -s /bin/bash "$shim/bash"
+        PATH="$shim:$PATH" task check CI_BASH=/bin/bash
+
+  docs-check:
+    desc: Whitespace errors in the change, over the same range scripts/ci-classify.sh uses (vendored payload excluded)
+    cmds:
+      # Vendored payload and generated patches (vendor/<source>/<dir>/...) keep upstream bytes,
+      # so they are left to scripts/check-vendor.sh; the source's own metadata files stay checked.
+      - base="$("{{.CI_BASH}}" scripts/ci-base.sh)" && git diff --check "$base" "${CI_HEAD_SHA:-HEAD}" -- . ':(exclude,glob)vendor/*/*/**'
+
+  check:
+    desc: Ordinary merge gate
+    cmds:
+      - 'printf "CI_BASH: %s\nbash on PATH: %s, %s\n" "$("{{.CI_BASH}}" --version | head -1)" "$(command -v bash)" "$(bash --version | head -1)"'
+      - task: docs-check
+      - '"{{.CI_BASH}}" scripts/ci-tools.sh install "{{.CI_TOOLS_ROOT}}"'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/check-vendor.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-check-vendor.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-install-skills.sh'
+      # test-skill.sh builds its own fixture histories; the caller's classifier settings would point them at missing commits.
+      - 'env -u GITHUB_BASE_REF -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
+      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'
