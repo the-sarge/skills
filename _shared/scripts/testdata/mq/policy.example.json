@@ -5,7 +5,7 @@
   "check_integration_id": 15368,
   "placeholder_label": "gridcast-garm-linux-container",
   "workflow_contract_run": "go -C scripts/ci-workflow-contract run . \"$GITHUB_WORKSPACE\"",
-  "placeholder_sha256": "c744e7d994968d171e34ca11015f15eb908c5e9afa22535af04e1bb8effbfb40",
+  "placeholder_sha256": "8a48b33b221317d2ffd3f438f20105847404a0e374533579c0ebf81ed1bd70ee",
   "job_env": {
     "GOTOOLCHAIN": "local",
     "GOPRIVATE": "github.com/GridSwarm/*,github.com/GrainBin/*",

@@ -227,6 +227,14 @@ for c in blank two_documents; do
   case_run 1 '^ci-queue-policy: rules page 2 for main is not a list$' -- "${ph_env[@]}" "$BASH" "$placeholder_sh"
 done
 
+# The fetched policy script is empty (a successful zero-byte contents response): the
+# step fails before running it, never passes on an empty script (C-011).
+case_start placeholder_empty_policy_script
+: >"$fx/empty.txt"
+call "$contents/scripts/ci-queue-policy.sh?ref=$base_sha" empty.txt
+case_run 1 "^ci-queue-placeholder: scripts/ci-queue-policy.sh at the base $base_sha is empty\$" -- \
+  "${ph_env[@]}" "$BASH" "$placeholder_sh"
+
 while IFS=$'\t' read -r variant line; do
   ph_start "placeholder_$variant"
   cp "$t/rules/$variant.json" "$fx/rules.json"
