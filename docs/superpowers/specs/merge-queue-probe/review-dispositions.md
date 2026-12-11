@@ -15,7 +15,7 @@ Deferred with a fail-closed default (`20`, no mutation) to the plan task that ow
 | Item | Default until settled | Task |
 | --- | --- | --- |
 | Positive binding of a PR run to its PR number and event-time base SHA | evidence needing the historical base returns `20` | 4 |
-| Sequential-admission and delayed-Added replays for the attempt link | handle not printed until linked; ambiguity `20/escalate` | 5 |
+| Attempt-identity algorithm for ended attempts (replays of sequential admissions and late-published events) | without a group commit `mq` recorded on the live entry, `20/escalate` (superseded by round 2) | 5 |
 | Policy and not-mergeable refusal payloads (unobserved) | synthetic fixtures labelled as such; unmatched responses reconciled read-only | 5 |
 | Positive `GITHUB_TOKEN` reads of merge methods and strict flag | fail closed; positive read required in qualification before activation | 2, 12 |
 | Close-cascade classification (one sample), failure-ahead rebuild, live pre-merge re-run, same-base readmission after rule loss, runner-queued lane, dequeue-then-jump | `20/escalate` | 12 |
