@@ -96,6 +96,12 @@ else
         | .key as $k
         | if ($checks | index($k)) == null then "task_map: \($k) is not a required check"
           elif (.value | str | not) then "task_map.\($k): want a command"
+          # The one global mapping (R26 keeps the check names policy-owned): ci-required
+          # runs `task ci`, every other lane `task <its name>`. A substitution that the
+          # workflow repeats would pass every comparison with the policy; it is no
+          # version-1 policy (C-013).
+          elif .value != (if $k == "ci-required" then "task ci" else "task \($k)" end)
+          then "task_map.\($k): got \(.value | tojson), want \(if $k == "ci-required" then "task ci" else "task \($k)" end | tojson)"
           else empty end
       end),
   (.check_integration_id | pinned("check_integration_id"; 15368)),

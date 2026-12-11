@@ -631,6 +631,15 @@ run_scenario -e '^mq: shape: ' shape_usage_missing_workflow_file 2 '^$' -- shape
 run_scenario -e '^mq: shape: ' shape_usage_unknown_option 2 '^$' -- shape "$canonical" --policy "$example" --frob
 jq '.version = 2 | .job_env.CI_BASE_SHA = "x"' "$example" >"$t/policy-invalid.json"
 run_scenario -e 'version: got 2, want 1' shape_invalid_policy_2 2 '^$' -- shape "$canonical" --policy "$t/policy-invalid.json"
+# The global task mapping is the schema's (C-013): a policy that substitutes a lane's
+# command, paired with a workflow running the same substitute, is no version-1 policy,
+# as is one mapping ci-required away from `task ci`.
+jq '.task_map["ci-desktop-windows"] = "task ci-desktop-web"' "$example" >"$t/policy-task-substituted.json"
+run_scenario -e 'task_map\.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"' \
+  shape_task_map_paired_substitution_2 2 '^$' -- shape "$corpus/task_substituted.yml" --policy "$t/policy-task-substituted.json"
+jq '.task_map["ci-required"] = "task ci-required"' "$example" >"$t/policy-ci-required-mapped-away.json"
+run_scenario -e 'task_map\.ci-required: got "task ci-required", want "task ci"' \
+  shape_ci_required_mapped_away_2 2 '^$' -- shape "$canonical" --policy "$t/policy-ci-required-mapped-away.json"
 printf 'jobs: [unclosed\n' >"$t/broken.yml"
 run_scenario shape_unparseable_workflow_15 15 '^workflow: cannot parse as YAML$' -- shape "$t/broken.yml" --policy "$example"
 printf -- '- just\n- a list\n' >"$t/list.yml"

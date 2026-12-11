@@ -443,6 +443,11 @@ schema_case schema_lane_setup '.lanes["ci-desktop-web"].setup = "mac"' '^lanes.c
 schema_case schema_lane_timeout '.lanes["ci-desktop-web"].timeout_minutes = 0' '^lanes.ci-desktop-web.timeout_minutes: want a positive integer$'
 schema_case schema_digest '.placeholder_sha256 = "ABC"' '^placeholder_sha256: want 64 lowercase hex digits$'
 schema_case schema_task_map_unknown_check '.task_map.other = "task other"' '^task_map: other is not a required check$'
+schema_case schema_task_map_lane_substituted '.task_map["ci-desktop-windows"] = "task ci-desktop-web"' \
+  '^task_map.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"$'
+schema_case schema_task_map_ci_required_mapped_away '.task_map["ci-required"] = "task ci-required"' \
+  '^task_map.ci-required: got "task ci-required", want "task ci"$'
+schema_case schema_task_map_canonical_override_ok '.task_map["ci-desktop-web"] = "task ci-desktop-web"' '^$'
 schema_case schema_duplicate_checks '.required_checks += ["ci-required"]' '^required_checks: want a non-empty list of distinct names$'
 schema_case schema_queue_key_missing 'del(.merge_queue.grouping_strategy)' '^merge_queue: missing key grouping_strategy$'
 schema_case schema_queue_mode_type '.queue_mode.strict_required_status_checks_policy = "false"' \
