@@ -110,7 +110,10 @@ ensure() {
       stale=1
     fi
   fi
-  if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
+  # The cache's own copy is not a PATH fallback, even when the caller put ROOT on PATH.
+  local onpath
+  onpath="$(command -v "$bin" 2>/dev/null || true)"
+  if test -n "$onpath" && ! test "$onpath" -ef "$dir/$bin" && reports "$onpath" "$want"; then
     # The copy on PATH is pinned, so a stale cached copy must not shadow it. If another
     # run published the pinned copy meanwhile, removing it only falls back to PATH.
     test "$stale" = 0 || rm -f "$dir/$bin"
