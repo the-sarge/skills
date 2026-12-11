@@ -52,6 +52,17 @@ first_line() { # binary
   "$1" --version 2>/dev/null | head -1
 }
 
+# reports BINARY WANT: the first --version line is WANT exactly, or WANT followed by a
+# space and build details ("ripgrep 16.0.0 (rev 669cb4c755)" from the release build).
+reports() {
+  local line
+  line="$(first_line "$1")"
+  case "$line" in
+    "$2" | "$2 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 sha256() { # file
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
@@ -61,21 +72,21 @@ sha256() { # file
 }
 
 # ensure TOOL VERSION BINARY WANT URL SUM MEMBER
-#   WANT is the first line BINARY --version prints at the pinned version;
+#   WANT is how the first line of BINARY --version starts at the pinned version;
 #   MEMBER is the binary's path inside the release tarball.
 ensure() {
   local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7"
   local dir stage actual
   dir="$(tool_dir "$tool" "$version")"
 
-  if test -e "$dir/$bin" && test "$(first_line "$dir/$bin")" != "$want"; then
+  if test -e "$dir/$bin" && ! reports "$dir/$bin" "$want"; then
     printf 'ci-tools: removing %s, which does not report %s\n' "$dir" "$want" >&2
     rm -rf "$dir"
   fi
   if test -x "$dir/$bin"; then
     return 0
   fi
-  if command -v "$bin" >/dev/null 2>&1 && test "$(first_line "$bin")" = "$want"; then
+  if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
     return 0
   fi
   if test -z "$url"; then
@@ -95,7 +106,7 @@ ensure() {
   tar -xzf "$stage/archive.tar.gz" -C "$stage" "$member"
   mkdir "$stage/bin"
   mv "$stage/$member" "$stage/bin/$bin"
-  if test "$(first_line "$stage/bin/$bin")" != "$want"; then
+  if ! reports "$stage/bin/$bin" "$want"; then
     printf 'ci-tools: %s from %s does not report %s\n' "$bin" "$url" "$want" >&2
     rm -rf "$stage"
     return 1
