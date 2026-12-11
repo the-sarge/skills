@@ -250,7 +250,11 @@ run_scenario -s -C "$t/co-scp-bare" repo_scp_ssh_without_git_suffix 0 '^octo/wid
 run_scenario -s -C "$t/co-ssh" repo_ssh_url 0 '^octo/widgets$' -- "$print_repo"
 run_scenario -s -C "$t/co-https" repo_flag_wins 0 '^other/thing$' -- 'resolve_repo repo other/thing; printf "%s\n" "$repo"'
 run_scenario -s -e '^mq: invalid repository' repo_flag_invalid 2 '^$' -- 'resolve_repo repo "not a repo"; echo reached'
+run_scenario -s repo_flag_git_suffix 0 '^octo/widgets$' -- 'resolve_repo repo octo/widgets.git; printf "%s\n" "$repo"'
 run_scenario -s -e '^mq: invalid repository' repo_flag_dotdot 2 '^$' -- 'resolve_repo repo "octo/.."; echo reached'
+# gh would follow GH_REPO/GH_HOST while resolve_repo insists on github.com: main drops them.
+run_scenario -s -C "$t/co-https" main_ignores_gh_repo_and_gh_host 0 '^unset\|unset\|octo/widgets$' -- \
+  'export GH_REPO=evil/thing GH_HOST=evil.example; cmd_status() { resolve_repo r ""; printf "%s|%s|%s\n" "${GH_REPO-unset}" "${GH_HOST-unset}" "$r"; }; main status'
 run_scenario -s -C "$t/co-none" -e '^mq: cannot resolve the repository' repo_no_origin 2 '^$' -- "$print_repo"
 run_scenario -s -e '^mq: cannot resolve the repository' repo_outside_checkout 2 '^$' -- "$print_repo"
 run_scenario -s -C "$t/co-other-host" -e '^mq: origin is not a github.com' repo_other_host 2 '^$' -- "$print_repo"
@@ -289,6 +293,11 @@ run_scenario -s gh_paginate_top_level_array_with_query 0 '^ok \["a","b"\]$' -- \
   'gh_paginate all . "repos/o/r/issues/5/timeline?filter=x"; printf "%s %s\n" "$MQ_ERR" "$(jq -c "map(.event)" <<<"$all")"'
 run_scenario -s gh_paginate_items_not_array_transport 0 '^transport \[\]$' -- \
   'gh_paginate all .workflow_runs repos/o/r/actions/runs; printf "%s [%s]\n" "$MQ_ERR" "$all"'
+run_scenario -s gh_paginate_malformed_page_transport 0 '^transport \[\]$' -- \
+  'gh_paginate all .workflow_runs repos/o/r/actions/runs; printf "%s [%s]\n" "$MQ_ERR" "$all"'
+# A failing final merge must not leave the last page's `ok` standing with an empty list.
+run_scenario -s gh_paginate_merge_failure_transport 0 '^transport \[\]$' -- \
+  'jq() { if [ "$1" = -cs ]; then return 5; fi; command jq "$@"; }; gh_paginate all .workflow_runs repos/o/r/actions/runs; printf "%s [%s]\n" "$MQ_ERR" "$all"'
 run_scenario -s gh_paginate_empty_list 0 '^ok \[\]$' -- \
   'gh_paginate all .jobs repos/o/r/actions/runs/9/attempts/1/jobs; printf "%s %s\n" "$MQ_ERR" "$all"'
 

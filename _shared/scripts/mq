@@ -31,7 +31,8 @@
 #       a page without an array there, sets MQ_ERR=transport and <out-var> to empty,
 #       so a partial list never looks complete; MQ_HTTP keeps the failing status.
 #   resolve_repo <out-var> [<--repo value>]
-#       OWNER/NAME from the flag, else from the checkout's origin remote (no network).
+#       OWNER/NAME from the flag, else from the checkout's origin remote (no network);
+#       a trailing .git is dropped from either.
 #       Exits 2 when neither yields a valid github.com repository.
 #   now
 #       Prints the current time in epoch seconds. Every command reads time through it.
@@ -100,8 +101,8 @@ resolve_repo() { # <out-var> [<--repo value>]
       die 2 "origin is not a github.com repository URL; pass --repo OWNER/NAME"
     fi
     _rr_repo=${_rr_repo%/}
-    _rr_repo=${_rr_repo%.git}
   fi
+  _rr_repo=${_rr_repo%.git}
   if ! [[ $_rr_repo =~ $_rr_valid ]] || [ "${_rr_repo#*/}" = . ] || [ "${_rr_repo#*/}" = .. ]; then
     die 2 "invalid repository '$_rr_repo': want OWNER/NAME"
   fi
@@ -179,7 +180,12 @@ gh_paginate() { # <out-var> <items-jq> <endpoint> [gh api args...]
     grep -Eiq '^link:.*rel="next"' <<<"$MQ_HEADERS" || break
     _gp_page=$((_gp_page + 1))
   done
-  if ! printf -v "$_gp_out" '%s' "$(jq -cs 'add // []' "$_gp_acc")"; then MQ_ERR=transport; fi
+  local _gp_all
+  if _gp_all=$(jq -cs 'add // []' "$_gp_acc"); then
+    printf -v "$_gp_out" '%s' "$_gp_all"
+  else
+    MQ_ERR=transport
+  fi
   rm -f "$_gp_acc"
   return 0
 }
@@ -236,6 +242,8 @@ cmd_wait() { die 2 "wait: not implemented"; }
 cmd_status() { die 2 "status: not implemented"; }
 
 main() {
+  # gh would follow these to another repository or host; mq names both itself.
+  unset GH_HOST GH_REPO
   local cmd=${1:-}
   case $cmd in
     -h | --help | help)
