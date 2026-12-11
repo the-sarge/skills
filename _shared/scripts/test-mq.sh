@@ -1132,6 +1132,21 @@ run_scenario -e '^mq: mode: unknown option --frob' mode_usage_unknown_option 2 '
 run_scenario -e '^mq: mode: ' mode_usage_positional 2 '^$' -- mode --repo o/r main
 run_scenario -e '^mq: mode: --base needs a value' mode_usage_base_value 2 '^$' -- mode --repo o/r --base
 
+# Every value-taking option of the six commands follows one rule: an empty value (`--opt ''`
+# or `--opt=`) is no value, and an option given twice is refused, whatever the values;
+# both are usage errors (2) before any read.
+for spec in shape:--policy shape:--others mode:--repo mode:--base \
+  evidence:--attempt evidence:--expect-sha evidence:--expect-event evidence:--pr evidence:--base-ref evidence:--repo \
+  evidence:--policy enqueue:--op enqueue:--head enqueue:--assessed-base enqueue:--result enqueue:--repo \
+  enqueue:--retry-of enqueue:--infra-retry wait:--result status:--repo status:--attempt; do
+  c=${spec%%:*} o=${spec#*:}
+  n="option_rules/$c$o"
+  run_scenario -e "^mq: $c: $o needs a value\$" "$n-empty-then-value" 2 '^$' -- "$c" "$o" '' "$o" v
+  run_scenario -e "^mq: $c: $o needs a value\$" "$n-eq-empty" 2 '^$' -- "$c" "$o="
+  run_scenario -e "^mq: $c: $o given twice\$" "$n-twice" 2 '^$' -- "$c" "$o" v "$o=v"
+  for k in empty-then-value eq-empty twice; do assert_calls "$n-$k" '^gh ' 0; done
+done
+
 # --- mq evidence ---------------------------------------------------------------------
 # Scenarios are generated at test time in $t/mode/<name>/ (the mode helpers above: mdir,
 # madd, medit, mresp, mdrop, mjq, mtext) from the base payloads in testdata/mq/evidence/

@@ -158,6 +158,18 @@ die() { # <exit> <message...>
   printf 'mq: %s\n' "$*" >&2
   exit "$code"
 }
+
+# mq_opt <command> <option> <argc> [value]: the one check of every value-taking option,
+# in all six commands, before its value is used: the value is present and not empty
+# (`--opt ''` and `--opt=` included), and the option is not given twice. Dies 2 with
+# "<command>: <option> needs a value" or "... given twice". Each command's parser splits
+# --opt=value into two words first and resets mq_opts_seen.
+mq_opts_seen=' '
+mq_opt() {
+  if [ "$3" -lt 2 ] || [ -z "${4:-}" ]; then die 2 "$1: $2 needs a value"; fi
+  case $mq_opts_seen in *" $2 "*) die 2 "$1: $2 given twice" ;; esac
+  mq_opts_seen="$mq_opts_seen$2 "
+}
 MQ_DIE_MSG=''
 
 require_tools() { # <tool...>
@@ -526,15 +538,17 @@ shape_json() {
 
 cmd_shape() {
   local wf='' policy='' others='' tmp errors line f abs wf_abs j i
+  mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
+      --policy=* | --others=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+    esac
+    case $1 in
       --policy | --others)
-        [ $# -ge 2 ] || die 2 "shape: $1 needs a value"
+        mq_opt shape "$1" $# "${2:-}"
         if [ "$1" = --policy ]; then policy=$2; else others=$2; fi
         shift 2
         ;;
-      --policy=*) policy=${1#*=}; shift ;;
-      --others=*) others=${1#*=}; shift ;;
       -*) die 2 "shape: unknown option $1" ;;
       *)
         [ -z "$wf" ] || die 2 "shape: one workflow file only"
@@ -1077,15 +1091,17 @@ mode_resolve() { # <base or empty>
 
 cmd_mode() {
   local repo_flag='' base='' have_base=0
+  mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
+      --repo=* | --base=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+    esac
+    case $1 in
       --repo | --base)
-        [ $# -ge 2 ] || die 2 "mode: $1 needs a value"
+        mq_opt mode "$1" $# "${2:-}"
         if [ "$1" = --repo ]; then repo_flag=$2; else base=$2 have_base=1; fi
         shift 2
         ;;
-      --repo=*) repo_flag=${1#*=}; shift ;;
-      --base=*) base=${1#*=} have_base=1; shift ;;
       *) die 2 "mode: unknown option $1 (usage: mq mode [--repo OWNER/NAME] [--base BRANCH])" ;;
     esac
   done
@@ -1514,28 +1530,27 @@ ev_jobs() {
 }
 
 cmd_evidence() {
-  local repo_flag='' opt val base_pol='' head_pol='' checks=null out rc=0 line errors
+  local repo_flag='' base_pol='' head_pol='' checks=null out rc=0 line errors
   ev_id='' ev_attempt='' ev_want_sha='' ev_want_event='' ev_pr='' ev_base_ref='' ev_policy_file=''
   local have_base=0
+  mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
       --attempt=* | --expect-sha=* | --expect-event=* | --pr=* | --base-ref=* | --repo=* | --policy=*)
-        opt=${1%%=*} val=${1#*=}
-        shift
-        set -- "$opt" "$val" "$@"
+        set -- "${1%%=*}" "${1#*=}" "${@:2}"
         ;;
     esac
     case $1 in
       --attempt | --expect-sha | --expect-event | --pr | --base-ref | --repo | --policy)
-        [ $# -ge 2 ] || die 2 "evidence: $1 needs a value"
+        mq_opt evidence "$1" $# "${2:-}"
         case $1 in
-          --attempt) [ -z "$ev_attempt" ] || die 2 "evidence: --attempt given twice"; ev_attempt=$2 ;;
-          --expect-sha) [ -z "$ev_want_sha" ] || die 2 "evidence: --expect-sha given twice"; ev_want_sha=$2 ;;
-          --expect-event) [ -z "$ev_want_event" ] || die 2 "evidence: --expect-event given twice"; ev_want_event=$2 ;;
-          --pr) [ -z "$ev_pr" ] || die 2 "evidence: --pr given twice"; ev_pr=$2 ;;
-          --base-ref) [ "$have_base" = 0 ] || die 2 "evidence: --base-ref given twice"; ev_base_ref=${2#refs/heads/} have_base=1 ;;
-          --repo) [ -z "$repo_flag" ] || die 2 "evidence: --repo given twice"; repo_flag=$2 ;;
-          --policy) [ -z "$ev_policy_file" ] || die 2 "evidence: --policy given twice"; ev_policy_file=$2 ;;
+          --attempt) ev_attempt=$2 ;;
+          --expect-sha) ev_want_sha=$2 ;;
+          --expect-event) ev_want_event=$2 ;;
+          --pr) ev_pr=$2 ;;
+          --base-ref) ev_base_ref=${2#refs/heads/} have_base=1 ;;
+          --repo) repo_flag=$2 ;;
+          --policy) ev_policy_file=$2 ;;
         esac
         shift 2
         ;;
@@ -2667,29 +2682,28 @@ enq_run() {
 }
 
 cmd_enqueue() {
-  local repo_flag='' opt val have_result=0 root f
+  local repo_flag='' have_result=0 root f
   enq_pr='' enq_op='' enq_head='' enq_assessed='' enq_result='' enq_jump=false enq_readmit=false
   enq_retry_of='' enq_infra='' enq_resume=0 enq_target='' enq_run_id='' enq_snap=''
   local have_infra=0
+  mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
       --op=* | --head=* | --assessed-base=* | --result=* | --repo=* | --retry-of=* | --infra-retry=*)
-        opt=${1%%=*} val=${1#*=}
-        shift
-        set -- "$opt" "$val" "$@"
+        set -- "${1%%=*}" "${1#*=}" "${@:2}"
         ;;
     esac
     case $1 in
       --op | --head | --assessed-base | --result | --repo | --retry-of | --infra-retry)
-        [ $# -ge 2 ] || die 2 "enqueue: $1 needs a value"
+        mq_opt enqueue "$1" $# "${2:-}"
         case $1 in
-          --op) [ -z "$enq_op" ] || die 2 "enqueue: --op given twice"; enq_op=$2 ;;
-          --head) [ -z "$enq_head" ] || die 2 "enqueue: --head given twice"; enq_head=$2 ;;
-          --assessed-base) [ -z "$enq_assessed" ] || die 2 "enqueue: --assessed-base given twice"; enq_assessed=$2 ;;
-          --result) [ "$have_result" = 0 ] || die 2 "enqueue: --result given twice"; enq_result=$2 have_result=1 ;;
-          --repo) [ -z "$repo_flag" ] || die 2 "enqueue: --repo given twice"; repo_flag=$2 ;;
-          --retry-of) [ -z "$enq_retry_of" ] || die 2 "enqueue: --retry-of given twice"; enq_retry_of=$2 ;;
-          --infra-retry) [ "$have_infra" = 0 ] || die 2 "enqueue: --infra-retry given twice"; enq_infra=$2 have_infra=1 ;;
+          --op) enq_op=$2 ;;
+          --head) enq_head=$2 ;;
+          --assessed-base) enq_assessed=$2 ;;
+          --result) enq_result=$2 have_result=1 ;;
+          --repo) repo_flag=$2 ;;
+          --retry-of) enq_retry_of=$2 ;;
+          --infra-retry) enq_infra=$2 have_infra=1 ;;
         esac
         shift 2
         ;;
@@ -3490,14 +3504,14 @@ wt_recorded() {
 cmd_wait() {
   local have_result=0 have_handle=0 f
   wt_handle='' mq_tmp='' wt_dir=''
+  mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
       --result=*) set -- --result "${1#*=}" "${@:2}" ;;
     esac
     case $1 in
       --result)
-        [ $# -ge 2 ] || die 2 "wait: --result needs a value"
-        [ "$have_result" = 0 ] || die 2 "wait: --result given twice"
+        mq_opt wait "$1" $# "${2:-}"
         wt_result=$2 have_result=1
         shift 2
         ;;
@@ -4026,27 +4040,21 @@ st_attempt() {
 }
 
 cmd_status() {
-  local repo_flag='' handle='' have_attempt=0 opt val
+  local repo_flag='' handle='' have_attempt=0
   mq_tmp=''
+  mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
-      --repo=* | --attempt=*)
-        opt=${1%%=*} val=${1#*=}
-        shift
-        set -- "$opt" "$val" "$@"
-        ;;
+      --repo=* | --attempt=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     esac
     case $1 in
       --repo)
-        [ $# -ge 2 ] || die 2 "status: --repo needs a value"
-        [ -z "$repo_flag" ] || die 2 "status: --repo given twice"
+        mq_opt status "$1" $# "${2:-}"
         repo_flag=$2
-        [ -n "$repo_flag" ] || die 2 "status: --repo needs a value"
         shift 2
         ;;
       --attempt)
-        [ $# -ge 2 ] || die 2 "status: --attempt needs a handle"
-        [ "$have_attempt" = 0 ] || die 2 "status: --attempt given twice"
+        mq_opt status "$1" $# "${2:-}"
         handle=$2 have_attempt=1
         shift 2
         ;;
