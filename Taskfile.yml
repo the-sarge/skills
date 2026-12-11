@@ -12,9 +12,10 @@ vars:
   # Interpreter for the scripts check runs directly; check-macos sets /bin/bash and also
   # puts it first on PATH so scripts those scripts start run under it too.
   CI_BASH: bash
-  # Pinned actionlint and ripgrep (scripts/ci-tools.sh), one version-keyed directory each.
+  # Pinned actionlint and ripgrep (scripts/ci-tools.sh), one version-keyed directory each,
+  # under a directory only this user can write (never a shared /tmp).
   CI_TOOLS_ROOT:
-    sh: printf '%s/skills-ci-tools' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+    sh: printf '%s/skills-ci-tools' "${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}"
   CI_TOOLS_PATH:
     sh: bash scripts/ci-tools.sh path "{{.CI_TOOLS_ROOT}}"
 

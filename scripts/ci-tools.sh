@@ -8,13 +8,15 @@
 #   ci-tools.sh path ROOT     print the PATH prefix: one version-keyed directory per tool
 #   ci-tools.sh install ROOT  make every tool available at its pinned version
 #
-# install uses the copy on PATH when it reports the pinned version. Otherwise it
-# downloads the pinned release for this platform, checks it against the SHA-256
-# recorded below, and moves it into ROOT/<tool>-<version>/. A version-keyed
-# directory only ever receives a verified copy of that version, and install removes
-# one that fails its version check, so putting the prefix first on PATH can never
-# select a stale or unverified binary. Platforms: linux x86_64 and darwin arm64,
-# the two hosted runners in .github/workflows/ci.yml.
+# install trusts a copy already in ROOT/<tool>-<version>/ only when the binary's
+# SHA-256 matches the pinned value below, and removes any other copy there. With no
+# trusted copy it uses the one on PATH when that reports the pinned version, else it
+# downloads the pinned release for this platform, checks the archive's and the
+# binary's SHA-256, and moves the binary into place. So putting the prefix first on
+# PATH can never select a stale, planted or unverified binary. ROOT should still be a
+# directory only this user can write (the Taskfile uses RUNNER_TEMP, else
+# ${XDG_CACHE_HOME:-$HOME/.cache}). Platforms: linux x86_64 and darwin arm64, the two
+# hosted runners in .github/workflows/ci.yml.
 set -euo pipefail
 
 actionlint_version=1.7.12
@@ -54,6 +56,7 @@ first_line() { # binary
 
 # reports BINARY WANT: the first --version line is WANT exactly, or WANT followed by a
 # space and build details ("ripgrep 16.0.0 (rev 669cb4c755)" from the release build).
+# Used only for the copy on PATH, which is the user's own choice.
 reports() {
   local line
   line="$(first_line "$1")"
@@ -71,20 +74,22 @@ sha256() { # file
   fi
 }
 
-# ensure TOOL VERSION BINARY WANT URL SUM MEMBER
+# ensure TOOL VERSION BINARY WANT URL SUM MEMBER BINSUM
 #   WANT is how the first line of BINARY --version starts at the pinned version;
-#   MEMBER is the binary's path inside the release tarball.
+#   SUM is the release archive's SHA-256, MEMBER the binary's path inside it, and
+#   BINSUM the SHA-256 of that binary. URL, SUM, MEMBER and BINSUM are empty on an
+#   unsupported platform.
 ensure() {
-  local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7"
+  local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7" binsum="$8"
   local dir stage actual
   dir="$(tool_dir "$tool" "$version")"
 
-  if test -e "$dir/$bin" && ! reports "$dir/$bin" "$want"; then
-    printf 'ci-tools: removing %s, which does not report %s\n' "$dir" "$want" >&2
+  if test -e "$dir" || test -L "$dir"; then
+    if test -n "$binsum" && test -f "$dir/$bin" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
+      return 0
+    fi
+    printf 'ci-tools: removing %s, which does not hold the pinned %s binary\n' "$dir" "$tool" >&2
     rm -rf "$dir"
-  fi
-  if test -x "$dir/$bin"; then
-    return 0
   fi
   if command -v "$bin" >/dev/null 2>&1 && reports "$bin" "$want"; then
     return 0
@@ -106,36 +111,42 @@ ensure() {
   tar -xzf "$stage/archive.tar.gz" -C "$stage" "$member"
   mkdir "$stage/bin"
   mv "$stage/$member" "$stage/bin/$bin"
-  if ! reports "$stage/bin/$bin" "$want"; then
-    printf 'ci-tools: %s from %s does not report %s\n' "$bin" "$url" "$want" >&2
+  actual="$(sha256 "$stage/bin/$bin")"
+  if test "$actual" != "$binsum"; then
+    printf 'ci-tools: checksum mismatch for %s in %s: expected %s, got %s\n' "$bin" "$url" "$binsum" "$actual" >&2
     rm -rf "$stage"
     return 1
   fi
+  chmod 755 "$stage/bin/$bin"
   rm -rf "$dir"
   mv "$stage/bin" "$dir"
   rm -rf "$stage"
   printf 'ci-tools: installed %s in %s\n' "$want" "$dir"
 }
 
-al_url='' al_sum='' rg_url='' rg_sum='' rg_member=''
+al_url='' al_sum='' al_bin='' rg_url='' rg_sum='' rg_member='' rg_bin=''
 al_base="https://github.com/rhysd/actionlint/releases/download/v$actionlint_version"
 rg_base="https://github.com/BurntSushi/ripgrep/releases/download/$ripgrep_version"
 case "$platform" in
   linux_x86_64)
     al_url="$al_base/actionlint_${actionlint_version}_linux_amd64.tar.gz"
     al_sum=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    al_bin=c872d6db8c6bf83a8eaa704fc93999f027d55dffbc63b8a6abdccb47df5f4cd4
     rg_member="ripgrep-$ripgrep_version-x86_64-unknown-linux-musl/rg"
     rg_url="$rg_base/ripgrep-$ripgrep_version-x86_64-unknown-linux-musl.tar.gz"
     rg_sum=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
+    rg_bin=a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613
     ;;
   darwin_arm64)
     al_url="$al_base/actionlint_${actionlint_version}_darwin_arm64.tar.gz"
     al_sum=aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    al_bin=8db11704dc296f096216db4db65d86cd7f0ebfdf4c38453a1da276b137b88388
     rg_member="ripgrep-$ripgrep_version-aarch64-apple-darwin/rg"
     rg_url="$rg_base/ripgrep-$ripgrep_version-aarch64-apple-darwin.tar.gz"
     rg_sum=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1
+    rg_bin=de3a7aa933fb5f2ddfcbf6043b4276fe59d0df08bc91d9003e64050e834e4b24
     ;;
 esac
 
-ensure actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint
-ensure ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member"
+ensure actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint "$al_bin"
+ensure ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member" "$rg_bin"
