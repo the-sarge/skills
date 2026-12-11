@@ -9,8 +9,8 @@
 #   wait      0 merged; 10 removed; 16 withdrawn; 11 closed; 12 superseded;
 #             13 merged-unverified; 20 indeterminate; 2 usage
 #   status    0 report printed; 20 unreadable; 2 usage
-# Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq)
-# or an unresolvable repository.
+# Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq;
+# evidence needs yq too) or an unresolvable repository.
 #
 # mq shape <workflow-file> --policy <policy-file> [--others <dir>]
 #   Checks a merge-queue variant ci.yml against a version-1 policy (schema, rules
@@ -27,6 +27,13 @@
 #   branch), one line: queue, direct, direct variant (exit 0) or
 #   hold: <reason> <detail> (exit 3). The reads, the reasons and their precedence are
 #   documented in the mode section below.
+#
+# mq evidence <run-id> --attempt N --expect-sha SHA --expect-event pull_request|merge_group
+#             [--pr N --base-ref REF] [--repo OWNER/NAME] [--policy FILE]
+#   Verifies one named attempt of a ci.yml run as merge evidence: prints
+#   verified <run-id> attempt <N> <event> <sha> (exit 0), or one line per reason
+#   (mismatch: exit 15; unreadable: or pending: exit 20). The predicate is documented
+#   in the evidence section below.
 #
 # Building blocks for the commands:
 #   gh_call <out-var> api <gh api args...>
@@ -82,10 +89,16 @@ Commands:
 Usage of shape: mq shape <workflow-file> --policy <policy-file> [--others <dir>]
 Usage of mode:  mq mode [--repo OWNER/NAME] [--base BRANCH]
   prints queue, direct, direct variant (exit 0) or hold: <reason> <detail> (exit 3)
+Usage of evidence: mq evidence <run-id> --attempt N --expect-sha SHA
+                     --expect-event pull_request|merge_group [--pr N --base-ref REF]
+                     [--repo OWNER/NAME] [--policy FILE]
+  --pr and --base-ref are required for pull_request; prints verified <run-id> attempt
+  <N> <event> <sha> (exit 0) or one line per reason: mismatch: (exit 15), unreadable:
+  or pending: (exit 20)
 
 Without --repo, the repository comes from the checkout's origin remote.
 Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
-yq) or an unresolvable repository.
+yq; evidence needs yq too) or an unresolvable repository.
 EOF
   printf '%s' "$text"
 }
@@ -556,8 +569,8 @@ cmd_shape() {
 # actors, the repository settings and `mq shape ci.yml --others` on the workflows at
 # the pinned commit. Precedence: indeterminate, policy, value, unsafe, transition.
 MQ_RAW_ACCEPT='Accept: application/vnd.github.raw+json'
-# The target repository and the run's private directory (cmd_mode sets both).
-mode_repo=''
+# The repository (set by every command that reads GitHub) and mode's private directory.
+mq_repo=''
 mode_tmp=''
 # Whether a supported yq is on PATH: unknown (empty) until first needed, then ok or
 # unavailable.
@@ -605,6 +618,7 @@ mode_find() {
     *) die 2 "mode: internal error: unknown reason $1" ;;
   esac
 }
+mode_find_indeterminate() { mode_find indeterminate "$1"; }
 
 # mode_answer <result>: prints the highest-precedence hold, else <result>, and exits.
 mode_answer() {
@@ -630,9 +644,18 @@ mode_stop() {
   mode_answer never-printed
 }
 
-# mode_status: the failed read for a detail: the HTTP status, malformed for a 2xx
-# (a page gh_paginate could not use), transport without a status.
-mode_status() {
+# --- pinned revisions: tree and blob reads shared by mode and evidence --------------
+# Every read is by SHA: a tree's SHA pins every file under it. The command sets the
+# repository (mq_repo) and two callbacks: rev_stop <detail> reports an unreadable input
+# and exits; rev_find <detail> records one and returns. Absence is proven only by a
+# readable, untruncated parent tree; any failed read (403 and 404 included), malformed
+# or truncated tree is unreadable.
+rev_stop=''
+rev_find=''
+
+# mq_status: the failed read for a detail: the HTTP status, malformed for a 2xx (a
+# page gh_paginate could not use), transport without a status.
+mq_status() {
   case $MQ_HTTP in
     '') printf 'transport' ;;
     2??) printf 'malformed' ;;
@@ -640,21 +663,21 @@ mode_status() {
   esac
 }
 
-# mode_tree <label> <tree-sha> <out-file>: one readable, untruncated tree, or a stop.
-mode_tree() {
+# rev_tree <label> <tree-sha> <out-file>: one readable, untruncated tree, or a stop.
+rev_tree() {
   local body
-  gh_call body api "repos/$mode_repo/git/trees/$2"
-  [ "$MQ_ERR" = ok ] || mode_stop "tree-$1-$(mode_status)"
+  gh_call body api "repos/$mq_repo/git/trees/$2"
+  [ "$MQ_ERR" = ok ] || "$rev_stop" "tree-$1-$(mq_status)"
   printf '%s\n' "$body" >"$3"
   jq -e 'type == "object" and (.tree | type) == "array"
     and all(.tree[]; type == "object" and (.path | type) == "string" and (.type | type) == "string")' \
-    "$3" >/dev/null 2>&1 || mode_stop "tree-$1-malformed"
-  jq -e '.truncated == false' "$3" >/dev/null 2>&1 || mode_stop "tree-$1-truncated"
+    "$3" >/dev/null 2>&1 || "$rev_stop" "tree-$1-malformed"
+  jq -e '.truncated == false' "$3" >/dev/null 2>&1 || "$rev_stop" "tree-$1-truncated"
 }
 
-# mode_child <tree-file> <name> <tree|blob> <path>: sets mode_sha to the entry's SHA,
-# or to empty when the readable tree has no such entry; any other kind of entry stops.
-mode_child() {
+# rev_child <tree-file> <name> <tree|blob> <path>: sets rev_sha to the entry's SHA, or
+# to empty when the readable tree has no such entry; any other kind of entry stops.
+rev_child() {
   local r
   r=$(jq -r --arg n "$2" --arg k "$3" '
     [.tree[] | select(.path == $n)] as $e
@@ -663,24 +686,61 @@ mode_child() {
         and ($e[0].sha | type == "string" and test("^[0-9a-f]{40}$"))
         and (if $k == "tree" then $e[0].mode == "040000" else ($e[0].mode == "100644" or $e[0].mode == "100755") end)
       then $e[0].sha
-      else "unsupported" end' "$1") || mode_stop "tree-$4-malformed"
+      else "unsupported" end' "$1") || "$rev_stop" "tree-$4-malformed"
   case $r in
-    absent) mode_sha='' ;;
-    unsupported) mode_stop "entry-$4-unsupported" ;;
-    *) mode_sha=$r ;;
+    absent) rev_sha='' ;;
+    unsupported) "$rev_stop" "entry-$4-unsupported" ;;
+    *) rev_sha=$r ;;
   esac
 }
 
-# mode_blob <sha> <out-file> <detail-prefix>: the blob's bytes (one trailing newline),
-# or a finding (indeterminate) and failure.
-mode_blob() {
+# rev_blob <sha> <out-file> <detail-prefix>: the blob's bytes (one trailing newline),
+# or an unreadable finding (rev_find) and failure.
+rev_blob() {
   local body
-  gh_call body api -H "$MQ_RAW_ACCEPT" "repos/$mode_repo/git/blobs/$1"
+  gh_call body api -H "$MQ_RAW_ACCEPT" "repos/$mq_repo/git/blobs/$1"
   if [ "$MQ_ERR" != ok ]; then
-    mode_find indeterminate "$3-$(mode_status)"
+    "$rev_find" "$3-$(mq_status)"
     return 1
   fi
   printf '%s\n' "$body" >"$2"
+}
+
+# rev_snapshot <tree-sha> <dir> <policies|workflows> [<hook>]: the policy files and,
+# with `workflows`, the workflows of one root tree. Sets rev_active_sha and
+# rev_pending_sha to the SHAs of .github/merge-queue.json and
+# .github/merge-queue.pending.json (empty when proven absent). With `workflows`, writes
+# the text of every *.yml/*.yaml file in .github/workflows/ to <dir>/wf/<name> (blobs
+# read by the SHA the tree lists) and calls <hook> <name> <file> after each. Trees go to
+# <dir>/root.json, github.json and workflows.json.
+rev_snapshot() {
+  local tree=$1 dir=$2 what=$3 hook=${4:-} gh_sha='' wf_sha='' name
+  rev_active_sha='' rev_pending_sha=''
+  mkdir -p "$dir/wf"
+  rev_tree root "$tree" "$dir/root.json"
+  rev_child "$dir/root.json" .github tree .github
+  gh_sha=$rev_sha
+  if [ -n "$gh_sha" ]; then
+    rev_tree .github "$gh_sha" "$dir/github.json"
+    rev_child "$dir/github.json" merge-queue.json blob .github/merge-queue.json
+    rev_active_sha=$rev_sha
+    rev_child "$dir/github.json" merge-queue.pending.json blob .github/merge-queue.pending.json
+    rev_pending_sha=$rev_sha
+    if [ "$what" = workflows ]; then
+      rev_child "$dir/github.json" workflows tree .github/workflows
+      wf_sha=$rev_sha
+    fi
+  fi
+  [ -n "$wf_sha" ] || return 0
+  rev_tree .github/workflows "$wf_sha" "$dir/workflows.json"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case $name in */* | .* | *$'\t'*) "$rev_stop" "entry-.github/workflows/$name-unsupported" ;; esac
+    rev_child "$dir/workflows.json" "$name" blob ".github/workflows/$name"
+    [ -n "$rev_sha" ] || "$rev_stop" "entry-.github/workflows/$name-unsupported"
+    rev_blob "$rev_sha" "$dir/wf/$name" "workflow-$name" || "$rev_stop" internal-error
+    if [ -n "$hook" ]; then "$hook" "$name" "$dir/wf/$name"; fi
+  done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)$"))' "$dir/workflows.json")
 }
 
 # mode_merge_group_in_workflows: parses every workflow; 0 when one has a merge_group
@@ -718,9 +778,9 @@ MQ_VAR_JQ='map(objects | select((.name | ascii_upcase?) == "MERGE_QUEUE"))'
 mode_variables() {
   local list n
   mode_var=unread mode_var_value='' mode_org_var=unread
-  gh_paginate list .variables "repos/$mode_repo/actions/variables"
+  gh_paginate list .variables "repos/$mq_repo/actions/variables"
   if [ "$MQ_ERR" != ok ]; then
-    mode_find indeterminate "variables-$(mode_status)"
+    mode_find indeterminate "variables-$(mq_status)"
   else
     n=$(jq "$MQ_VAR_JQ | length" <<<"$list") || mode_stop variables-malformed
     if [ "$n" = 0 ]; then
@@ -732,9 +792,9 @@ mode_variables() {
         | if length == 1 and (.[0].value | type) == "string" then .[0].value else "(unusable)" end' <<<"$list")
     fi
   fi
-  gh_paginate list .variables "repos/$mode_repo/actions/organization-variables"
+  gh_paginate list .variables "repos/$mq_repo/actions/organization-variables"
   if [ "$MQ_ERR" != ok ]; then
-    mode_find indeterminate "org-variables-$(mode_status)"
+    mode_find indeterminate "org-variables-$(mq_status)"
   else
     n=$(jq "$MQ_VAR_JQ | length" <<<"$list") || mode_stop org-variables-malformed
     if [ "$n" = 0 ]; then mode_org_var=absent; else mode_org_var=present; fi
@@ -750,9 +810,9 @@ mode_rulesets() {
     then [.[].ruleset_id] | unique | .[] else "missing" end' "$mode_tmp/rules.json") || mode_stop rules-malformed
   case $ids in *missing*) mode_find indeterminate rules-ruleset_id-missing; return 0 ;; esac
   for id in $ids; do
-    gh_call body api "repos/$mode_repo/rulesets/$id?includes_parents=true"
+    gh_call body api "repos/$mq_repo/rulesets/$id?includes_parents=true"
     if [ "$MQ_ERR" != ok ]; then
-      mode_find indeterminate "ruleset-$id-$(mode_status)"
+      mode_find indeterminate "ruleset-$id-$(mq_status)"
     elif ! jq -e '.bypass_actors | arrays' <<<"$body" >/dev/null 2>&1; then
       mode_find indeterminate "ruleset-$id-bypass-hidden"
     elif ! jq -ce '.bypass_actors
@@ -822,11 +882,24 @@ mode_shape() {
   esac
 }
 
+# mode_signal_hook <name> <file>: the text rule on one workflow as rev_snapshot reads
+# it; sets mode_resolve's signal.
+mode_signal_hook() {
+  local rc=0
+  mode_text_signal "$2" || rc=$?
+  case $rc in
+    0) signal=1 ;;
+    1) ;;
+    2) mode_stop yq-unavailable ;;
+    *) mode_stop "workflow-$1-unparseable" ;;
+  esac
+}
+
 mode_resolve() { # <base or empty>
-  local base=$1 body default is_default=0 benc sha tree gh_sha='' wf_sha='' active_sha='' pending_sha=''
-  local name signal=0 queue_rules n_rules pol='' errors kind rc line
-  gh_call body api "repos/$mode_repo"
-  [ "$MQ_ERR" = ok ] || mode_stop "repo-$(mode_status)"
+  local base=$1 body default is_default=0 benc sha tree active_sha='' pending_sha=''
+  local signal=0 queue_rules n_rules pol='' errors kind line
+  gh_call body api "repos/$mq_repo"
+  [ "$MQ_ERR" = ok ] || mode_stop "repo-$(mq_status)"
   printf '%s\n' "$body" >"$mode_tmp/repo.json"
   default=$(jq -r '.default_branch | strings' "$mode_tmp/repo.json" 2>/dev/null) || default=''
   [ -n "$default" ] || mode_stop repo-default_branch-missing
@@ -835,44 +908,15 @@ mode_resolve() { # <base or empty>
   benc=$(jq -rn --arg b "$base" '$b | @uri')
 
   # Step 1: pin the tip, then the trees and the workflow texts at it.
-  gh_call body api "repos/$mode_repo/branches/$benc"
-  [ "$MQ_ERR" = ok ] || mode_stop "branch-$(mode_status)"
+  gh_call body api "repos/$mq_repo/branches/$benc"
+  [ "$MQ_ERR" = ok ] || mode_stop "branch-$(mq_status)"
   sha=$(jq -r '.commit.sha | strings' <<<"$body" 2>/dev/null) || sha=''
   tree=$(jq -r '.commit.commit.tree.sha | strings' <<<"$body" 2>/dev/null) || tree=''
   if ! [[ $sha =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]]; then mode_stop branch-malformed; fi
-  mkdir "$mode_tmp/wf"
-  mode_tree root "$tree" "$mode_tmp/root.json"
-  mode_child "$mode_tmp/root.json" .github tree .github
-  gh_sha=$mode_sha
-  if [ -n "$gh_sha" ]; then
-    mode_tree .github "$gh_sha" "$mode_tmp/github.json"
-    mode_child "$mode_tmp/github.json" merge-queue.json blob .github/merge-queue.json
-    active_sha=$mode_sha
-    mode_child "$mode_tmp/github.json" merge-queue.pending.json blob .github/merge-queue.pending.json
-    pending_sha=$mode_sha
-    mode_child "$mode_tmp/github.json" workflows tree .github/workflows
-    wf_sha=$mode_sha
-  fi
-  if [ -n "$wf_sha" ]; then
-    mode_tree .github/workflows "$wf_sha" "$mode_tmp/workflows.json"
-    while IFS= read -r name; do
-      [ -n "$name" ] || continue
-      case $name in */* | .* | *$'\t'*) mode_stop "entry-.github/workflows/$name-unsupported" ;; esac
-      mode_child "$mode_tmp/workflows.json" "$name" blob ".github/workflows/$name"
-      [ -n "$mode_sha" ] || mode_stop "entry-.github/workflows/$name-unsupported"
-      mode_blob "$mode_sha" "$mode_tmp/wf/$name" "workflow-$name" || mode_stop internal-error
-      rc=0
-      mode_text_signal "$mode_tmp/wf/$name" || rc=$?
-      case $rc in
-        0) signal=1 ;;
-        1) ;;
-        2) mode_stop yq-unavailable ;;
-        *) mode_stop "workflow-$name-unparseable" ;;
-      esac
-    done < <(jq -r '.tree[] | .path | select(test("\\.(yml|yaml)$"))' "$mode_tmp/workflows.json")
-  fi
-  gh_paginate body . "repos/$mode_repo/rules/branches/$benc"
-  [ "$MQ_ERR" = ok ] || mode_stop "rules-$(mode_status)"
+  rev_snapshot "$tree" "$mode_tmp" workflows mode_signal_hook
+  active_sha=$rev_active_sha pending_sha=$rev_pending_sha
+  gh_paginate body . "repos/$mq_repo/rules/branches/$benc"
+  [ "$MQ_ERR" = ok ] || mode_stop "rules-$(mq_status)"
   printf '%s\n' "$body" >"$mode_tmp/rules.json"
   jq -e 'type == "array" and all(.[]; type == "object" and (.type | type) == "string")' "$mode_tmp/rules.json" \
     >/dev/null 2>&1 || mode_stop rules-malformed
@@ -897,12 +941,12 @@ mode_resolve() { # <base or empty>
     mode_answer direct
   fi
   if [ -n "$active_sha" ] && [ -n "$pending_sha" ]; then mode_find policy both-policy-files; fi
-  if [ -n "$pending_sha" ] && mode_blob "$pending_sha" "$mode_tmp/pending.json" policy-merge-queue.pending.json; then
+  if [ -n "$pending_sha" ] && rev_blob "$pending_sha" "$mode_tmp/pending.json" policy-merge-queue.pending.json; then
     pol=$mode_tmp/pending.json
   fi
   if [ -n "$active_sha" ]; then
     pol=''
-    if mode_blob "$active_sha" "$mode_tmp/active.json" policy-merge-queue.json; then pol=$mode_tmp/active.json; fi
+    if rev_blob "$active_sha" "$mode_tmp/active.json" policy-merge-queue.json; then pol=$mode_tmp/active.json; fi
   fi
   if [ -n "$active_sha" ]; then
     if [ "$queue_rules" != 0 ]; then kind=queue; else kind=direct; fi
@@ -974,15 +1018,490 @@ cmd_mode() {
   base=${base#refs/heads/}
   if [ "$have_base" = 1 ] && [ -z "$base" ]; then die 2 "mode: --base needs a branch name"; fi
   mq_load_ciq
-  resolve_repo mode_repo "$repo_flag"
+  resolve_repo mq_repo "$repo_flag"
   mf_indeterminate='' mf_policy='' mf_value='' mf_unsafe='' mf_transition=''
+  rev_stop=mode_stop rev_find=mode_find_indeterminate
   mode_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "mode: cannot create a temporary directory"
   trap 'rm -rf "$mode_tmp"' EXIT
   mode_resolve "$base"
 }
 
+# --- evidence -----------------------------------------------------------------------
+# mq evidence <run-id> --attempt N --expect-sha SHA --expect-event pull_request|merge_group
+#   [--pr N --base-ref REF] [--repo OWNER/NAME] [--policy FILE]
+# Decides whether one named attempt of a run is merge evidence; the caller names the
+# attempt, and no other attempt and no latest-run record is read. Prints
+# `verified <run-id> attempt <N> <event> <sha>` (exit 0), or one line per reason:
+# `mismatch: ...` (exit 15, every read complete) or `unreadable: ...` / `pending: ...`
+# (exit 20, which outranks a mismatch). Any failed read, 403 included, is unreadable.
+#
+# 1. The attempt's run record (/actions/runs/{id}/attempts/{N}): .github/workflows/ci.yml,
+#    the expected event and head_sha, status completed (else pending), conclusion success.
+# 2. The binding of the executed revision (the run's head_sha) and its base:
+#    merge_group: head_branch is gh-readonly-queue/<base>/pr-<N>-<base-sha> (matching
+#    --pr and --base-ref when given); the group commit (commits API) has exactly one
+#    parent, equal to <base-sha>; that parent is the base.
+#    pull_request (ready cycle, R3/R4): PR --pr targets --base-ref, its head is in this
+#    repository at the run's head_branch and head_sha, and it is open or merged; no other
+#    open PR has the same head ref and SHA (else escalate); in its timeline (GraphQL,
+#    every page) a ReadyForReviewEvent follows the latest ConvertToDraftEvent, the latest
+#    BaseRefChangedEvent and the event that made the head current (PullRequestCommit or
+#    HeadRefForcePushedEvent), and the run was created at or after it; the run is the one
+#    ci.yml pull_request run of that head ref and SHA created since (more → escalate).
+#    The base is the merge commit's single parent for a merged PR, else the live tip of
+#    --base-ref, and it must be an ancestor of the head (compare: ahead or identical).
+# 3. The policies at the two pinned revisions (trees and blobs by SHA, as mq mode reads
+#    them). merge_group: .github/merge-queue.json alone at both. pull_request: exactly
+#    one of merge-queue.json and merge-queue.pending.json at each; --policy FILE stands
+#    in for the base's only when the base is proven to hold neither. Required checks
+#    come from the base policy; shape from the executed revision's.
+# 4. The attempt's jobs (every page; none yet is pending): for each required check
+#    exactly one job, concluded success, with exactly one step Task (success) and one
+#    step Placeholder (skipped), and in ci-required for merge_group exactly one step
+#    each of Workflow contract and Queue policy (success); no other job.
+# 5. `mq shape` on ci.yml at the executed revision, its other workflows as --others: a
+#    masked failure records success in the jobs API, so shape is what refuses it.
+# Steps 1 and 2 stop at their first mismatch; steps 3-5 report every mismatch.
+MQ_CI_PATH=.github/workflows/ci.yml
+IFS= read -r -d '' MQ_TIMELINE_QUERY <<'GQL' || true
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(first: 100, after: $after, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, BASE_REF_CHANGED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on PullRequestCommit { commit { oid } }
+          ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } }
+          ... on ReadyForReviewEvent { createdAt }
+          ... on ConvertToDraftEvent { createdAt }
+          ... on BaseRefChangedEvent { createdAt currentRefName }
+        }
+      }
+    }
+  }
+}
+GQL
+
+# gql_nodes <out-var> <connection-jq> <gh api graphql args...>: every page of one
+# GraphQL connection (cursor in $after, appended as -f after=<cursor>), its nodes
+# concatenated into <out-var>. A failed call, an errors array, or a page without a
+# connection of that shape sets MQ_ERR=transport and <out-var> to empty.
+gql_nodes() {
+  local _gn_out=$1 _gn_conn=$2 _gn_body _gn_acc _gn_after='' _gn_next _gn_all
+  shift 2
+  printf -v "$_gn_out" '%s' ''
+  _gn_acc=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || { MQ_ERR=transport; return 0; }
+  while :; do
+    if [ -n "$_gn_after" ]; then
+      gh_call _gn_body api graphql "$@" -f "after=$_gn_after"
+    else
+      gh_call _gn_body api graphql "$@"
+    fi
+    if [ "$MQ_ERR" != ok ]; then MQ_ERR=transport; rm -f "$_gn_acc"; return 0; fi
+    if ! _gn_next=$(jq -r 'if type == "object" and (has("errors") | not) then ('"$_gn_conn"') else null end
+      | if type == "object" and (.nodes | type) == "array" and (.pageInfo.hasNextPage | type) == "boolean"
+        then (if .pageInfo.hasNextPage then (.pageInfo.endCursor | if type == "string" and length > 0 then . else error("cursor") end) else "" end)
+        else error("connection") end' <<<"$_gn_body" 2>/dev/null) ||
+      { [ -n "$_gn_next" ] && [ "$_gn_next" = "$_gn_after" ]; }; then
+      MQ_ERR=transport
+      # shellcheck disable=SC2034 # read by the commands' error reports
+      MQ_GH_STDERR="gql_nodes: a page without the connection $_gn_conn"
+      rm -f "$_gn_acc"
+      return 0
+    fi
+    jq -c "$_gn_conn | .nodes" <<<"$_gn_body" >>"$_gn_acc"
+    [ -n "$_gn_next" ] || break
+    _gn_after=$_gn_next
+  done
+  if _gn_all=$(jq -cs 'add // []' "$_gn_acc"); then printf -v "$_gn_out" '%s' "$_gn_all"; else MQ_ERR=transport; fi
+  rm -f "$_gn_acc"
+  return 0
+}
+
+# Output: ev_out collects the lines, ev_bad records a mismatch.
+ev_out=''
+ev_bad=0
+ev_where=''
+ev_line() { ev_out="$ev_out$1"$'\n'; }
+ev_mismatch() { ev_line "mismatch: $1"; ev_bad=1; }
+ev_end() { # <exit>
+  printf '%s' "$ev_out"
+  exit "$1"
+}
+# ev_stop <detail>: an unreadable input ends the run (20 outranks every mismatch).
+ev_stop() {
+  ev_line "unreadable: ${ev_where:+$ev_where: }$1"
+  ev_end 20
+}
+ev_pending() {
+  ev_line "pending: $1"
+  ev_end 20
+}
+# ev_gate: the binding steps stop at their first mismatch.
+ev_gate() { if [ "$ev_bad" = 1 ]; then ev_end 15; fi; }
+
+# ev_commit <sha>: sets ev_tree and ev_parents (space-separated, in order).
+ev_commit() {
+  local body r
+  gh_call body api "repos/$mq_repo/commits/$1"
+  [ "$MQ_ERR" = ok ] || ev_stop "commit-$1-$(mq_status)"
+  r=$(jq -r --arg s "$1" 'def h: type == "string" and test("^[0-9a-f]{40}$");
+    if type == "object" and .sha == $s and (.commit.tree.sha | h) and (.parents | type) == "array"
+      and all(.parents[]; type == "object" and (.sha | h))
+    then "\(.commit.tree.sha) \([.parents[].sha] | join(" "))" else error("malformed") end' <<<"$body" 2>/dev/null) ||
+    ev_stop "commit-$1-malformed"
+  ev_tree=${r%% *} ev_parents=${r#* }
+}
+
+# ev_run: the attempt's run record (step 1).
+ev_run() {
+  local body r
+  gh_call body api "repos/$mq_repo/actions/runs/$ev_id/attempts/$ev_attempt"
+  [ "$MQ_ERR" = ok ] || ev_stop "run-$(mq_status)"
+  r=$(jq -r --argjson id "$ev_id" --argjson n "$ev_attempt" 'def s: type == "string";
+    if type == "object" and .id == $id and .run_attempt == $n and (.path | s) and (.event | s)
+      and (.head_sha | s) and (.head_branch | s) and (.status | s) and (.conclusion | s or . == null)
+      and (.created_at | s and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+    then [.path, .event, .head_sha, .head_branch, .status, (.conclusion // ""), .created_at,
+      (.head_repository.full_name? // "" | strings)] | join("\u001f")
+    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop run-malformed
+  IFS=$'\x1f' read -r ev_path ev_event ev_sha ev_branch ev_status ev_conclusion ev_created ev_head_repo <<<"$r"
+  [ "$ev_path" = "$MQ_CI_PATH" ] || ev_mismatch "workflow $ev_path, want $MQ_CI_PATH"
+  [ "$ev_event" = "$ev_want_event" ] || ev_mismatch "event $ev_event, want $ev_want_event"
+  [ "$ev_sha" = "$ev_want_sha" ] || ev_mismatch "head_sha $ev_sha, want $ev_want_sha"
+  if [ "$ev_want_event" = pull_request ] && [ "$ev_head_repo" != "$mq_repo" ]; then
+    ev_mismatch "run head repository ${ev_head_repo:-none}, want $mq_repo"
+  fi
+  [ "$ev_status" = completed ] || ev_pending "run status $ev_status"
+  [ "$ev_conclusion" = success ] || ev_mismatch "run conclusion ${ev_conclusion:-none}, want success"
+  ev_gate
+}
+
+# ev_group: step 2 for merge_group. Sets ev_head_tree, ev_base_sha and ev_base_tree.
+ev_group() {
+  local re='^gh-readonly-queue/(.+)/pr-([1-9][0-9]*)-([0-9a-f]{40})$' ref_base ref_pr ref_sha parents
+  if ! [[ $ev_branch =~ $re ]]; then
+    ev_mismatch "head_branch $ev_branch is not a merge queue ref"
+    ev_gate
+  fi
+  ref_base=${BASH_REMATCH[1]} ref_pr=${BASH_REMATCH[2]} ref_sha=${BASH_REMATCH[3]}
+  if [ -n "$ev_pr" ] && [ "$ref_pr" != "$ev_pr" ]; then ev_mismatch "queue ref names pr $ref_pr, want pr $ev_pr"; fi
+  if [ -n "$ev_base_ref" ] && [ "$ref_base" != "$ev_base_ref" ]; then
+    ev_mismatch "queue ref targets $ref_base, want $ev_base_ref"
+  fi
+  ev_gate
+  ev_commit "$ev_sha"
+  ev_head_tree=$ev_tree
+  # shellcheck disable=SC2206 # SHAs, one word each
+  parents=($ev_parents)
+  if [ "${#parents[@]}" -ne 1 ]; then
+    ev_mismatch "group commit $ev_sha has ${#parents[@]} parents, want 1"
+  elif [ "${parents[0]}" != "$ref_sha" ]; then
+    ev_mismatch "group commit parent ${parents[0]} is not the ref's base $ref_sha"
+  fi
+  ev_gate
+  ev_base_sha=${parents[0]}
+  ev_commit "$ev_base_sha"
+  ev_base_tree=$ev_tree
+}
+
+# ev_pull_request: step 2 for pull_request. Sets ev_head_tree, ev_base_sha, ev_base_tree.
+ev_pull_request() {
+  local body r state merged merge_sha head_ref head_sha head_repo base_ref q parents benc
+  gh_call body api "repos/$mq_repo/pulls/$ev_pr"
+  [ "$MQ_ERR" = ok ] || ev_stop "pull-$(mq_status)"
+  r=$(jq -r 'def s: type == "string";
+    if type == "object" and (.state | s) and (.merged | type == "boolean") and (.head.ref | s)
+      and (.head.sha | s) and (.base.ref | s) and (.merge_commit_sha | s or . == null)
+    then [.state, (.merged | tostring), (.merge_commit_sha // ""), .head.ref, .head.sha,
+      (.head.repo.full_name? // "" | strings), .base.ref] | join("\u001f")
+    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop pull-malformed
+  IFS=$'\x1f' read -r state merged merge_sha head_ref head_sha head_repo base_ref <<<"$r"
+  [ "$base_ref" = "$ev_base_ref" ] || ev_mismatch "pr $ev_pr targets $base_ref, want $ev_base_ref"
+  [ "$head_repo" = "$mq_repo" ] || ev_mismatch "pr $ev_pr head is in ${head_repo:-no repository}, want $mq_repo"
+  [ "$ev_branch" = "$head_ref" ] || ev_mismatch "run head_branch $ev_branch is not pr $ev_pr's head ref $head_ref"
+  [ "$head_sha" = "$ev_sha" ] || ev_mismatch "pr $ev_pr head is $head_sha, want $ev_sha"
+  if [ "$state" != open ] && [ "$merged" != true ]; then ev_mismatch "pr $ev_pr is closed without merging"; fi
+  ev_gate
+
+  # No other open PR may share the head ref and SHA: the run could be either's.
+  q=$(jq -rn --arg h "${mq_repo%%/*}:$head_ref" '$h | @uri')
+  gh_paginate body . "repos/$mq_repo/pulls?state=open&head=$q"
+  [ "$MQ_ERR" = ok ] || ev_stop "open-pulls-$(mq_status)"
+  r=$(jq -r --argjson n "$ev_pr" --arg s "$ev_sha" --arg ref "$head_ref" --arg repo "$mq_repo" '
+    if all(.[]; type == "object" and (.number | type) == "number")
+    then [.[] | select(.number != $n and .head.sha? == $s and .head.ref? == $ref and .head.repo.full_name? == $repo)
+      | .number] | unique | map(tostring) | join(" ")
+    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop open-pulls-malformed
+  [ -z "$r" ] || ev_stop "escalate: open pr $r has the same head ref and SHA"
+
+  # The ready cycle, in timeline order.
+  gql_nodes body '.data.repository.pullRequest.timelineItems' -f "query=$MQ_TIMELINE_QUERY" \
+    -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -F "number=$ev_pr"
+  [ "$MQ_ERR" = ok ] || ev_stop "timeline-$(mq_status)"
+  r=$(jq -r --arg s "$ev_sha" --arg created "$ev_created" '
+    def at: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+    def last_index(f): [to_entries[] | select(.value | f) | .key] | if length == 0 then -1 else max end;
+    if all(.[]; type == "object" and (.__typename | type) == "string"
+        and (if .__typename == "PullRequestCommit" then true else .createdAt | at end))
+    then
+      ([last_index(.__typename == "PullRequestCommit" and .commit.oid? == $s),
+        last_index(.__typename == "HeadRefForcePushedEvent" and .afterCommit.oid? == $s)] | max) as $h
+      | ([$h, last_index(.__typename == "BaseRefChangedEvent"), last_index(.__typename == "ConvertToDraftEvent")] | max) as $m
+      | [to_entries[] | select(.key > $m and .value.__typename == "ReadyForReviewEvent") | .value.createdAt][0] as $ready
+      | if $h < 0 then "no-head"
+        elif $ready == null then "no-ready"
+        elif $created < $ready then "early \($ready)"
+        else "ok \($ready)" end
+    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop timeline-malformed
+  case $r in
+    no-head) ev_mismatch "no timeline event of pr $ev_pr made $ev_sha its head" ;;
+    no-ready) ev_mismatch "no ready-for-review event follows the latest draft conversion, retarget and the head becoming current" ;;
+    early*) ev_mismatch "run created $ev_created, before the ready-for-review at ${r#early } that starts the current ready cycle" ;;
+  esac
+  ev_gate
+  ev_ready=${r#ok }
+
+  # The one candidate run of the ready cycle.
+  gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=pull_request&head_sha=$ev_sha"
+  [ "$MQ_ERR" = ok ] || ev_stop "runs-$(mq_status)"
+  r=$(jq -r --arg p "$MQ_CI_PATH" --arg ref "$head_ref" --arg repo "$mq_repo" --arg s "$ev_sha" --arg ready "$ev_ready" '
+    if all(.[]; type == "object" and (.id | type) == "number" and (.created_at | type) == "string")
+    then [.[] | select(.path == $p and .event == "pull_request" and .head_sha == $s and .head_branch == $ref
+        and .head_repository.full_name? == $repo and .created_at >= $ready) | .id]
+      | unique | map(tostring) | join(" ")
+    else error("malformed") end' <<<"$body" 2>/dev/null) || ev_stop runs-malformed
+  case " $r " in
+    *" $ev_id "*) ;;
+    *) ev_stop "runs-incomplete: run $ev_id is not listed" ;;
+  esac
+  [ "$r" = "$ev_id" ] || ev_stop "escalate: $(wc -w <<<"$r" | tr -d ' ') candidate runs in the ready cycle: $r"
+
+  # The base: the merge commit's single parent, or the live tip of the target.
+  if [ "$merged" = true ]; then
+    [[ $merge_sha =~ ^[0-9a-f]{40}$ ]] || ev_stop pull-merge_commit_sha-missing
+    ev_commit "$merge_sha"
+    # shellcheck disable=SC2206 # SHAs, one word each
+    parents=($ev_parents)
+    if [ "${#parents[@]}" -ne 1 ]; then ev_mismatch "merge commit $merge_sha has ${#parents[@]} parents, want 1"; fi
+    ev_gate
+    ev_base_sha=${parents[0]}
+    ev_commit "$ev_base_sha"
+    ev_base_tree=$ev_tree
+  else
+    benc=$(jq -rn --arg b "$ev_base_ref" '$b | @uri')
+    gh_call body api "repos/$mq_repo/branches/$benc"
+    [ "$MQ_ERR" = ok ] || ev_stop "branch-$(mq_status)"
+    ev_base_sha=$(jq -r '.commit.sha | strings' <<<"$body" 2>/dev/null) || ev_base_sha=''
+    ev_base_tree=$(jq -r '.commit.commit.tree.sha | strings' <<<"$body" 2>/dev/null) || ev_base_tree=''
+    if ! [[ $ev_base_sha =~ ^[0-9a-f]{40}$ && $ev_base_tree =~ ^[0-9a-f]{40}$ ]]; then ev_stop branch-malformed; fi
+  fi
+  gh_call body api "repos/$mq_repo/compare/$ev_base_sha...$ev_sha"
+  [ "$MQ_ERR" = ok ] || ev_stop "compare-$(mq_status)"
+  r=$(jq -r '.status | strings' <<<"$body" 2>/dev/null) || r=''
+  case $r in
+    ahead | identical) ;;
+    '') ev_stop compare-malformed ;;
+    *) ev_mismatch "head $ev_sha is $r from base $ev_base_sha, want ahead or identical" ;;
+  esac
+  ev_gate
+  ev_commit "$ev_sha"
+  ev_head_tree=$ev_tree
+}
+
+# ev_policy <base|head> <sha> <active-sha> <pending-sha> <active|either>: the policy of
+# one revision, read and schema-checked, as ev_pol; empty with a mismatch otherwise.
+ev_policy() {
+  local side=$1 at=$2 a=$3 p=$4 accept=$5 errors
+  ev_pol=''
+  if [ -n "$a" ] && [ -n "$p" ]; then
+    ev_mismatch "policy at $side $at: both policy files"
+  elif [ -z "$a$p" ]; then
+    ev_mismatch "policy at $side $at: no policy file"
+  elif [ -z "$a" ] && [ "$accept" = active ]; then
+    ev_mismatch "policy at $side $at: .github/merge-queue.pending.json only, want .github/merge-queue.json"
+  else
+    ev_where=$side
+    if [ -n "$a" ]; then
+      rev_blob "$a" "$ev_tmp/$side/policy.json" policy-merge-queue.json
+    else
+      rev_blob "$p" "$ev_tmp/$side/policy.json" policy-merge-queue.pending.json
+    fi
+    ev_where=''
+    errors=$(ciq_schema_errors "$ev_tmp/$side/policy.json") || ev_stop "$side policy-uncheckable"
+    if [ -n "$errors" ]; then
+      ev_mismatch "policy at $side $at: schema: ${errors%%$'\n'*}"
+    else
+      ev_pol=$ev_tmp/$side/policy.json
+    fi
+  fi
+}
+
+# The jobs predicate (step 4). Input: the jobs. Arguments: $checks (null when no usable
+# base policy names them: completeness only), $event. Output: one line per finding,
+# "pending <detail>" first, then "mismatch <detail>".
+IFS= read -r -d '' MQ_JOBS_JQ <<'JQ' || true
+def steps($j; $n): [$j.steps[] | select(.name == $n)];
+def step($j; $n; $want):
+  steps($j; $n) as $s
+  | if ($s | length) == 0 then "mismatch job \($j.name): step \($n) missing"
+    elif ($s | length) > 1 then "mismatch job \($j.name): step \($n) appears \($s | length) times"
+    elif $s[0].conclusion != $want then "mismatch job \($j.name): step \($n) \($s[0].conclusion // "without a conclusion"), want \($want)"
+    else empty end;
+(.[] | select(.status != "completed") | "pending job \(.name) \(.status)"),
+(.[] | select(.status == "completed" and (.completed_at | type) != "string") | "pending job \(.name) has no completion time"),
+(. as $jobs | ($checks // [])[] as $c | [$jobs[] | select(.name == $c)] as $m
+  | if ($m | length) == 0 then "mismatch job \($c) missing"
+    elif ($m | length) > 1 then "mismatch job \($c) appears \($m | length) times"
+    elif $m[0].conclusion == "skipped" then "mismatch job \($c) skipped"
+    elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
+    else $m[0] as $j
+      | step($j; "Task"; "success"), step($j; "Placeholder"; "skipped"),
+        (if $event == "merge_group" and $c == "ci-required"
+         then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success") else empty end)
+    end),
+(if $checks == null then empty
+ else [.[].name] | unique[] | select(. as $n | $checks | index($n) | not) | "mismatch unexpected job \(.)" end)
+JQ
+
+# ev_jobs <checks-json or null>: step 4; with null only completeness is judged.
+ev_jobs() {
+  local body line
+  gh_paginate body .jobs "repos/$mq_repo/actions/runs/$ev_id/attempts/$ev_attempt/jobs"
+  [ "$MQ_ERR" = ok ] || ev_stop "jobs-$(mq_status)"
+  printf '%s\n' "$body" >"$ev_tmp/jobs.json"
+  jq -e --argjson n "$ev_attempt" 'all(.[]; type == "object" and (.name | type) == "string"
+    and (.status | type) == "string" and (.conclusion | type == "string" or . == null) and .run_attempt == $n
+    and (.steps | type) == "array" and all(.steps[]; type == "object" and (.name | type) == "string"))' \
+    "$ev_tmp/jobs.json" >/dev/null 2>&1 || ev_stop jobs-malformed
+  [ "$(jq length "$ev_tmp/jobs.json")" != 0 ] || ev_pending "jobs not yet published"
+  # Into a file first: a predicate that fails must never read as no findings.
+  jq -r --argjson checks "$1" --arg event "$ev_want_event" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
+    >"$ev_tmp/jobs.findings" || die 2 "evidence: internal error: the jobs predicate failed"
+  while IFS= read -r line; do
+    case $line in
+      pending\ *) ev_pending "${line#pending }" ;;
+      mismatch\ *) ev_mismatch "${line#mismatch }" ;;
+      *) die 2 "evidence: internal error: unexpected jobs finding: $line" ;;
+    esac
+  done <"$ev_tmp/jobs.findings"
+}
+
+cmd_evidence() {
+  local repo_flag='' opt val base_pol='' head_pol='' checks=null out rc=0 line errors
+  ev_id='' ev_attempt='' ev_want_sha='' ev_want_event='' ev_pr='' ev_base_ref='' ev_policy_file=''
+  local have_base=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --attempt=* | --expect-sha=* | --expect-event=* | --pr=* | --base-ref=* | --repo=* | --policy=*)
+        opt=${1%%=*} val=${1#*=}
+        shift
+        set -- "$opt" "$val" "$@"
+        ;;
+    esac
+    case $1 in
+      --attempt | --expect-sha | --expect-event | --pr | --base-ref | --repo | --policy)
+        [ $# -ge 2 ] || die 2 "evidence: $1 needs a value"
+        case $1 in
+          --attempt) [ -z "$ev_attempt" ] || die 2 "evidence: --attempt given twice"; ev_attempt=$2 ;;
+          --expect-sha) [ -z "$ev_want_sha" ] || die 2 "evidence: --expect-sha given twice"; ev_want_sha=$2 ;;
+          --expect-event) [ -z "$ev_want_event" ] || die 2 "evidence: --expect-event given twice"; ev_want_event=$2 ;;
+          --pr) [ -z "$ev_pr" ] || die 2 "evidence: --pr given twice"; ev_pr=$2 ;;
+          --base-ref) [ "$have_base" = 0 ] || die 2 "evidence: --base-ref given twice"; ev_base_ref=${2#refs/heads/} have_base=1 ;;
+          --repo) [ -z "$repo_flag" ] || die 2 "evidence: --repo given twice"; repo_flag=$2 ;;
+          --policy) [ -z "$ev_policy_file" ] || die 2 "evidence: --policy given twice"; ev_policy_file=$2 ;;
+        esac
+        shift 2
+        ;;
+      -*) die 2 "evidence: unknown option $1" ;;
+      *)
+        [ -z "$ev_id" ] || die 2 "evidence: one run ID only"
+        ev_id=$1
+        shift
+        ;;
+    esac
+  done
+  [[ $ev_id =~ ^[1-9][0-9]{0,15}$ ]] || die 2 "evidence: want a numeric run ID, got '${ev_id}'"
+  [[ $ev_attempt =~ ^[1-9][0-9]{0,5}$ ]] || die 2 "evidence: --attempt N (a number) is required"
+  [[ $ev_want_sha =~ ^[0-9a-f]{40}$ ]] || die 2 "evidence: --expect-sha must be a 40-hex lowercase commit SHA"
+  case $ev_want_event in
+    pull_request | merge_group) ;;
+    *) die 2 "evidence: --expect-event must be pull_request or merge_group" ;;
+  esac
+  if [ -n "$ev_pr" ] && ! [[ $ev_pr =~ ^[1-9][0-9]{0,9}$ ]]; then die 2 "evidence: --pr must be a PR number"; fi
+  if [ "$have_base" = 1 ] && [ -z "$ev_base_ref" ]; then die 2 "evidence: --base-ref needs a branch name"; fi
+  if [ "$ev_want_event" = pull_request ] && { [ -z "$ev_pr" ] || [ -z "$ev_base_ref" ]; }; then
+    die 2 "evidence: pull_request needs --pr and --base-ref"
+  fi
+  mq_load_ciq
+  if [ -n "$ev_policy_file" ]; then
+    [ -f "$ev_policy_file" ] || die 2 "evidence: no such policy file: $ev_policy_file"
+    errors=$(ciq_schema_errors "$ev_policy_file") || die 2 "evidence: cannot check the policy $ev_policy_file"
+    [ -z "$errors" ] || die 2 "evidence: $ev_policy_file is not a valid version-1 policy: ${errors%%$'\n'*}"
+  fi
+  resolve_repo mq_repo "$repo_flag"
+  shape_probe_yq
+  rev_stop=ev_stop rev_find=ev_stop
+  ev_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "evidence: cannot create a temporary directory"
+  trap 'rm -rf "$ev_tmp"' EXIT
+  if [ -n "$ev_policy_file" ]; then
+    cp "$ev_policy_file" "$ev_tmp/override.json" || die 2 "evidence: cannot read $ev_policy_file"
+  fi
+
+  # Steps 1 and 2: the attempt and its binding.
+  ev_run
+  if [ "$ev_want_event" = merge_group ]; then ev_group; else ev_pull_request; fi
+
+  # Step 3: the two pinned revisions and their policies.
+  ev_where='head'
+  rev_snapshot "$ev_head_tree" "$ev_tmp/head" workflows
+  local h_active=$rev_active_sha h_pending=$rev_pending_sha
+  ev_where=base
+  rev_snapshot "$ev_base_tree" "$ev_tmp/base" policies
+  local b_active=$rev_active_sha b_pending=$rev_pending_sha
+  ev_where=''
+  local accept=either
+  if [ "$ev_want_event" = merge_group ]; then accept=active; fi
+  if [ -z "$ev_policy_file" ]; then
+    ev_policy base "$ev_base_sha" "$b_active" "$b_pending" "$accept"
+    base_pol=$ev_pol
+  elif [ -n "$b_active" ]; then
+    ev_mismatch "policy-override-refused: the base has .github/merge-queue.json"
+  elif [ -n "$b_pending" ]; then
+    ev_mismatch "policy-override-refused: the base has .github/merge-queue.pending.json"
+  elif [ "$accept" = active ]; then
+    # A group base needs the active file; the installation proof is a pull_request run.
+    ev_mismatch "policy at base $ev_base_sha: no policy file, want .github/merge-queue.json"
+  else
+    base_pol=$ev_tmp/override.json
+  fi
+  ev_policy head "$ev_sha" "$h_active" "$h_pending" "$accept"
+  head_pol=$ev_pol
+
+  # Step 4: the jobs, against the base policy's required checks.
+  if [ -n "$base_pol" ]; then
+    checks=$(jq -c .required_checks "$base_pol") || die 2 "evidence: internal error: cannot read required_checks"
+  fi
+  ev_jobs "$checks"
+
+  # Step 5: the workflow at the executed revision.
+  if [ ! -f "$ev_tmp/head/wf/ci.yml" ]; then
+    ev_mismatch "no .github/workflows/ci.yml at head $ev_sha"
+  elif [ -n "$head_pol" ]; then
+    out=$( (cmd_shape "$ev_tmp/head/wf/ci.yml" --policy "$head_pol" --others "$ev_tmp/head/wf") 2>"$ev_tmp/shape.err") || rc=$?
+    case $rc in
+      0) ;;
+      15) while IFS= read -r line; do [ -z "$line" ] || ev_mismatch "shape: $line"; done <<<"$out" ;;
+      *) die 2 "evidence: mq shape failed: $(cat "$ev_tmp/shape.err")" ;;
+    esac
+  fi
+
+  if [ "$ev_bad" = 1 ]; then ev_end 15; fi
+  printf 'verified %s attempt %s %s %s\n' "$ev_id" "$ev_attempt" "$ev_want_event" "$ev_sha"
+}
+
 # --- commands ---------------------------------------------------------------------
-cmd_evidence() { die 2 "evidence: not implemented"; }
 cmd_enqueue() { die 2 "enqueue: not implemented"; }
 cmd_wait() { die 2 "wait: not implemented"; }
 cmd_status() { die 2 "status: not implemented"; }
@@ -1010,7 +1529,11 @@ main() {
       ;;
   esac
   # shape is local: it reads no network and no checkout.
-  if [ "$cmd" = shape ]; then require_tools jq yq; else require_tools gh jq git; fi
+  case $cmd in
+    shape) require_tools jq yq ;;
+    evidence) require_tools gh jq git yq ;;
+    *) require_tools gh jq git ;;
+  esac
   "cmd_$cmd" "$@"
 }
 

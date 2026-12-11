@@ -1,0 +1,9 @@
+{
+  "number": 7,
+  "state": "open",
+  "draft": false,
+  "merged": false,
+  "merge_commit_sha": "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a",
+  "head": {"label": "o:feature", "ref": "feature", "sha": "cccccccccccccccccccccccccccccccccccccccc", "repo": {"id": 1, "full_name": "o/r"}},
+  "base": {"label": "o:main", "ref": "main", "sha": "1111111111111111111111111111111111111111", "repo": {"id": 1, "full_name": "o/r"}}
+}

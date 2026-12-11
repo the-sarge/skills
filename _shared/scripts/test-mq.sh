@@ -215,7 +215,7 @@ run_scenario usage_help 0 '^usage: mq ' -- --help
 run_scenario usage_help_short 0 '^usage: mq ' -- -h
 run_scenario usage_help_word 0 '^usage: mq ' -- help
 run_scenario usage_subcommand_help 0 '^usage: mq ' -- enqueue --help
-for sub in evidence enqueue wait status; do
+for sub in enqueue wait status; do
   run_scenario -e "^mq: $sub: not implemented" "stub_$sub" 2 '^$' -- "$sub"
 done
 
@@ -1006,6 +1006,511 @@ mrun mode_non_default_target_plain 0 '^direct$' --base release
 run_scenario -e '^mq: mode: unknown option --frob' mode_usage_unknown_option 2 '^$' -- mode --repo o/r --frob
 run_scenario -e '^mq: mode: ' mode_usage_positional 2 '^$' -- mode --repo o/r main
 run_scenario -e '^mq: mode: --base needs a value' mode_usage_base_value 2 '^$' -- mode --repo o/r --base
+
+# --- mq evidence ---------------------------------------------------------------------
+# Scenarios are generated at test time in $t/mode/<name>/ (the mode helpers above: mdir,
+# madd, medit, mresp, mdrop, mjq, mtext) from the base payloads in testdata/mq/evidence/
+# and the mode trees, with a small edit or two per scenario. The base payloads keep the
+# field names and shapes of the Phase 0 traces (docs/superpowers/specs/merge-queue-probe/):
+# run.json is an attempt-scoped run record (runs.tsv run 48709354133, PR 20's group run;
+# `pull_requests` empty as the probe read it), job.json one job of the attempt's jobs list
+# with the step names of the canonical lane, timeline.json a GraphQL timelineItems page
+# (pr-timelines.json's __typename/createdAt/currentRefName shape; the PullRequestCommit
+# items are synthetic, the probe's export filtered them out), pull.json, commit.json and
+# compare.json are REST shapes. Every SHA, ID and the PR number are synthetic. The world:
+# repository o/r, base main at 1111… (tree 2222…, the mode trees), the executed revision
+# cccc… (tree dddd…, .github eeee…, workflows ffff…, ci.yml a5…, nightly.yml a6…, active
+# policy a7…, pending policy a8…), run 48709354133. A merge_group run's group commit is
+# cccc… with the single parent 1111… and ref gh-readonly-queue/main/pr-7-1111…; a
+# pull_request run is PR 7's head feature@cccc…, ready at 04:36:05, run created 04:36:08.
+eb="$data/evidence"
+E_BASE=1111111111111111111111111111111111111111
+E_HEAD=cccccccccccccccccccccccccccccccccccccccc
+E_MERGE=9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a
+E_RUN=48709354133
+E_GROUP_ARGS="$E_RUN --attempt 1 --expect-sha $E_HEAD --expect-event merge_group --repo o/r"
+E_PR_ARGS="$E_RUN --attempt 1 --expect-sha $E_HEAD --expect-event pull_request --pr 7 --base-ref main --repo o/r"
+ekey() { # <key>: the standard glob TAB response of one read
+  local blob="$raw repos/o/r/git/blobs" tree='api repos/o/r/git/trees'
+  case $1 in
+    run) printf 'api repos/o/r/actions/runs/%s/attempts/1\trun.json' "$E_RUN" ;;
+    jobs) printf 'api repos/o/r/actions/runs/%s/attempts/1/jobs?per_page=100&page=1\tjobs.json' "$E_RUN" ;;
+    hcommit) printf 'api repos/o/r/commits/%s\tcommit-head.json' "$E_HEAD" ;;
+    hroot) printf '%s/dddddddddddddddddddddddddddddddddddddddd\ttree-root-head.json' "$tree" ;;
+    hgithub) printf '%s/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\ttree-github-head.json' "$tree" ;;
+    hworkflows) printf '%s/ffffffffffffffffffffffffffffffffffffffff\ttree-workflows-head.json' "$tree" ;;
+    hci) printf '%s/a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5\tci.yml' "$blob" ;;
+    hnightly) printf '%s/a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6\tnightly.yml' "$blob" ;;
+    hactive) printf '%s/a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7\tpolicy-head.json' "$blob" ;;
+    hpending) printf '%s/a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8\tpending-head.json' "$blob" ;;
+    bcommit) printf 'api repos/o/r/commits/%s\tcommit-base.json' "$E_BASE" ;;
+    mcommit) printf 'api repos/o/r/commits/%s\tcommit-merge.json' "$E_MERGE" ;;
+    broot) printf '%s/2222222222222222222222222222222222222222\ttree-root.json' "$tree" ;;
+    bgithub) printf '%s/3333333333333333333333333333333333333333\ttree-github.json' "$tree" ;;
+    bactive) printf '%s/7777777777777777777777777777777777777777\tpolicy.json' "$blob" ;;
+    bpending) printf '%s/8888888888888888888888888888888888888888\tpending.json' "$blob" ;;
+    pull) printf 'api repos/o/r/pulls/7\tpull.json' ;;
+    openprs) printf 'api repos/o/r/pulls?state=open&head=o%%3Afeature&per_page=100&page=1\topen-prs.json' ;;
+    timeline) printf 'api graphql *timelineItems*-F number=7\ttimeline.json' ;;
+    runs) printf 'api repos/o/r/actions/runs?event=pull_request&head_sha=%s&per_page=100&page=1\truns.json' "$E_HEAD" ;;
+    branch) printf 'api repos/o/r/branches/main\tbranch.json' ;;
+    compare) printf 'api repos/o/r/compare/%s...%s\tcompare.json' "$E_BASE" "$E_HEAD" ;;
+    *) harness_bug "ekey: unknown key $1" ;;
+  esac
+}
+ekeys() { # <name> <key...>
+  local d n=$1 k
+  d=$(mdir "$n")
+  shift
+  for k in "$@"; do printf '%s\t%s\n' "$k" "$(ekey "$k")" >>"$d/keys"; done
+}
+# ejobs <name> <event> [<jobs jq edit>]: jobs.json, one job per required check from
+# job.json; ci-required alone has the Workflow contract and Queue policy steps, which a
+# pull_request run skips.
+ejobs() {
+  local d
+  d=$(mdir "$1")
+  jq --argjson checks "$(jq -c .required_checks "$example")" --arg event "$2" '
+    . as $t
+    | {total_count: ($checks | length), jobs: [$checks | to_entries[] | . as $e | $t
+       | .id += $e.key | .name = $e.value
+       | .steps = [.steps[] | select($e.value == "ci-required" or (.name != "Workflow contract" and .name != "Queue policy"))
+           | if $event == "pull_request" and (.name == "Workflow contract" or .name == "Queue policy")
+             then .conclusion = "skipped" else . end]
+       | .steps |= [to_entries[] | .value.number = .key + 1 | .value]]}' "$eb/job.json" >"$d/jobs.json"
+  if [ -n "${3:-}" ]; then mjq "$1" jobs.json "$3"; fi
+}
+# A jq edit of one job by name: ejob <check> <edit>.
+ejob() { printf '.jobs |= map(if .name == "%s" then %s else . end)' "$1" "$2"; }
+# enew <name> <state>: a fresh scenario.
+#   group     merge_group run; active policy at the group base and the group commit
+#   direct    pull_request run of open PR 7 to main; active policy at base and head
+#   dormant   as direct, with the pending policy at base and head
+enew() {
+  local n=$1 d sub f
+  d=$(mdir "$n")
+  [ ! -e "$d" ] || harness_bug "enew: duplicate scenario $n"
+  mkdir -p "$d"
+  cp "$eb"/* "$d/"
+  cp "$mb"/tree-*.json "$mb/branch.json" "$mb/nightly.yml" "$d/"
+  cp "$canonical" "$d/ci.yml"
+  cp "$example" "$d/policy.json"
+  cp "$example" "$d/policy-head.json"
+  : >"$d/keys"
+  # The executed revision's trees: the mode trees under the head's SHAs.
+  sub='walk(if type == "string" then
+      sub("^2{40}$"; "dddddddddddddddddddddddddddddddddddddddd") | sub("^3{40}$"; "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+      | sub("^4{40}$"; "ffffffffffffffffffffffffffffffffffffffff") | sub("^5{40}$"; "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5")
+      | sub("^6{40}$"; "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6") | sub("^7{40}$"; "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7")
+      | sub("^8{40}$"; "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8") else . end)'
+  for f in root github workflows; do jq "$sub" "$mb/tree-$f.json" >"$d/tree-$f-head.json"; done
+  jq --arg b "$E_BASE" '.sha = $b | .commit.tree.sha = "2222222222222222222222222222222222222222"
+    | .parents = [{sha: "0000000000000000000000000000000000000001"}]' "$eb/commit.json" >"$d/commit-base.json"
+  cp "$eb/commit.json" "$d/commit-head.json"
+  ekeys "$n" run hcommit hroot hgithub hworkflows hci hnightly broot bgithub
+  case $2 in
+    group)
+      ejobs "$n" merge_group
+      ekeys "$n" hactive bcommit bactive jobs
+      printf '%s\n' "$E_GROUP_ARGS" >"$d/args"
+      ;;
+    direct | dormant)
+      ejobs "$n" pull_request
+      mjq "$n" run.json '.event = "pull_request" | .head_branch = "feature" | .display_title = "Add the feature"
+        | .created_at = "2026-12-11T04:36:08Z" | .run_started_at = .created_at | .updated_at = "2026-12-11T04:42:10Z"
+        | .actor.login = "the-sarge" | .triggering_actor.login = "the-sarge"'
+      jq '{total_count: 1, workflow_runs: [.]}' "$d/run.json" >"$d/runs.json"
+      jq '[.]' "$d/pull.json" >"$d/open-prs.json"
+      ekeys "$n" pull openprs timeline runs branch compare jobs
+      if [ "$2" = direct ]; then
+        ekeys "$n" hactive bactive
+      else
+        epolicies "$n" pending pending
+        ekeys "$n" hpending bpending
+      fi
+      printf '%s\n' "$E_PR_ARGS" >"$d/args"
+      ;;
+    *) harness_bug "enew: unknown state $2" ;;
+  esac
+}
+# epolicies <name> <base> <head>: the policy files each revision's .github tree lists
+# (active, pending, both or none), without touching the keys.
+epolicies() {
+  local n=$1 which side file active pending
+  for side in base head; do
+    if [ "$side" = base ]; then
+      which=$2 file=tree-github.json active=7777777777777777777777777777777777777777 pending=8888888888888888888888888888888888888888
+    else
+      which=$3 file=tree-github-head.json active=a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7 pending=a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8
+    fi
+    mjq "$n" "$file" 'del(.tree[] | select(.path | startswith("merge-queue")))'
+    case $which in
+      active | both) mjq "$n" "$file" ".tree += [{path: \"merge-queue.json\", mode: \"100644\", type: \"blob\", sha: \"$active\"}]" ;;
+    esac
+    case $which in
+      pending | both) mjq "$n" "$file" ".tree += [{path: \"merge-queue.pending.json\", mode: \"100644\", type: \"blob\", sha: \"$pending\"}]" ;;
+    esac
+  done
+  cp "$example" "$(mdir "$n")/pending.json"
+  cp "$example" "$(mdir "$n")/pending-head.json"
+}
+erun() { # [-e stderr-regex] <name> <exit> <stdout-regex> [extra mq evidence args...]
+  local opts=()
+  while :; do
+    case ${1:-} in
+      -e) opts+=("$1" "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  local n=$1 rc=$2 re=$3 d
+  shift 3
+  d=$(mdir "$n")
+  cut -f2,3 "$d/keys" | tr '\t' ' ' >"$d/calls"
+  # shellcheck disable=SC2046 # the stored default arguments are words
+  run_scenario ${opts[@]+"${opts[@]}"} -d "$d" "$n" "$rc" "$re" -- evidence $(cat "$d/args") "$@"
+}
+ok_group="^verified $E_RUN attempt 1 merge_group $E_HEAD\$"
+assert_out_lines() { # <name> <count>: the scenario's last stdout has exactly <count> lines
+  local n
+  n=$(wc -l <"$t/s/$1/out" | tr -d ' ')
+  if [ "$n" = "$2" ]; then
+    ok "$1: $2 stdout lines"
+  else
+    not_ok "$1: $n stdout lines, want $2" "$t/s/$1/out"
+  fi
+}
+ok_pr="^verified $E_RUN attempt 1 pull_request $E_HEAD\$"
+
+# The verified paths.
+enew evidence_group_ok group
+erun evidence_group_ok 0 "$ok_group"
+assert_calls evidence_group_ok 'actions/runs/[0-9]+($|\?)|branches/' 0
+enew evidence_direct_ok direct
+erun evidence_direct_ok 0 "$ok_pr"
+# The runs API's pull_requests field is never the binding (it reads empty).
+enew evidence_dormant_change_no_override_ok dormant
+erun evidence_dormant_change_no_override_ok 0 "$ok_pr"
+# The activation PR renames the pending file: pending at the base, active at the head.
+enew evidence_activation_rename_ok dormant
+epolicies evidence_activation_rename_ok pending active
+mdrop evidence_activation_rename_ok hpending
+ekeys evidence_activation_rename_ok hactive
+erun evidence_activation_rename_ok 0 "$ok_pr"
+# PR 5's installation proof: a base with neither policy file, --policy, pending at the head.
+enew evidence_dormant_policy_override_ok dormant
+epolicies evidence_dormant_policy_override_ok none pending
+mdrop evidence_dormant_policy_override_ok bpending
+erun evidence_dormant_policy_override_ok 0 "$ok_pr" --policy "$example"
+# A merged PR's base is its merge commit's single parent, not the live tip.
+enew evidence_merged_pr_base_from_merge_commit_ok direct
+mjq evidence_merged_pr_base_from_merge_commit_ok pull.json '.state = "closed" | .merged = true'
+mjq evidence_merged_pr_base_from_merge_commit_ok open-prs.json '[]'
+jq --arg m "$E_MERGE" --arg b "$E_BASE" '.sha = $m | .parents = [{sha: $b}]' "$eb/commit.json" >"$(mdir evidence_merged_pr_base_from_merge_commit_ok)/commit-merge.json"
+mdrop evidence_merged_pr_base_from_merge_commit_ok branch
+ekeys evidence_merged_pr_base_from_merge_commit_ok mcommit bcommit
+erun evidence_merged_pr_base_from_merge_commit_ok 0 "$ok_pr"
+
+# Policy sources.
+enew evidence_group_pending_only_base_15 group
+epolicies evidence_group_pending_only_base_15 pending active
+mdrop evidence_group_pending_only_base_15 bactive
+erun evidence_group_pending_only_base_15 15 "^mismatch: policy at base $E_BASE: \\.github/merge-queue\\.pending\\.json only, want \\.github/merge-queue\\.json\$"
+enew evidence_group_pending_head_15 group
+epolicies evidence_group_pending_head_15 active pending
+mdrop evidence_group_pending_head_15 hactive
+erun evidence_group_pending_head_15 15 "^mismatch: policy at head $E_HEAD: \\.github/merge-queue\\.pending\\.json only, want \\.github/merge-queue\\.json\$"
+enew evidence_policy_override_refused_when_base_has_policy dormant
+mdrop evidence_policy_override_refused_when_base_has_policy bpending
+erun evidence_policy_override_refused_when_base_has_policy 15 '^mismatch: policy-override-refused: the base has \.github/merge-queue\.pending\.json$' --policy "$example"
+# --policy never stands in for a group base's policy.
+enew evidence_group_policy_override_refused_15 group
+mdrop evidence_group_policy_override_refused_15 bactive
+erun evidence_group_policy_override_refused_15 15 '^mismatch: policy-override-refused: the base has \.github/merge-queue\.json$' --policy "$example"
+enew evidence_group_policy_override_no_base_policy_15 group
+epolicies evidence_group_policy_override_no_base_policy_15 none active
+mdrop evidence_group_policy_override_no_base_policy_15 bactive
+erun evidence_group_policy_override_no_base_policy_15 15 "^mismatch: policy at base $E_BASE: no policy file, want \\.github/merge-queue\\.json\$" --policy "$example"
+enew evidence_policy_override_unprovable_20 dormant
+epolicies evidence_policy_override_unprovable_20 none pending
+mjq evidence_policy_override_unprovable_20 tree-github.json '.truncated = true'
+mdrop evidence_policy_override_unprovable_20 bpending hpending jobs
+erun evidence_policy_override_unprovable_20 20 '^unreadable: base: tree-\.github-truncated$' --policy "$example"
+enew evidence_direct_both_policy_files_base_15 direct
+epolicies evidence_direct_both_policy_files_base_15 both active
+mdrop evidence_direct_both_policy_files_base_15 bactive
+erun evidence_direct_both_policy_files_base_15 15 "^mismatch: policy at base $E_BASE: both policy files\$"
+# Without the base's required checks no job is judged unexpected.
+assert_out_lines evidence_direct_both_policy_files_base_15 1
+# A reviewed shape change verifies against its own candidate policy: ci-desktop-web's
+# timeout is 90 in the head's policy and workflow (the base policy says 60).
+shape90='.jobs["ci-desktop-web"]["timeout-minutes"] = 90'
+enew evidence_shape_change_uses_candidate_policy direct
+yq -i "$shape90" "$(mdir evidence_shape_change_uses_candidate_policy)/ci.yml"
+mjq evidence_shape_change_uses_candidate_policy policy-head.json '.lanes["ci-desktop-web"].timeout_minutes = 90'
+erun evidence_shape_change_uses_candidate_policy 0 "$ok_pr"
+enew evidence_shape_change_uses_candidate_policy/stale_candidate direct
+yq -i "$shape90" "$(mdir evidence_shape_change_uses_candidate_policy/stale_candidate)/ci.yml"
+erun evidence_shape_change_uses_candidate_policy/stale_candidate 15 '^mismatch: shape: job ci-desktop-web: timeout-minutes: got 90, want 60$'
+# The policy is read at the pinned SHAs: a later edit at main's tip (offered, never read)
+# changes nothing.
+enew evidence_historical_policy_unchanged_by_later_edit group
+d=$(mdir evidence_historical_policy_unchanged_by_later_edit)
+jq '.commit.sha = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"' "$mb/branch.json" >"$d/branch-later.json"
+jq '.lanes["ci-required"].timeout_minutes = 30' "$example" >"$d/policy-later.json"
+madd evidence_historical_policy_unchanged_by_later_edit later 'api repos/o/r/branches/main' branch-later.json+optional
+madd evidence_historical_policy_unchanged_by_later_edit later2 'api repos/o/r/contents/*' policy-later.json+optional
+erun evidence_historical_policy_unchanged_by_later_edit 0 "$ok_group"
+assert_calls evidence_historical_policy_unchanged_by_later_edit 'branches/|contents/' 0
+
+# The pull_request binding (R3, R4).
+enew evidence_other_pr_same_head_15 direct
+mjq evidence_other_pr_same_head_15 run.json '.head_branch = "feature-b"'
+mdrop evidence_other_pr_same_head_15 openprs timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_other_pr_same_head_15 15 "^mismatch: run head_branch feature-b is not pr 7's head ref feature\$"
+enew evidence_two_open_prs_same_head_ref_20 direct
+mjq evidence_two_open_prs_same_head_ref_20 open-prs.json '. + [.[0] | .number = 8 | .base.ref = "release"]'
+mdrop evidence_two_open_prs_same_head_ref_20 timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_two_open_prs_same_head_ref_20 20 '^unreadable: escalate: open pr 8 has the same head ref and SHA$'
+enew evidence_pr_targets_other_base_15 direct
+mjq evidence_pr_targets_other_base_15 pull.json '.base.ref = "alt"'
+mdrop evidence_pr_targets_other_base_15 openprs timeline runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_pr_targets_other_base_15 15 '^mismatch: pr 7 targets alt, want main$'
+# PR 28's timeline (Q14, Q18): the run is from the ready cycle while PR 7 targeted alt;
+# the PR went back to main and was readied again.
+pr28='[{"__typename": "PullRequestCommit", "commit": {"oid": "'"$E_HEAD"'"}},
+  {"__typename": "ReadyForReviewEvent", "createdAt": "2026-12-11T04:36:05Z"},
+  {"__typename": "ConvertToDraftEvent", "createdAt": "2026-12-11T04:37:41Z"},
+  {"__typename": "BaseRefChangedEvent", "createdAt": "2026-12-11T04:37:42Z", "currentRefName": "alt"},
+  {"__typename": "ReadyForReviewEvent", "createdAt": "2026-12-11T04:37:53Z"},
+  {"__typename": "ConvertToDraftEvent", "createdAt": "2026-12-11T04:38:41Z"},
+  {"__typename": "BaseRefChangedEvent", "createdAt": "2026-12-11T04:38:42Z", "currentRefName": "main"},
+  {"__typename": "ReadyForReviewEvent", "createdAt": "2026-12-11T04:38:53Z"}]'
+cycle_late='runs branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs'
+enew evidence_former_target_15 direct
+mjq evidence_former_target_15 timeline.json ".data.repository.pullRequest.timelineItems.nodes = $pr28"
+mjq evidence_former_target_15 run.json '.created_at = "2026-12-11T04:37:56Z"'
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_former_target_15 $cycle_late
+erun evidence_former_target_15 15 '^mismatch: run created 2026-12-11T04:37:56Z, before the ready-for-review at 2026-12-11T04:38:53Z that starts the current ready cycle$'
+enew evidence_prior_ready_cycle_15 direct
+mjq evidence_prior_ready_cycle_15 timeline.json '.data.repository.pullRequest.timelineItems.nodes += [
+  {"__typename": "ConvertToDraftEvent", "createdAt": "2026-12-11T04:37:41Z"},
+  {"__typename": "ReadyForReviewEvent", "createdAt": "2026-12-11T04:37:53Z"}]'
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_prior_ready_cycle_15 $cycle_late
+erun evidence_prior_ready_cycle_15 15 '^mismatch: run created 2026-12-11T04:36:08Z, before the ready-for-review at 2026-12-11T04:37:53Z'
+# A push while ready (PR 28's 86d1603d): the head became current after the ready event.
+enew evidence_push_while_ready_no_ready_event_15 direct
+mjq evidence_push_while_ready_no_ready_event_15 timeline.json '.data.repository.pullRequest.timelineItems.nodes |= [.[1], .[0]]'
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_push_while_ready_no_ready_event_15 $cycle_late
+erun evidence_push_while_ready_no_ready_event_15 15 '^mismatch: no ready-for-review event follows the latest draft conversion, retarget and the head becoming current$'
+# The timeline is read to its last page.
+enew evidence_timeline_later_page direct
+d=$(mdir evidence_timeline_later_page)
+jq '.data.repository.pullRequest.timelineItems |= (.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjE="} | .nodes |= .[0:1])' \
+  "$eb/timeline.json" >"$d/timeline.json"
+jq '.data.repository.pullRequest.timelineItems.nodes |= .[1:]' "$eb/timeline.json" >"$d/timeline-p2.json"
+madd evidence_timeline_later_page timeline2 'api graphql *timelineItems*-F number=7 -f after=Y3Vyc29yOjE=' timeline-p2.json
+erun evidence_timeline_later_page 0 "$ok_pr"
+enew evidence_timeline_errors_20 direct
+printf '{"data": null, "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}\n' >"$(mdir evidence_timeline_errors_20)/timeline.json"
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_timeline_errors_20 $cycle_late
+erun evidence_timeline_errors_20 20 '^unreadable: timeline-malformed$'
+enew evidence_two_candidate_runs_20 direct
+mjq evidence_two_candidate_runs_20 runs.json '.total_count = 2 | .workflow_runs += [.workflow_runs[0] | .id = 48714803012 | .created_at = "2026-12-11T04:38:56Z"]'
+mdrop evidence_two_candidate_runs_20 branch compare hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_two_candidate_runs_20 20 '^unreadable: escalate: 2 candidate runs in the ready cycle: 48709354133 48714803012$'
+enew evidence_direct_head_behind_base_15 direct
+mjq evidence_direct_head_behind_base_15 compare.json '.status = "diverged" | .behind_by = 2'
+mdrop evidence_direct_head_behind_base_15 hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_direct_head_behind_base_15 15 "^mismatch: head $E_HEAD is diverged from base $E_BASE, want ahead or identical\$"
+enew evidence_compare_unreadable_20 direct
+mresp evidence_compare_unreadable_20 compare 502
+mdrop evidence_compare_unreadable_20 hcommit hroot hgithub hworkflows hci hnightly broot bgithub hactive bactive jobs
+erun evidence_compare_unreadable_20 20 '^unreadable: compare-502$'
+
+# The merge_group binding (decision 10): one parent, equal to the ref suffix.
+enew evidence_group_two_parents_15 group
+mjq evidence_group_two_parents_15 commit-head.json '.parents += [{sha: "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"}]'
+mdrop evidence_group_two_parents_15 hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs
+erun evidence_group_two_parents_15 15 "^mismatch: group commit $E_HEAD has 2 parents, want 1\$"
+enew evidence_group_parent_not_ref_base_15 group
+mjq evidence_group_parent_not_ref_base_15 run.json '.head_branch = "gh-readonly-queue/main/pr-7-2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"'
+mdrop evidence_group_parent_not_ref_base_15 hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs
+erun evidence_group_parent_not_ref_base_15 15 "^mismatch: group commit parent $E_BASE is not the ref's base 2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b\$"
+enew evidence_group_not_queue_ref_15 group
+mjq evidence_group_not_queue_ref_15 run.json '.head_branch = "main"'
+mdrop evidence_group_not_queue_ref_15 hcommit hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs
+erun evidence_group_not_queue_ref_15 15 '^mismatch: head_branch main is not a merge queue ref$'
+enew evidence_group_base_unreadable_20 group
+mresp evidence_group_base_unreadable_20 hcommit 500
+mdrop evidence_group_base_unreadable_20 hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs
+erun evidence_group_base_unreadable_20 20 "^unreadable: commit-$E_HEAD-500\$"
+enew evidence_group_ref_names_other_pr_15 group
+mdrop evidence_group_ref_names_other_pr_15 hcommit hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs
+erun evidence_group_ref_names_other_pr_15 15 '^mismatch: queue ref names pr 7, want pr 8$' --pr 8
+
+# Run identity.
+id_late='hcommit hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs'
+identity() { # <name> <run.json edit> <stdout regex> [<mq evidence args>]
+  enew "$1" group
+  mjq "$1" run.json "$2"
+  # shellcheck disable=SC2086 # a key list
+  mdrop "$1" $id_late
+  if [ -n "${4:-}" ]; then printf '%s\n' "$4" >"$(mdir "$1")/args"; fi
+  erun "$1" 15 "$3"
+}
+identity evidence_wrong_workflow_15 '.path = ".github/workflows/dup.yml" | .name = "dup"' \
+  '^mismatch: workflow \.github/workflows/dup\.yml, want \.github/workflows/ci\.yml$'
+identity evidence_wrong_event_15 '.' '^mismatch: event merge_group, want pull_request$' "$E_PR_ARGS"
+identity evidence_wrong_sha_15 '.head_sha = "e6296a11bc5dd4571b6eee8da38767a55da37c43"' \
+  "^mismatch: head_sha e6296a11bc5dd4571b6eee8da38767a55da37c43, want $E_HEAD\$"
+identity evidence_run_failed_15 '.conclusion = "failure"' '^mismatch: run conclusion failure, want success$'
+enew evidence_run_forbidden_20 group
+mresp evidence_run_forbidden_20 run 403
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_run_forbidden_20 $id_late
+erun evidence_run_forbidden_20 20 '^unreadable: run-403$'
+enew evidence_run_in_progress_20 group
+mjq evidence_run_in_progress_20 run.json '.status = "in_progress" | .conclusion = null'
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_run_in_progress_20 $id_late
+erun evidence_run_in_progress_20 20 '^pending: run status in_progress$'
+enew evidence_run_record_other_attempt_20 group
+mjq evidence_run_record_other_attempt_20 run.json '.run_attempt = 2'
+# shellcheck disable=SC2086 # a key list
+mdrop evidence_run_record_other_attempt_20 $id_late
+erun evidence_run_record_other_attempt_20 20 '^unreadable: run-malformed$'
+
+# Attempts: the caller names the credited attempt; nothing else is read.
+attempt2() { # <name> <run edit> <jobs edit>: attempt 2's record and jobs, keyed run2/jobs2
+  local d
+  d=$(mdir "$1")
+  jq ".run_attempt = 2 | .run_started_at = \"2026-12-11T04:10:00Z\" | $2" "$d/run.json" >"$d/run-2.json"
+  jq ".jobs |= map(.run_attempt = 2) | $3" "$d/jobs.json" >"$d/jobs-2.json"
+  madd "$1" run2 "api repos/o/r/actions/runs/$E_RUN/attempts/2" "run-2.json${4:-}"
+  madd "$1" jobs2 "api repos/o/r/actions/runs/$E_RUN/attempts/2/jobs?per_page=100&page=1" "jobs-2.json${4:-}"
+}
+task_failed="$(ejob ci-native-windows '.conclusion = "failure" | (.steps[] | select(.name == "Task")).conclusion = "failure"')"
+enew evidence_credited_attempt_1_kept_after_attempt_2_fails group
+attempt2 evidence_credited_attempt_1_kept_after_attempt_2_fails '.conclusion = "failure"' "$task_failed" +optional
+jq '.run_attempt = 2 | .conclusion = "failure"' "$(mdir evidence_credited_attempt_1_kept_after_attempt_2_fails)/run.json" \
+  >"$(mdir evidence_credited_attempt_1_kept_after_attempt_2_fails)/run-latest.json"
+madd evidence_credited_attempt_1_kept_after_attempt_2_fails latest "api repos/o/r/actions/runs/$E_RUN" run-latest.json+optional
+erun evidence_credited_attempt_1_kept_after_attempt_2_fails 0 "$ok_group"
+assert_calls evidence_credited_attempt_1_kept_after_attempt_2_fails "attempts/2|runs/$E_RUN\$" 0
+# Attempt 1 cancelled (PR 26's A: Task cancelled), attempt 2 green: attempt 1 never verifies.
+enew evidence_incomplete_original_then_green_rerun_not_0 group
+attempt2 evidence_incomplete_original_then_green_rerun_not_0 '.' '.' +optional
+mjq evidence_incomplete_original_then_green_rerun_not_0 run.json '.conclusion = "cancelled"'
+mdrop evidence_incomplete_original_then_green_rerun_not_0 hcommit hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive jobs
+erun evidence_incomplete_original_then_green_rerun_not_0 15 '^mismatch: run conclusion cancelled, want success$'
+assert_calls evidence_incomplete_original_then_green_rerun_not_0 'attempts/2' 0
+# Green attempt 1, failed re-run: attempt 1 verifies, attempt 2 does not.
+enew evidence_green_original_then_failed_rerun_0_for_credited group
+attempt2 evidence_green_original_then_failed_rerun_0_for_credited '.' "$task_failed"
+# Attempt 2 reads the revisions again.
+for k in hcommit hroot hgithub hworkflows hci hnightly bcommit broot bgithub hactive bactive; do
+  ekeys evidence_green_original_then_failed_rerun_0_for_credited "$k"
+done
+mjq evidence_green_original_then_failed_rerun_0_for_credited run-2.json '.conclusion = "success"'
+d=$(mdir evidence_green_original_then_failed_rerun_0_for_credited)
+cut -f2,3 "$d/keys" | tr '\t' ' ' >"$d/calls"
+scenario_start evidence_green_original_then_failed_rerun_0_for_credited "$d"
+# shellcheck disable=SC2086 # the stored default arguments are words
+scenario_run 0 "$ok_group" -- evidence $E_GROUP_ARGS
+# shellcheck disable=SC2086 # the stored default arguments are words
+scenario_run 15 '^mismatch: job ci-native-windows failure, want success$' -- evidence ${E_GROUP_ARGS/--attempt 1/--attempt 2}
+scenario_end
+
+# The jobs predicate.
+jobs_case() { # <name> <state> <jobs edit> <stdout regex>
+  enew "$1" "$2"
+  mjq "$1" jobs.json "$3"
+  erun "$1" 15 "$4"
+}
+jobs_case evidence_placeholder_only_15 direct \
+  '.jobs |= map(.steps |= map(if .name == "Placeholder" then .conclusion = "success" elif .name == "Task" then .conclusion = "skipped" else . end))' \
+  '^mismatch: job ci-desktop-web: step Placeholder success, want skipped$'
+# Every lane, both steps: seven jobs, two lines each.
+assert_out_lines evidence_placeholder_only_15 14
+# PR 32's skipped lane: job conclusion skipped, no steps.
+jobs_case evidence_skipped_job_15 group "$(ejob ci-desktop-web '.conclusion = "skipped" | .steps = []')" \
+  '^mismatch: job ci-desktop-web skipped$'
+jobs_case evidence_task_missing_15 group "$(ejob ci-native-windows '.steps |= map(select(.name != "Task"))')" \
+  '^mismatch: job ci-native-windows: step Task missing$'
+jobs_case evidence_duplicate_task_15 group "$(ejob ci-native-linux-arm64 '.steps += [.steps[] | select(.name == "Task")]')" \
+  '^mismatch: job ci-native-linux-arm64: step Task appears 2 times$'
+jobs_case evidence_workflow_contract_missing_15 group "$(ejob ci-required '.steps |= map(select(.name != "Workflow contract"))')" \
+  '^mismatch: job ci-required: step Workflow contract missing$'
+jobs_case evidence_queue_policy_skipped_15 group "$(ejob ci-required '(.steps[] | select(.name == "Queue policy")).conclusion = "skipped"')" \
+  '^mismatch: job ci-required: step Queue policy skipped, want success$'
+jobs_case evidence_job_missing_15 group '.jobs |= map(select(.name != "ci-desktop-macos"))' \
+  '^mismatch: job ci-desktop-macos missing$'
+jobs_case evidence_duplicate_job_15 group '.jobs += [.jobs[] | select(.name == "ci-desktop-macos")]' \
+  '^mismatch: job ci-desktop-macos appears 2 times$'
+jobs_case evidence_unexpected_job_15 group '.jobs += [.jobs[0] | .name = "b"]' \
+  '^mismatch: unexpected job b$'
+# The Q15 payload: a failing step with continue-on-error records success, step and job,
+# so the recorded conclusions are all green; shape at the executed revision refuses it.
+enew evidence_masked_failure_15 group
+cp "$corpus/step_continue_on_error.yml" "$(mdir evidence_masked_failure_15)/ci.yml"
+erun evidence_masked_failure_15 15 '^mismatch: shape: job ci-native-linux-arm64: step Task: continue-on-error not allowed$'
+enew evidence_substituted_command_same_name_15 group
+cp "$corpus/task_substituted.yml" "$(mdir evidence_substituted_command_same_name_15)/ci.yml"
+erun evidence_substituted_command_same_name_15 15 '^mismatch: shape: job ci-desktop-windows: step Task: run: got "task ci-desktop-web"'
+enew evidence_no_ci_yml_at_head_15 group
+mjq evidence_no_ci_yml_at_head_15 tree-workflows-head.json 'del(.tree[] | select(.path == "ci.yml"))'
+mdrop evidence_no_ci_yml_at_head_15 hci
+erun evidence_no_ci_yml_at_head_15 15 "^mismatch: no \\.github/workflows/ci\\.yml at head $E_HEAD\$"
+# A predicate that fails is a tooling failure (2), never an empty list of findings.
+enew evidence_jobs_predicate_failure_2 group
+d=$(mdir evidence_jobs_predicate_failure_2)
+cut -f2,3 "$d/keys" | tr '\t' ' ' >"$d/calls"
+run_scenario -s -d "$d" -e '^mq: evidence: internal error: the jobs predicate failed$' evidence_jobs_predicate_failure_2 2 '^$' -- \
+  "jq() { case \"\$*\" in *'def steps'*) return 5 ;; esac; command jq \"\$@\"; }; main evidence $E_GROUP_ARGS"
+enew evidence_jobs_read_fails_20 group
+mresp evidence_jobs_read_fails_20 jobs 500
+erun evidence_jobs_read_fails_20 20 '^unreadable: jobs-500$'
+enew evidence_jobs_not_yet_published_20 group
+mjq evidence_jobs_not_yet_published_20 jobs.json '.total_count = 0 | .jobs = []'
+erun evidence_jobs_not_yet_published_20 20 '^pending: jobs not yet published$'
+enew evidence_job_in_progress_20 group
+mjq evidence_job_in_progress_20 jobs.json "$(ejob ci-desktop-web '.status = "in_progress" | .conclusion = null | .completed_at = null')"
+erun evidence_job_in_progress_20 20 '^pending: job ci-desktop-web in_progress$'
+enew evidence_jobs_later_page group
+d=$(mdir evidence_jobs_later_page)
+jq '.jobs |= .[0:4]' "$d/jobs.json" >"$d/jobs-p1.json"
+jq '.jobs |= .[4:]' "$d/jobs.json" >"$d/jobs-p2.json"
+mresp evidence_jobs_later_page jobs jobs-p1.json+next
+madd evidence_jobs_later_page jobs2 "api repos/o/r/actions/runs/$E_RUN/attempts/1/jobs?per_page=100&page=2" jobs-p2.json
+erun evidence_jobs_later_page 0 "$ok_group"
+enew evidence_jobs_later_page_fails_20 group
+d=$(mdir evidence_jobs_later_page_fails_20)
+jq '.jobs |= .[0:4]' "$d/jobs.json" >"$d/jobs-p1.json"
+mresp evidence_jobs_later_page_fails_20 jobs jobs-p1.json+next
+madd evidence_jobs_later_page_fails_20 jobs2 "api repos/o/r/actions/runs/$E_RUN/attempts/1/jobs?per_page=100&page=2" 500
+erun evidence_jobs_later_page_fails_20 20 '^unreadable: jobs-500$'
+
+# Usage: exit 2 with no gh call.
+e_usage() { # <name> <stderr regex> <args...>
+  local n=$1 re=$2
+  shift 2
+  run_scenario -e "$re" "$n" 2 '^$' -- evidence "$@"
+  assert_calls "$n" '^gh ' 0
+}
+e_usage evidence_usage_pr_args_required '^mq: evidence: pull_request needs --pr and --base-ref' \
+  "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event pull_request --repo o/r --pr 7
+e_usage evidence_usage_run_id_not_numeric '^mq: evidence: ' 48709354133x --attempt 1 --expect-sha "$E_HEAD" --expect-event merge_group --repo o/r
+e_usage evidence_usage_attempt_not_numeric '^mq: evidence: ' "$E_RUN" --attempt latest --expect-sha "$E_HEAD" --expect-event merge_group --repo o/r
+e_usage evidence_usage_attempt_missing '^mq: evidence: ' "$E_RUN" --expect-sha "$E_HEAD" --expect-event merge_group --repo o/r
+e_usage evidence_usage_sha_not_hex '^mq: evidence: ' "$E_RUN" --attempt 1 --expect-sha CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC --expect-event merge_group --repo o/r
+e_usage evidence_usage_unknown_event '^mq: evidence: ' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event push --repo o/r
+e_usage evidence_usage_unknown_option '^mq: evidence: unknown option --frob' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event merge_group --repo o/r --frob
+e_usage evidence_usage_policy_missing_file '^mq: evidence: ' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event pull_request --pr 7 --base-ref main --repo o/r --policy "$t/nope.json"
+e_usage evidence_usage_policy_invalid '^mq: evidence: ' "$E_RUN" --attempt 1 --expect-sha "$E_HEAD" --expect-event pull_request --pr 7 --base-ref main --repo o/r --policy "$t/policy-invalid.json"
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1

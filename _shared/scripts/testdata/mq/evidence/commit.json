@@ -1,0 +1,5 @@
+{
+  "sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "commit": {"message": "Merge queue group commit (synthetic)", "tree": {"sha": "dddddddddddddddddddddddddddddddddddddddd"}},
+  "parents": [{"sha": "1111111111111111111111111111111111111111"}]
+}

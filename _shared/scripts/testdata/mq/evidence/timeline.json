@@ -1,0 +1,6 @@
+{"data": {"repository": {"pullRequest": {"timelineItems": {
+  "pageInfo": {"hasNextPage": false, "endCursor": "Y3Vyc29yOjI="},
+  "nodes": [
+    {"__typename": "PullRequestCommit", "commit": {"oid": "cccccccccccccccccccccccccccccccccccccccc"}},
+    {"__typename": "ReadyForReviewEvent", "createdAt": "2026-12-11T04:36:05Z"}
+  ]}}}}}
