@@ -10,7 +10,7 @@
 #             13 merged-unverified; 20 indeterminate; 2 usage
 #   status    0 report printed; 20 unreadable; 2 usage
 # Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq;
-# evidence, enqueue and wait need yq too) or an unresolvable repository.
+# evidence, enqueue, wait and status --attempt need yq too) or an unresolvable repository.
 #
 # mq shape <workflow-file> --policy <policy-file> [--others <dir>]
 #   Checks a merge-queue variant ci.yml against a version-1 policy (schema, rules
@@ -48,6 +48,13 @@
 #   outcome: prints <outcome> <handle> (merged 0, removed 10, closed 11, superseded 12,
 #   merged-unverified 13, withdrawn 16, indeterminate 20), the detail on stderr, and
 #   writes the result file. The rules are documented in the wait section below.
+#
+# mq status [--repo OWNER/NAME]
+# mq status --attempt HANDLE [--repo OWNER/NAME]
+#   Read-only. Prints the default branch's queue and its unfinished merge_group runs,
+#   each matched, orphan or unresolved (decision 6), or with --attempt only the
+#   attempt's status JSON; exit 0, or 20 when a read the report rests on fails. The
+#   format and the sources are documented in the status section below.
 #
 # Building blocks for the commands:
 #   gh_call <out-var> api <gh api args...>
@@ -125,11 +132,20 @@ Usage of wait:  mq wait <handle> [--result FILE]
   prints <outcome> <handle>: merged (0), removed (10), closed (11), superseded (12),
   merged-unverified (13), withdrawn (16) or indeterminate (20); the detail goes to
   stderr and the result file
+Usage of status: mq status [--repo OWNER/NAME]
+                 mq status --attempt HANDLE [--repo OWNER/NAME]
+  read-only; prints the default branch's queue, fields separated by one space, - for
+  null: the header "position pr entry state head group", one line per live entry, then
+  the header "class run pr group url detail" and one line per unfinished ci.yml
+  merge_group run of that queue, classed matched, orphan (only these may be cancelled,
+  by the owner) or unresolved. With --attempt it prints only the attempt's status JSON
+  (one line). Exit 0 the report printed, 20 a read it rests on failed (nothing printed)
 
 Without --repo, the repository comes from the checkout's origin remote.
 Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
-yq; evidence, enqueue and wait need yq too), an unresolvable repository or, for wait,
-a local tooling failure (an unwritable state directory or an unreadable receipt).
+yq; evidence, enqueue, wait and status --attempt need yq too), an unresolvable
+repository or, for wait, a local tooling failure (an unwritable state directory or an
+unreadable receipt).
 EOF
   printf '%s' "$text"
 }
@@ -1878,7 +1894,7 @@ query($owner: String!, $name: String!, $branch: String!, $after: String) {
     mergeQueue(branch: $branch) {
       entries(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { id state position headCommit { oid } pullRequest { number } }
+        nodes { id state position enqueuedAt headCommit { oid } baseCommit { oid } pullRequest { number headRefOid } }
       }
     }
   }
@@ -2310,23 +2326,44 @@ enq_queue_entries() {
   printf -v "$1" '%s' "$_qe_r"
 }
 
-# The snapshot's runs (decision 6): ci.yml merge_group runs of this target's queue, by
-# their gh-readonly-queue/<target>/pr-<N>-<sha> ref, in every unfinished status.
-enq_snapshot() {
-  local entries runs='[]' body status
-  enq_queue_entries entries || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
-  for status in in_progress queued waiting requested pending; do
-    gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&status=$status"
-    [ "$MQ_ERR" = ok ] || enq_end 20 resume "jump snapshot unreadable (group-runs-$status-$(mq_status))"
-    runs=$(jq -cn --argjson a "$runs" --argjson b "$body" '$a + $b' 2>/dev/null) ||
-      enq_end 20 resume "jump snapshot unreadable (group-runs-$status-malformed)"
+# mq_unfinished_group_runs <out-var> <target>: the ci.yml merge_group runs of the
+# target's queue refs (decision 6's filter, mq_queue_run, any PR) in every unfinished
+# status (in_progress, queued, waiting, requested, pending; every page), unique by ID.
+# Shared by the jump snapshot and mq status. An entry without a field the filter reads
+# makes the list unreadable, never shorter: returns 1 with mq_read_detail
+# (group-runs-<status>-<http>, group-runs-<status>-malformed or group-runs-malformed).
+mq_unfinished_group_runs() {
+  local _ur_out=$1 _ur_runs='[]' _ur_body _ur_status _ur_r
+  printf -v "$_ur_out" '%s' ''
+  for _ur_status in in_progress queued waiting requested pending; do
+    gh_paginate _ur_body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&status=$_ur_status"
+    if [ "$MQ_ERR" != ok ]; then
+      mq_read_detail="group-runs-$_ur_status-$(mq_status)"
+      return 1
+    fi
+    if ! _ur_runs=$(jq -cn --argjson a "$_ur_runs" --argjson b "$_ur_body" '$a + $b' 2>/dev/null); then
+      mq_read_detail="group-runs-$_ur_status-malformed"
+      return 1
+    fi
   done
-  enq_snap=$(jq -cn --argjson e "$entries" --argjson r "$runs" --arg p "$MQ_CI_PATH" --arg t "$enq_target" \
-    --arg at "$(mq_iso)" "$MQ_ATTEMPT_DEFS"'
+  if ! _ur_r=$(jq -cn --argjson r "$_ur_runs" --arg p "$MQ_CI_PATH" --arg t "$2" "$MQ_ATTEMPT_DEFS"'
     if all($r[]; type == "object" and (.id | type) == "number" and (.path | type) == "string"
         and (.event | type) == "string" and (.head_sha | type) == "string" and (.head_branch | type) == "string")
-    then {taken_at: $at, entries: $e, runs: [$r[] | select(mq_queue_run($p; $t; "")) | {id, head_sha}] | unique_by(.id)}
-    else error("malformed") end' 2>/dev/null) || enq_end 20 resume "jump snapshot unreadable (group-runs-malformed)"
+    then [$r[] | select(mq_queue_run($p; $t; ""))] | unique_by(.id)
+    else error("malformed") end' 2>/dev/null); then
+    mq_read_detail='group-runs-malformed'
+    return 1
+  fi
+  printf -v "$_ur_out" '%s' "$_ur_r"
+}
+
+# The snapshot's runs (decision 6): mq_unfinished_group_runs of the target.
+enq_snapshot() {
+  local entries runs
+  enq_queue_entries entries || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
+  mq_unfinished_group_runs runs "$enq_target" || enq_end 20 resume "jump snapshot unreadable ($mq_read_detail)"
+  enq_snap=$(jq -cn --argjson e "$entries" --argjson r "$runs" --arg at "$(mq_iso)" \
+    '{taken_at: $at, entries: $e, runs: [$r[] | {id, head_sha}]}') || die 2 "enqueue: internal error: snapshot"
 }
 
 # Step 6: the final reads -------------------------------------------------------------------
@@ -3092,18 +3129,107 @@ wt_merged() {
   wt_finish 0 "merged: group $g landed on $wt_base; run $wt_run_id attempt 1 verified"
 }
 
+# Decision 10's reads, shared by wait (which ends on a verdict) and status (which reports
+# it); none writes anything. Each sets mq_verdict to ok, incomplete (a read failed or
+# lags: read again) or unverified (complete reads that fail: 13), and mq_verdict_detail.
+
+# mq_group_runs <out-var> <group> <target> <pr>: this PR's ci.yml merge_group runs on the
+# group commit (every page, MQ_WAIT_RUNS_JQ); returns 1 with mq_read_detail
+# (group-runs-<status> or group-runs-malformed) when unreadable.
+mq_group_runs() {
+  local _gr_body _gr_runs
+  printf -v "$1" '%s' ''
+  gh_paginate _gr_body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$2"
+  if [ "$MQ_ERR" != ok ]; then
+    mq_read_detail="group-runs-$(mq_status)"
+    return 1
+  fi
+  if ! _gr_runs=$(jq -c --arg s "$2" --arg p "$MQ_CI_PATH" --arg t "$3" --arg pr "$4" \
+    "$MQ_ATTEMPT_DEFS$MQ_WAIT_RUNS_JQ" <<<"$_gr_body" 2>/dev/null); then
+    mq_read_detail='group-runs-malformed'
+    return 1
+  fi
+  printf -v "$1" '%s' "$_gr_runs"
+}
+
+# mq_credit <run-id> <run-attempts> <merge-time>: the run is credited only when its
+# attempt 1 started before the merge and no later attempt started at or before it
+# (attempt-scoped records, in order; the first attempt after the merge ends the reads:
+# later attempts are later still).
+mq_credit() {
+  local id=$1 attempts=$2 mat=$3 k=1 body v started
+  mq_verdict=ok mq_verdict_detail=''
+  while [ "$k" -le "$attempts" ]; do
+    gh_call body api "repos/$mq_repo/actions/runs/$id/attempts/$k"
+    if [ "$MQ_ERR" != ok ]; then
+      mq_verdict=incomplete mq_verdict_detail="run-$id-attempt-$k-$(mq_status)"
+      return 0
+    fi
+    if ! v=$(jq -r --argjson id "$id" --argjson k "$k" --arg m "$mat" --arg iso "$MQ_ISO_RE" '
+      if type == "object" and .id == $id and .run_attempt == $k and (.run_started_at | type == "string" and test($iso))
+      then "\(if (.run_started_at | fromdate) < ($m | fromdate) then "before" else "after" end) \(.run_started_at)"
+      else error("malformed") end' <<<"$body" 2>/dev/null); then
+      mq_verdict=incomplete mq_verdict_detail="run-$id-attempt-$k-malformed"
+      return 0
+    fi
+    started=${v#* }
+    if [ "$k" = 1 ]; then
+      if [ "${v%% *}" != before ]; then
+        mq_verdict=unverified mq_verdict_detail="attempt 1 of run $id started $started, not before the merge at $mat"
+        return 0
+      fi
+    else
+      # Same second as the merge counts as before it: the order cannot be told.
+      if [ "${v%% *}" = before ] || [ "$started" = "$mat" ]; then
+        mq_verdict=unverified
+        mq_verdict_detail="attempt $k started $started (run $id), at or before the merge at $mat: the merge is not credited to one attempt"
+      fi
+      return 0
+    fi
+    k=$((k + 1))
+  done
+}
+
+# mq_evidence_check <run-id> <group> <pr> <target>: `mq evidence` on the credited attempt
+# 1, in-process (a subshell): 0 ok, 20 incomplete, 15 unverified; anything else is a
+# local tooling failure (exit 2).
+mq_evidence_check() {
+  local out rc
+  mq_capture out rc cmd_evidence "$1" --attempt 1 --expect-sha "$2" --expect-event merge_group \
+    --pr "$3" --base-ref "$4" --repo "$mq_repo"
+  case $rc in
+    0) mq_verdict=ok mq_verdict_detail='' ;;
+    20) mq_verdict=incomplete mq_verdict_detail="evidence: ${out%%$'\n'*}" ;;
+    15) mq_verdict=unverified mq_verdict_detail="evidence: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;/; /g; s/; $//')" ;;
+    *) die 2 "mq evidence failed (exit $rc)" ;;
+  esac
+}
+
+# mq_ancestry <landed> <target>: the landed SHA is reachable from the target (compare
+# <landed>...<target>: ahead or identical), never through a local checkout.
+mq_ancestry() {
+  local body st
+  gh_call body api "repos/$mq_repo/compare/$1...$2"
+  if [ "$MQ_ERR" != ok ]; then
+    mq_verdict=incomplete mq_verdict_detail="compare-$(mq_status)"
+    return 0
+  fi
+  st=$(jq -r '.status | strings' <<<"$body" 2>/dev/null) || st=''
+  case $st in
+    ahead | identical) mq_verdict=ok mq_verdict_detail='' ;;
+    '') mq_verdict=incomplete mq_verdict_detail=compare-malformed ;;
+    *) mq_verdict=unverified mq_verdict_detail="landed $1 is $st from $2, not reachable from the target" ;;
+  esac
+}
+mq_verdict=''
+mq_verdict_detail=''
+
 # wt_credit <group> <merge-time>: the credited attempt (decision 10). Sets wt_run_id;
 # returns 1 with wt_detail when a read is incomplete; ends with 13 when no single
 # attempt before the merge exists.
 wt_credit() {
-  local g=$1 mat=$2 body runs n id attempts url branch k started v
-  gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$g"
-  if [ "$MQ_ERR" != ok ]; then wt_detail="group-runs-$(mq_status)"; return 1; fi
-  if ! runs=$(jq -c --arg s "$g" --arg p "$MQ_CI_PATH" --arg t "$wt_base" --arg pr "$wt_pr" \
-    "$MQ_ATTEMPT_DEFS$MQ_WAIT_RUNS_JQ" <<<"$body" 2>/dev/null); then
-    wt_detail='group-runs-malformed'
-    return 1
-  fi
+  local g=$1 mat=$2 runs n id attempts url branch
+  mq_group_runs runs "$g" "$wt_base" "$wt_pr" || { wt_detail=$mq_read_detail; return 1; }
   n=$(jq length <<<"$runs")
   # A complete read without the run is confirmed once on the next poll (the list can
   # lag the merge); a second complete read without it is complete evidence failing: 13.
@@ -3116,64 +3242,32 @@ wt_credit() {
   [ "$n" = 1 ] || wt_finish 13 "$n ci.yml merge_group runs on group commit $g: $(jq -r 'map(.id | tostring) | join(" ")' <<<"$runs")"
   IFS=$'\x1f' read -r id attempts url branch <<<"$(jq -r '.[0] | [(.id | tostring), (.run_attempt | tostring),
     (.html_url // "" | strings), .head_branch] | join("\u001f")' <<<"$runs")"
-  k=1
-  while [ "$k" -le "$attempts" ]; do
-    gh_call body api "repos/$mq_repo/actions/runs/$id/attempts/$k"
-    if [ "$MQ_ERR" != ok ]; then wt_detail="run-$id-attempt-$k-$(mq_status)"; return 1; fi
-    if ! v=$(jq -r --argjson id "$id" --argjson k "$k" --arg m "$mat" --arg iso "$MQ_ISO_RE" '
-      if type == "object" and .id == $id and .run_attempt == $k and (.run_started_at | type == "string" and test($iso))
-      then "\(if (.run_started_at | fromdate) < ($m | fromdate) then "before" else "after" end) \(.run_started_at)"
-      else error("malformed") end' <<<"$body" 2>/dev/null); then
-      wt_detail="run-$id-attempt-$k-malformed"
-      return 1
-    fi
-    started=${v#* }
-    if [ "$k" = 1 ]; then
-      [ "${v%% *}" = before ] || wt_finish 13 "attempt 1 of run $id started $started, not before the merge at $mat"
-    else
-      # Same second as the merge counts as before it: the order cannot be told.
-      if [ "${v%% *}" = before ] || [ "$started" = "$mat" ]; then
-        wt_finish 13 "attempt $k started $started (run $id), at or before the merge at $mat: the merge is not credited to one attempt"
-      fi
-      break
-    fi
-    k=$((k + 1))
-  done
+  mq_credit "$id" "$attempts" "$mat"
+  case $mq_verdict in
+    incomplete) wt_detail=$mq_verdict_detail; return 1 ;;
+    unverified) wt_finish 13 "$mq_verdict_detail" ;;
+  esac
   wt_run_id=$id
   # shellcheck disable=SC2016 # a jq program
   wt_update '.run_id = ($id | tonumber) | .run_attempt = 1 | .run_url = (if $u == "" then null else $u end)
     | .group_base = $b' --arg id "$id" --arg u "$url" --arg b "${branch##*-}"
 }
 
-# wt_evidence <group>: `mq evidence` on the credited attempt, in-process (a subshell).
+# wt_evidence <group>: `mq evidence` on the credited attempt (mq_evidence_check).
 wt_evidence() {
-  local out rc
-  mq_capture out rc cmd_evidence "$wt_run_id" --attempt 1 --expect-sha "$1" --expect-event merge_group \
-    --pr "$wt_pr" --base-ref "$wt_base" --repo "$mq_repo"
-  case $rc in
-    0) return 0 ;;
-    20)
-      wt_detail="evidence: ${out%%$'\n'*}"
-      return 1
-      ;;
-    15) wt_finish 13 "evidence: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;/; /g; s/; $//')" ;;
-    *) die 2 "wait: mq evidence failed (exit $rc)" ;;
+  mq_evidence_check "$wt_run_id" "$1" "$wt_pr" "$wt_base"
+  case $mq_verdict in
+    incomplete) wt_detail=$mq_verdict_detail; return 1 ;;
+    unverified) wt_finish 13 "$mq_verdict_detail" ;;
   esac
 }
 
-# wt_ancestry <landed>: the landed SHA is reachable from the target (compare).
+# wt_ancestry <landed>: the landed SHA is reachable from the target (mq_ancestry).
 wt_ancestry() {
-  local body st
-  gh_call body api "repos/$mq_repo/compare/$1...$wt_base"
-  if [ "$MQ_ERR" != ok ]; then wt_detail="compare-$(mq_status)"; return 1; fi
-  st=$(jq -r '.status | strings' <<<"$body" 2>/dev/null) || st=''
-  case $st in
-    ahead | identical) return 0 ;;
-    '')
-      wt_detail=compare-malformed
-      return 1
-      ;;
-    *) wt_finish 13 "landed $1 is $st from $wt_base, not reachable from the target" ;;
+  mq_ancestry "$1" "$wt_base"
+  case $mq_verdict in
+    incomplete) wt_detail=$mq_verdict_detail; return 1 ;;
+    unverified) wt_finish 13 "$mq_verdict_detail" ;;
   esac
 }
 
@@ -3344,8 +3438,509 @@ cmd_wait() {
   wt_loop
 }
 
+# --- status -----------------------------------------------------------------------------
+# mq status [--repo OWNER/NAME]
+# mq status --attempt HANDLE [--repo OWNER/NAME]
+# Read-only: it never cancels, never sends, and writes no state, receipt or result file.
+# Exits: 0 the report printed; 20 unreadable (stdout empty, the read on stderr); 2 usage.
+# Any failed, partial or malformed read that the report rests on, 403 included (R11), is
+# unreadable: never a partial report presented as complete.
+#
+# The queue report, for the default branch (repos/{r}), on stdout, fields separated by
+# one space, - for null:
+#   position pr entry state head group                    the header
+#   <position> <pr> <entry id> <state> <pr head> <group commit>   one line per live entry, by position
+#   class run pr group url detail                         the active runs' header
+#   <matched|orphan|unresolved> <run id> <pr> <head_sha> <url> <detail...>   one line per run
+# Reads, each to its last page: the queue's entries (GraphQL mergeQueue(branch:); a branch
+# without a merge queue has none), the ci.yml merge_group runs of that branch's queue refs
+# in every unfinished status (mq_unfinished_group_runs), and the history of each PR with
+# a run no live entry matches; receipts on this host are read, never written.
+# Classification (decision 6), by run and entry, never by ref state:
+#   matched     the run's head_sha is the non-null headCommit of a live entry of the PR in
+#               the run's ref.
+#   orphan      not matched, and (a) its attempt ended unmerged: the one removal naming the
+#               run's commit as beforeCommit (and no MergedEvent naming that commit) is failure,
+#               withdrawn or closed (mq_removal_class), or a receipt on this host recorded
+#               the commit for an attempt whose ending (MQ_WAIT_JQ, wait's attribution) is
+#               one of those; or (b) a receipt on this host recorded the entry on the run's
+#               commit and later on another non-null commit (its group_commits, then the
+#               entry's live headCommit).
+#   unresolved  anything else. Only orphans are offered to the owner for cancellation.
+#
+# --attempt HANDLE prints only the attempt's status JSON, one line, with exactly these
+# keys in this order (source in brackets):
+#   v, handle, op [handle], recovery, pr, certified_head, entry, enqueued_at [handle],
+#   assessed_base [this host's intent-<op>.json, else null], position, state [the live
+#   entry], group_base, group_sha, run_id, run_attempt, run_url, lanes, landed_sha,
+#   outcome [GitHub], unavailable.
+# The handle is validated before any path or remote call (exit 2). The entry is read with
+# its PR (wait's MQ_WAIT_QUERY); a gone entry's ending comes from the history (every page)
+# by wait's attribution (MQ_WAIT_JQ, with this host's receipt's group_commits when there
+# is one). Either read failing: 20. Then, read-only:
+#   live        state, position; group_sha the entry's headCommit; outcome null, or
+#               superseded when the PR head moved (wait's 12).
+#   ended       group_sha the removal's beforeCommit; outcome removed, withdrawn or closed
+#               by decision 3's table; merged only when wait would verify it (decision
+#               10: merged event, landed SHA = group commit, one ci.yml run on it whose
+#               attempt 1 alone started before the merge, mq evidence on attempt 1, and
+#               compare <landed>...<base> ahead or identical, never the local checkout),
+#               merged-unverified when complete reads fail that; an unknown removal
+#               leaves outcome null.
+#   unresolved  outcome null (superseded when the PR head moved); the GitHub fields null.
+#   group_base  the group commit's single parent (commits API); for a failed attempt the
+#               same read on its beforeCommit.
+#   run_*       this PR's one ci.yml merge_group run on the group commit (none: null);
+#               run_attempt 1 for a credited merge, else the run's latest attempt; lanes
+#               {job name: conclusion} of that attempt (every page).
+# A receipt that recorded an outcome keeps it (decision 3). unavailable lists, in key
+# order, the keys that are null because their source could not be read or attributed:
+# no intent on this host (assessed_base); an unreadable or ambiguous group base, runs or
+# jobs read; an outcome that cannot be told yet (recovery resume: read again) or at all
+# (recovery escalate: the owner). An unreadable base never erases a proven removal.
+# recovery: as wait maps an outcome (merged and closed none; removed and superseded
+# new-op; withdrawn and merged-unverified escalate); a live attempt none.
+MQ_STATUS_KEYS='v handle op recovery pr certified_head entry enqueued_at assessed_base position state group_base group_sha run_id run_attempt run_url lanes landed_sha outcome unavailable'
+
+# The queue's entries (MQ_QUEUE_QUERY nodes), validated, by position: an entry without a
+# field the report reads makes the queue unreadable.
+IFS= read -r -d '' MQ_STATUS_ENTRIES_JQ <<'JQ' || true
+def sha: type == "string" and test("^[0-9a-f]{40}$");
+def word: type == "string" and test("^[^\\s]+$");
+if type == "array" and all(.[]; type == "object" and (.id | word) and (.state | word)
+    and (.position == null or (.position | type) == "number") and (.enqueuedAt | type) == "string"
+    and (.pullRequest | type) == "object" and (.pullRequest.number | type) == "number"
+    and (.pullRequest.headRefOid | sha)
+    and (.headCommit == null or (.headCommit.oid | sha)) and (.baseCommit == null or (.baseCommit.oid | sha)))
+then map({id, state, position, enqueued_at: .enqueuedAt, pr: .pullRequest.number, head: .pullRequest.headRefOid,
+    group: .headCommit.oid?, base: .baseCommit.oid?}) | sort_by((.position == null), .position)
+else error("malformed") end
+JQ
+
+# Decision 6's classification. Arguments: $entries (MQ_STATUS_ENTRIES_JQ), $runs
+# (mq_unfinished_group_runs), $tls ({"<pr>": history nodes} for every PR with an unmatched
+# run) and $proofs ([{pr, entry, commits, unmerged, ending}] from this host's receipts).
+# Prefix MQ_ATTEMPT_DEFS. Output: [{class, id, pr, sha, url, detail}].
+IFS= read -r -d '' MQ_STATUS_CLASSIFY_JQ <<'JQ' || true
+def st_run_pr: .head_branch | capture("/pr-(?<n>[0-9]+)-[0-9a-f]{40}$").n | tonumber;
+# The ending of the one removal naming $c as its beforeCommit (null when none or more
+# than one); a MergedEvent naming $c makes it merged whatever the removal says.
+def st_commit_owner($c):
+  . as $all
+  | [to_entries[] | select(.value.__typename == "RemovedFromMergeQueueEvent" and .value.beforeCommit.oid? == $c)] as $r
+  | if ($r | length) != 1 then null
+    else $r[0] as $e
+      | {reason: ($e.value.reason // "null"), actor: ($e.value.actor.login? // "unknown"), at: $e.value.createdAt}
+      | .class = (if any($all[]; .__typename == "MergedEvent" and .commit.oid? == $c) then "merged"
+          else mq_removal_class($all | mq_closed_before($e.key)) end) end;
+def st_unmerged: . == "failure" or . == "withdrawn" or . == "closed";
+[$runs[] | st_run_pr as $n | .head_sha as $c
+ | ([$entries[] | select(.pr == $n and .group == $c)][0]) as $m
+ | (($tls[$n | tostring] // []) | st_commit_owner($c)) as $o
+ | ([$proofs[] | select(.pr == $n) | . as $p
+     | ([$entries[] | select(.id == $p.entry) | .group | strings][0]) as $live
+     | ($p.commits + (if $live != null and ($p.commits | last) != $live then [$live] else [] end)) as $cs
+     | if ($cs[0:-1] | any(.[]; . == $c)) then "entry \($p.entry) was read on \($c), later on \($cs | last) (decision 6 (b))"
+       elif $p.unmerged and ($p.commits | any(.[]; . == $c)) then "entry \($p.entry) ended unmerged: \($p.ending) (decision 6 (a))"
+       else empty end][0]) as $q
+ | {id, pr: $n, sha: $c, url: ((.html_url | strings) // null)}
+   + if $m != null then {class: "matched", detail: "entry \($m.id)"}
+     elif $o != null and ($o.class | st_unmerged) then
+       {class: "orphan", detail: "its attempt ended unmerged: \($o.reason) by \($o.actor) at \($o.at) (decision 6 (a))"}
+     elif $q != null then {class: "orphan", detail: $q}
+     elif $o != null then {class: "unresolved", detail: "removal \($o.reason) by \($o.actor) at \($o.at) is not a proven unmerged end"}
+     else {class: "unresolved", detail: "no live entry runs on it and no proof its attempt ended unmerged or was rebuilt"} end]
+| sort_by(.pr, .id)
+JQ
+
+st_note() { printf 'mq: status: %s\n' "$*" >&2; }
+# st_unreadable <what>: exit 20, nothing on stdout.
+st_unreadable() {
+  st_note "unreadable: $*"
+  exit 20
+}
+st_on_exit() {
+  local rc=$?
+  if [ -n "$mq_tmp" ]; then rm -rf "$mq_tmp"; fi
+  return "$rc"
+}
+
+# st_timeline <out-var> <pr>: the PR's history (MQ_HISTORY_QUERY, every page), or exit 20.
+st_timeline() {
+  local _st_tl
+  gql_nodes _st_tl '.data.repository.pullRequest.timelineItems' -f "query=$MQ_HISTORY_QUERY" \
+    -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -F "number=$2"
+  [ "$MQ_ERR" = ok ] || st_unreadable "timeline of pr $2 ($(mq_status))"
+  jq -e "$MQ_READY_DEFS"' mq_timeline_ok' >/dev/null 2>&1 <<<"$_st_tl" || st_unreadable "timeline of pr $2 (malformed)"
+  printf -v "$1" '%s' "$_st_tl"
+}
+
+# st_receipt_commits <file>: the receipt's group_commits as a JSON array; fails when the
+# receipt is not one.
+st_receipt_commits() {
+  jq -c --arg h "${2:-}" 'if type == "object" and (.handle | type) == "string" and ($h == "" or .handle == $h)
+    and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("^[0-9a-f]{40}$")))
+    then (.group_commits // []) else error("receipt") end' "$1" 2>/dev/null
+}
+
+# st_proofs <pr> <timeline> <target>: decision 6 proofs from this host's receipts of the
+# PR's attempts on the target (read-only), appended to st_proofs_json.
+st_proofs() {
+  local pr=$1 tl=$2 target=$3 root digest f commits ending class
+  root=$(mq_state_root)
+  digest=$(mq_sha256_text "$mq_repo")
+  for f in "$root/$digest/$pr"/*/receipt-*.json; do
+    [ -f "$f" ] || continue
+    if ! commits=$(st_receipt_commits "$f") || ! mq_handle_parse "$(jq -r .handle "$f")"; then
+      st_note "skipping ${f##*/}: not a receipt"
+      continue
+    fi
+    if [ "$mqh_repo" != "$mq_repo" ] || [ "$mqh_pr" != "$pr" ] || [ "$mqh_base" != "$target" ]; then continue; fi
+    [ "$commits" != '[]' ] || continue
+    ending=$(jq -r --arg s "$mqh_head" --argjson commits "$commits" --arg at "$mqh_enqueued_at" \
+      "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"' | if .kind == "ended" then "\(.class)\u001f\(.reason) by \(.actor) at \(.at)" else "unresolved\u001f" end' \
+      <<<"$tl") || die 2 "status: internal error: the attempt's ending"
+    class=${ending%%$'\x1f'*}
+    st_proofs_json=$(jq -cn --argjson a "$st_proofs_json" --argjson pr "$pr" --arg e "$mqh_entry" --argjson c "$commits" \
+      --arg class "$class" --arg ending "${ending#*$'\x1f'}" \
+      '$a + [{pr: $pr, entry: $e, commits: $c, ending: $ending,
+        unmerged: ($class == "failure" or $class == "withdrawn" or $class == "closed")}]')
+  done
+}
+
+# st_queue: the queue report.
+st_queue() {
+  local body target nodes entries runs prs pr tl tls='{}' rows
+  st_proofs_json='[]'
+  gh_call body api "repos/$mq_repo"
+  [ "$MQ_ERR" = ok ] || st_unreadable "repository ($(mq_status))"
+  target=$(jq -r '.default_branch | strings' <<<"$body" 2>/dev/null) || target=''
+  [ -n "$target" ] || st_unreadable 'repository (no default_branch)'
+  gql_nodes nodes '.data.repository | if type == "object" then . else error("repository") end
+    | (.mergeQueue // {entries: {nodes: [], pageInfo: {hasNextPage: false}}}) | .entries' \
+    -f "query=$MQ_QUEUE_QUERY" -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -f "branch=$target"
+  [ "$MQ_ERR" = ok ] || st_unreadable "queue of $target ($(mq_status))"
+  entries=$(jq -c "$MQ_STATUS_ENTRIES_JQ" <<<"$nodes" 2>/dev/null) || st_unreadable "queue of $target (malformed)"
+  mq_unfinished_group_runs runs "$target" || st_unreadable "merge_group runs ($mq_read_detail)"
+  # The PRs with a run no live entry matches: their history, and this host's receipts.
+  prs=$(jq -r --argjson e "$entries" '[.[] | (.head_branch | capture("/pr-(?<n>[0-9]+)-").n | tonumber) as $n
+    | .head_sha as $c | select(any($e[]; .pr == $n and .group == $c) | not) | $n] | unique | .[]' <<<"$runs") ||
+    die 2 "status: internal error: unmatched runs"
+  for pr in $prs; do
+    st_timeline tl "$pr"
+    tls=$(jq -cn --argjson a "$tls" --arg pr "$pr" --argjson tl "$tl" '$a + {($pr): $tl}')
+    st_proofs "$pr" "$tl" "$target"
+  done
+  rows=$(jq -cn --argjson entries "$entries" --argjson runs "$runs" --argjson tls "$tls" --argjson proofs "$st_proofs_json" \
+    "$MQ_ATTEMPT_DEFS$MQ_STATUS_CLASSIFY_JQ") || die 2 "status: internal error: classification"
+  jq -rn --argjson entries "$entries" --argjson rows "$rows" '
+    "position pr entry state head group",
+    ($entries[] | "\(.position // "-") \(.pr) \(.id) \(.state) \(.head) \(.group // "-")"),
+    "class run pr group url detail",
+    ($rows[] | "\(.class) \(.id) \(.pr) \(.sha) \(.url // "-") \(.detail)")'
+}
+
+# The attempt's fields, as JSON texts (null until read).
+st_reset() {
+  sv_assessed_base=null sv_position=null sv_state=null sv_group_base=null sv_group_sha=null sv_run_id=null
+  sv_run_attempt=null sv_run_url=null sv_lanes=null sv_landed_sha=null
+  st_outcome_word='' st_recovery='' st_unav=''
+}
+st_str() { if [ -z "$2" ]; then printf -v "$1" null; else printf -v "$1" '%s' "$(jq -cn --arg v "$2" '$v')"; fi; }
+st_unavail() { st_unav="$st_unav $*"; }
+st_outcome() { st_outcome_word=$1; st_note "$2"; }
+# st_untold <resume|escalate> <detail>: outcome null and unavailable.
+st_untold() {
+  st_recovery=$1
+  st_unavail outcome
+  st_note "outcome not known: $2"
+}
+
+# st_group_base <group>: the group commit's single parent (decision 10).
+st_group_base() {
+  local body p
+  [ -n "$1" ] || return 0
+  gh_call body api "repos/$mq_repo/commits/$1"
+  if [ "$MQ_ERR" != ok ]; then
+    st_unavail group_base
+    st_note "group base of $1 unreadable (commit-$(mq_status))"
+    return 0
+  fi
+  p=$(jq -r 'if type == "object" and (.parents | type) == "array" and (.parents | length) == 1
+      and (.parents[0].sha | type == "string" and test("^[0-9a-f]{40}$")) then .parents[0].sha
+    elif type == "object" and (.parents | type) == "array" then "parents \(.parents | length)" else error("malformed") end' \
+    <<<"$body" 2>/dev/null) || p='malformed'
+  case $p in
+    parents* | malformed)
+      st_unavail group_base
+      st_note "group base of $1 not one parent ($p)"
+      ;;
+    *) st_str sv_group_base "$p" ;;
+  esac
+}
+
+# st_report_run <run-json> <attempt>: run_id, run_url, run_attempt and that attempt's lanes.
+st_report_run() {
+  local id url jl
+  id=$(jq -r '.id' <<<"$1")
+  url=$(jq -r '.html_url | strings' <<<"$1") || url=''
+  sv_run_id=$id sv_run_attempt=$2
+  st_str sv_run_url "$url"
+  gh_paginate jl .jobs "repos/$mq_repo/actions/runs/$id/attempts/$2/jobs"
+  if [ "$MQ_ERR" != ok ]; then
+    st_unavail lanes
+    st_note "lanes of run $id attempt $2 unreadable (jobs-$(mq_status))"
+    return 0
+  fi
+  sv_lanes=$(jq -c 'if all(.[]; type == "object" and (.name | type) == "string"
+      and (.conclusion == null or (.conclusion | type) == "string"))
+    then map({key: .name, value: .conclusion}) | from_entries else error("malformed") end' <<<"$jl" 2>/dev/null) || {
+    sv_lanes=null
+    st_unavail lanes
+    st_note "lanes of run $id attempt $2 unreadable (jobs-malformed)"
+  }
+}
+
+# st_runs <group>: this PR's one ci.yml merge_group run on the group commit, at its latest
+# attempt. Sets st_run (the run's JSON) when there is exactly one.
+st_runs() {
+  local runs n
+  st_run=''
+  [ -n "$1" ] || return 0
+  if ! mq_group_runs runs "$1" "$st_base" "$st_pr"; then
+    st_unavail run_id run_attempt run_url lanes
+    st_note "runs on $1 unreadable ($mq_read_detail)"
+    return 0
+  fi
+  n=$(jq length <<<"$runs")
+  case $n in
+    0) ;;
+    1) st_run=$(jq -c '.[0]' <<<"$runs") ;;
+    *)
+      st_unavail run_id run_attempt run_url lanes
+      st_note "$n ci.yml merge_group runs on $1: $(jq -r 'map(.id | tostring) | join(" ")' <<<"$runs")"
+      ;;
+  esac
+}
+st_runs_latest() {
+  st_runs "$1"
+  if [ -n "$st_run" ]; then st_report_run "$st_run" "$(jq -r .run_attempt <<<"$st_run")"; fi
+}
+
+# st_merged <group> <merged-event commit> <merged-event time>: wait's step 5, read-only.
+st_merged() {
+  local g=$1 m=$2 mat=$3
+  if [ -z "$g" ]; then
+    st_outcome merged-unverified "merged without a group commit"
+    return 0
+  fi
+  st_group_base "$g"
+  if [ -z "$m" ]; then st_untold resume "merged removal without a merged event yet"; st_runs_latest "$g"; return 0; fi
+  if [ "$m" != "$g" ]; then
+    st_outcome merged-unverified "merged event names $m, the attempt's group commit is $g"
+    st_runs_latest "$g"
+    return 0
+  fi
+  if [ "$wt_p_state" != MERGED ] || [ -z "$wt_p_merge" ]; then
+    st_untold resume "pr $st_pr not yet read as merged (state $wt_p_state)"
+    st_runs_latest "$g"
+    return 0
+  fi
+  st_str sv_landed_sha "$wt_p_merge"
+  if [ "$wt_p_merge" != "$g" ]; then
+    st_outcome merged-unverified "group sha $g differs from landed $wt_p_merge"
+    st_runs_latest "$g"
+    return 0
+  fi
+  st_runs "$g"
+  if [ -z "$st_run" ]; then
+    case " $st_unav " in
+      *' run_id '*) st_untold resume "the runs on the group commit are unreadable or ambiguous" ;;
+      *) st_untold resume "no ci.yml merge_group run on group commit $g is listed" ;;
+    esac
+    return 0
+  fi
+  mq_credit "$(jq -r .id <<<"$st_run")" "$(jq -r .run_attempt <<<"$st_run")" "$mat"
+  case $mq_verdict in
+    incomplete | unverified)
+      st_report_run "$st_run" "$(jq -r .run_attempt <<<"$st_run")"
+      if [ "$mq_verdict" = incomplete ]; then
+        st_untold resume "$mq_verdict_detail"
+      else
+        st_outcome merged-unverified "$mq_verdict_detail"
+      fi
+      return 0
+      ;;
+  esac
+  st_report_run "$st_run" 1
+  mq_evidence_check "$(jq -r .id <<<"$st_run")" "$g" "$st_pr" "$st_base"
+  if [ "$mq_verdict" = ok ]; then mq_ancestry "$wt_p_merge" "$st_base"; fi
+  case $mq_verdict in
+    ok) st_outcome merged "merged: group $g landed on $st_base; run $(jq -r .id <<<"$st_run") attempt 1 verified" ;;
+    incomplete) st_untold resume "$mq_verdict_detail" ;;
+    *) st_outcome merged-unverified "$mq_verdict_detail" ;;
+  esac
+}
+
+# st_attempt <handle>: the status JSON of one attempt.
+st_attempt() {
+  local handle=$1 dir receipt intent recorded='' commits='[]' tl r f class reason actor before at how mcommit mat why
+  local permanent exitc json
+  st_reset
+  mq_repo=$mqh_repo st_base=$mqh_base st_pr=$mqh_pr st_head=$mqh_head st_entry=$mqh_entry st_at=$mqh_enqueued_at
+  st_op=$mqh_op
+  # This host's state, read only: the intent (assessed_base) and the receipt (recorded
+  # group commits and outcome).
+  mq_state_dir dir "$mq_repo" "$st_pr" "$st_head"
+  intent="$dir/intent-$st_op.json"
+  if [ -f "$intent" ] && r=$(jq -r --arg op "$st_op" --arg repo "$mq_repo" --argjson pr "$st_pr" --arg head "$st_head" '
+      if type == "object" and .op == $op and .repo == $repo and .pr == $pr and .head == $head
+        and (.assessed_base | type == "string" and test("^[0-9a-f]{40}$")) then .assessed_base else error("intent") end' \
+    "$intent" 2>/dev/null); then
+    st_str sv_assessed_base "$r"
+  else
+    if [ -f "$intent" ]; then st_note "skipping ${intent##*/}: not this attempt's intent"; fi
+    st_unavail assessed_base
+  fi
+  receipt=$(mq_receipt_path "$dir" "$handle")
+  if [ -f "$receipt" ]; then
+    if commits=$(st_receipt_commits "$receipt" "$handle") &&
+      recorded=$(jq -r '.outcome // "" | strings' "$receipt" 2>/dev/null); then
+      case $recorded in
+        '' | merged | removed | closed | superseded | merged-unverified | withdrawn) ;;
+        *) recorded='' ;;
+      esac
+    else
+      st_note "skipping ${receipt##*/}: not a receipt of this handle"
+      commits='[]' recorded=''
+    fi
+  fi
+
+  # The entry and its PR (wait's read).
+  wt_pr=$st_pr wt_entry=$st_entry
+  wt_read || st_unreadable "entry $st_entry ($mq_read_detail)"
+  case $wt_kind in
+    foreign)
+      st_unavail group_base group_sha run_id run_attempt run_url lanes landed_sha
+      st_untold escalate "entry $st_entry belongs to another pull request than $st_pr"
+      ;;
+    live)
+      st_str sv_state "$wt_e_state"
+      if [ -n "$wt_e_pos" ]; then sv_position=$wt_e_pos; fi
+      st_str sv_group_sha "$wt_e_commit"
+      if [ "$wt_p_head" != "$st_head" ]; then
+        st_outcome superseded "head pushed: pr $st_pr head is $wt_p_head, the attempt's is $st_head (entry $st_entry still live)"
+      fi
+      st_group_base "$wt_e_commit"
+      st_runs_latest "$wt_e_commit"
+      ;;
+    *)
+      st_timeline tl "$st_pr"
+      r=$(jq -r --arg s "$st_head" --argjson commits "$commits" --arg at "$st_at" "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"'
+        | [.kind, (.class // ""), (.reason // ""), (.actor // ""), (.before // ""), (.at // ""), (.how // ""),
+           (.merge_commit // ""), (.merge_at // ""), (.why // ""), (.permanent // false | tostring)] | join("\u001f")' \
+        <<<"$tl") || die 2 "status: internal error: the attempt's ending"
+      IFS=$'\x1f' read -r f class reason actor before at how mcommit mat why permanent <<<"$r"
+      if [ "$f" = unresolved ]; then
+        st_unavail group_base group_sha run_id run_attempt run_url lanes landed_sha
+        if [ "$wt_p_head" != "$st_head" ]; then
+          st_outcome superseded "head pushed: pr $st_pr head is $wt_p_head, the attempt's is $st_head (entry $st_entry ended: $why)"
+        elif [ "$permanent" = true ]; then
+          st_untold escalate "the attempt cannot be identified: $why"
+        else
+          st_untold resume "$why"
+        fi
+      else
+        st_str sv_group_sha "$before"
+        case $class in
+          failure) st_outcome removed "removed: $reason by $actor at $at ($how)" ;;
+          withdrawn) st_outcome withdrawn "withdrawn: $reason by $actor at $at ($how)" ;;
+          closed) st_outcome closed "closed: $reason by $actor at $at ($how), the pull request closed" ;;
+          merged) st_merged "$before" "$mcommit" "$mat" ;;
+          *) st_untold escalate "removal $reason by $actor at $at ($how) has no known outcome" ;;
+        esac
+        if [ "$class" != merged ]; then
+          st_group_base "$before"
+          st_runs_latest "$before"
+        fi
+      fi
+      ;;
+  esac
+
+  # A recorded outcome is kept (decision 3).
+  if [ -n "$recorded" ]; then
+    if [ "$recorded" != "$st_outcome_word" ]; then
+      st_note "the receipt recorded $recorded (the reads now give ${st_outcome_word:-no outcome}); the recorded outcome is kept"
+    fi
+    st_outcome_word=$recorded st_recovery=''
+    st_unav=${st_unav// outcome/}
+  fi
+  if [ -n "$st_outcome_word" ]; then
+    exitc=$(wt_exit_of "$st_outcome_word")
+    st_recovery=$(wt_recovery "$exitc")
+  fi
+  json=$(jq -cn --arg handle "$handle" --arg op "$st_op" --arg recovery "${st_recovery:-none}" --argjson pr "$st_pr" \
+    --arg head "$st_head" --arg entry "$st_entry" --arg at "$st_at" --argjson assessed "$sv_assessed_base" \
+    --argjson position "$sv_position" --argjson state "$sv_state" --argjson gbase "$sv_group_base" \
+    --argjson gsha "$sv_group_sha" --argjson run_id "$sv_run_id" --argjson run_attempt "$sv_run_attempt" \
+    --argjson run_url "$sv_run_url" --argjson lanes "$sv_lanes" --argjson landed "$sv_landed_sha" \
+    --arg outcome "$st_outcome_word" --arg unav "$st_unav" --arg keys "$MQ_STATUS_KEYS" '
+    ($unav | split(" ") | map(select(. != ""))) as $u
+    | {v: 1, handle: $handle, op: $op, recovery: $recovery, pr: $pr, certified_head: $head, entry: $entry,
+       enqueued_at: $at, assessed_base: $assessed, position: $position, state: $state, group_base: $gbase,
+       group_sha: $gsha, run_id: $run_id, run_attempt: $run_attempt, run_url: $run_url, lanes: $lanes,
+       landed_sha: $landed, outcome: (if $outcome == "" then null else $outcome end)}
+    | reduce $u[] as $k (.; .[$k] = null)
+    | .unavailable = [$keys | split(" ")[] | select(. as $k | $u | index($k))]') ||
+    die 2 "status: internal error: the status JSON"
+  printf '%s\n' "$json"
+}
+
+cmd_status() {
+  local repo_flag='' handle='' have_attempt=0 opt val
+  mq_tmp=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --repo=* | --attempt=*)
+        opt=${1%%=*} val=${1#*=}
+        shift
+        set -- "$opt" "$val" "$@"
+        ;;
+    esac
+    case $1 in
+      --repo)
+        [ $# -ge 2 ] || die 2 "status: --repo needs a value"
+        [ -z "$repo_flag" ] || die 2 "status: --repo given twice"
+        repo_flag=$2
+        [ -n "$repo_flag" ] || die 2 "status: --repo needs a value"
+        shift 2
+        ;;
+      --attempt)
+        [ $# -ge 2 ] || die 2 "status: --attempt needs a handle"
+        [ "$have_attempt" = 0 ] || die 2 "status: --attempt given twice"
+        handle=$2 have_attempt=1
+        shift 2
+        ;;
+      -*) die 2 "status: unknown option $1" ;;
+      *) die 2 "status: unexpected argument $1" ;;
+    esac
+  done
+  if [ "$have_attempt" = 1 ]; then
+    mq_handle_parse "$handle" || die 2 "status: --attempt: $mqh_error"
+    if [ -n "$repo_flag" ] && [ "${repo_flag%.git}" != "$mqh_repo" ]; then
+      die 2 "status: --repo $repo_flag is not the handle's repository $mqh_repo"
+    fi
+    require_tools yq
+  else
+    resolve_repo mq_repo "$repo_flag"
+  fi
+  mq_load_ciq
+  trap st_on_exit EXIT
+  mq_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "status: cannot create a temporary directory"
+  if [ "$have_attempt" = 1 ]; then st_attempt "$handle"; else st_queue; fi
+}
+
 # --- commands ---------------------------------------------------------------------
-cmd_status() { die 2 "status: not implemented"; }
 
 main() {
   # gh would follow these to another repository or host; mq names both itself.

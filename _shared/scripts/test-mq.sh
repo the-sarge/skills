@@ -312,7 +312,6 @@ run_scenario usage_help 0 '^usage: mq ' -- --help
 run_scenario usage_help_short 0 '^usage: mq ' -- -h
 run_scenario usage_help_word 0 '^usage: mq ' -- help
 run_scenario usage_subcommand_help 0 '^usage: mq ' -- enqueue --help
-run_scenario -e "^mq: status: not implemented" stub_status 2 '^$' -- status
 
 # --- required tools -----------------------------------------------------------------
 # mq runs by absolute $BASH, so a PATH of one directory is enough to hide a tool.
@@ -3204,6 +3203,390 @@ scenario_run -e 'receipt' 2 '^$' -- wait "$W_HANDLE" --result result.json
 scenario_end
 assert_calls wait_tooling_failure_2/receipt-corrupt '^gh ' 0
 qresult wait_tooling_failure_2/receipt-corrupt '.exit == 2 and .outcome == "error"'
+
+# --- mq status ----------------------------------------------------------------------------
+# Read-only. The queue report's world is generated at test time in $t/mode/<name>/ from the
+# mode repository (repo.json: o/r, default branch main), the enqueue queue page
+# (testdata/mq/enqueue/queue.json, snapshots.jsonl shape, given the fields status reads:
+# enqueuedAt, baseCommit and the PR's headRefOid) and the evidence run record as the runs
+# list's entries (a ci.yml merge_group run on gh-readonly-queue/main/pr-<N>-1111…). The
+# entries: PR 3 built on 7bcf… (W_X), PR 4 not built; no runs. The attempt report's world
+# is wait's (wnew: PR 7, entry MQE_…wai, group commit cccc… = W_G), its reads keyed the
+# same way, plus the group base (commits/cccc…, single parent 1111…) and the lanes (the
+# attempt's jobs). Every read is one keyed line, so a skipped read is an unconsumed line
+# and an extra one (a cancel included) an unexpected call.
+S_RUNS="actions/runs?event=merge_group&status"
+S_HEAD3=3030303030303030303030303030303030303030
+S_HEAD4=4040404040404040404040404040404040404040
+S_ENTRY3=MQE_lQDOWO_DNs8AAAABV8T_B84ABiW_zgTLETE
+S_ENTRY4=MQE_lQDOWO_DNs8AAAABV8UChM4ABiW_zgTLEdU
+S_URL=https://github.com/o/r/actions/runs
+S_HDR='^position pr entry state head group$'
+S_RHDR='^class run pr group url detail$'
+skey() { # <key>: the standard glob TAB response of one read
+  case $1 in
+    repo) printf 'api repos/o/r\trepo.json' ;;
+    queue) printf 'api graphql *mergeQueue(branch*-f branch=main\tqueue.json' ;;
+    in_progress | queued | waiting | requested | pending)
+      printf 'api repos/o/r/%s=%s&per_page=100&page=1\tmg-%s.json' "$S_RUNS" "$1" "$1"
+      ;;
+    gcommit) printf 'api repos/o/r/commits/%s\tcommit-head.json' "$W_G" ;;
+    jobs) printf 'api repos/o/r/actions/runs/%s/attempts/1/jobs?per_page=100&page=1\tlanes.json' "$E_RUN" ;;
+    *) wkey "$1" ;;
+  esac
+}
+sk() { printf '%s\t%s\n' "$2" "$(skey "$3")" >>"$(mdir "$1")/keys"; } # <name> <label> <key>
+# srun_obj <id> <pr> <sha> <status>: one runs-list entry (jq object text).
+srun_obj() {
+  jq -c --argjson id "$1" --arg pr "$2" --arg s "$3" --arg st "$4" --arg url "$S_URL/$1" \
+    '.id = $id | .head_sha = $s | .head_branch = "gh-readonly-queue/main/pr-\($pr)-1111111111111111111111111111111111111111"
+     | .status = $st | .conclusion = null | .html_url = $url' "$eb/run.json"
+}
+# sadd_run <name> <status> <id> <pr> <sha>: a run in that status's list.
+sadd_run() { mjq "$1" "mg-$2.json" ".workflow_runs += [$(srun_obj "$3" "$4" "$5" "$2")] | .total_count += 1"; }
+# snew <name>: the queue world (no runs), reads: repository, queue, the five run lists.
+snew() {
+  local n=$1 d s
+  d=$(mdir "$n")
+  [ ! -e "$d" ] || harness_bug "snew: duplicate scenario $n"
+  mkdir -p "$d"
+  : >"$d/keys"
+  cp "$mb/repo.json" "$d/"
+  cp "$eb/commit.json" "$d/commit-head.json"
+  jq --arg b "$E_BASE" --arg h3 "$S_HEAD3" --arg h4 "$S_HEAD4" '.data.repository.mergeQueue.entries.nodes |= map(.
+    + {enqueuedAt: "2026-12-11T03:50:00Z", baseCommit: (if .headCommit == null then null else {oid: $b} end)}
+    | .pullRequest.headRefOid = (if .pullRequest.number == 3 then $h3 else $h4 end))' "$qb/queue.json" >"$d/queue.json"
+  for s in in_progress queued waiting requested pending; do
+    printf '{"total_count": 0, "workflow_runs": []}\n' >"$d/mg-$s.json"
+  done
+  sk "$n" repo repo
+  sk "$n" queue queue
+  for s in in_progress queued waiting requested pending; do sk "$n" "$s" "$s"; done
+  printf 'status --repo o/r\n' >"$d/args"
+}
+# sattempt <name> <live|removed|merged|gone-none>: wait's world for one --attempt read:
+# the entry read (live, or gone with its history), then the group base, the run and its
+# lanes (merged: wait's whole verification).
+sattempt() {
+  local n=$1 d
+  d=$(mdir "$n")
+  case $2 in
+    live) wnew "$n" none; mdrop "$n" e.gone tl ;;
+    removed) wnew "$n" removed; mdrop "$n" e.live ;;
+    merged) wnew "$n" merged; mdrop "$n" e.live ;;
+    gone-none) wnew "$n" none; mdrop "$n" e.live ;;
+    *) harness_bug "sattempt: unknown world $2" ;;
+  esac
+  cp "$eb/commit.json" "$d/commit-head.json"
+  jq '{total_count: 2, jobs: [(.name = "ci-required" | .conclusion = "failure"),
+    (.id += 1 | .name = "ci-desktop-web" | .conclusion = "success")]}' "$eb/job.json" >"$d/lanes.json"
+  case $2 in
+    live)
+      wrun_on "$d/group-runs.json" "$E_RUN" "$W_G" in_progress
+      mjq "$n" group-runs.json ".workflow_runs[0].html_url = \"$S_URL/$E_RUN\""
+      mjq "$n" lanes.json '.jobs[0].conclusion = null'
+      sk "$n" gcommit gcommit; sk "$n" gruns gruns; sk "$n" jobs jobs
+      ;;
+    removed)
+      mjq "$n" group-runs.json '.workflow_runs[0].conclusion = "failure"'
+      sk "$n" gcommit gcommit; sk "$n" jobs jobs
+      ;;
+    merged)
+      cp "$d/jobs.json" "$d/lanes.json"
+      sk "$n" gcommit gcommit; sk "$n" jobs jobs
+      ;;
+  esac
+  printf 'status --attempt %s\n' "$W_HANDLE" >"$d/args"
+}
+sjson() { assert_json "$1" out "$2"; } # <name> <jq>: the scenario's stdout is one JSON object satisfying it
+no_state() { # <name>: nothing written under the state root
+  if [ -e "$t/s/$1/home/.local/state/mq" ]; then not_ok "$1: wrote state"; else ok "$1: no state written"; fi
+}
+S_KEYS='["v","handle","op","recovery","pr","certified_head","entry","enqueued_at","assessed_base","position","state","group_base","group_sha","run_id","run_attempt","run_url","lanes","landed_sha","outcome","unavailable"]'
+
+# Malformed handles: exit 2 before any path or remote call.
+s_bad_handle() { # <case> <handle>
+  local n="status_bad_handle_2_no_calls/$1"
+  run_scenario -e '^mq: status: --attempt: ' "$n" 2 '^$' -- status --attempt "$2"
+  assert_calls "$n" '^gh ' 0
+  no_state "$n"
+}
+s_bad_handle version "mq2.${W_HANDLE#mq1.}"
+s_bad_handle schema "$(henc "${w_payload%\}},\"extra\":1}")"
+s_bad_handle pr "$(henc "${w_payload/\"pr\":7/\"pr\":-7}")"
+s_bad_handle head "$(henc "${w_payload/$W_HEAD/abab}")"
+s_bad_handle op "$(henc "${w_payload/$Q_OP/op-1}")"
+run_scenario -e '^mq: status: unknown option --frob' status_usage/unknown-option 2 '^$' -- status --frob
+run_scenario -e '^mq: status: unexpected argument 7' status_usage/argument 2 '^$' -- status --repo o/r 7
+run_scenario -e '^mq: status: --attempt given twice' status_usage/attempt-twice 2 '^$' -- status --attempt "$W_HANDLE" --attempt "$W_HANDLE"
+run_scenario -e "^mq: status: --repo o/other is not the handle's repository o/r" status_usage/repo-mismatch 2 '^$' -- \
+  status --attempt "$W_HANDLE" --repo o/other
+assert_calls status_usage/repo-mismatch '^gh ' 0
+
+# One test, five worlds: an empty queue (and an empty local state throughout), a live
+# entry, a removed attempt, a merged attempt and an unattributable one.
+n=status_empty_state_live_removed_merged_ambiguous
+snew "$n/empty-queue"
+mjq "$n/empty-queue" queue.json '.data.repository.mergeQueue.entries.nodes = []'
+wrun "$n/empty-queue" 0 "$S_HDR"
+assert_out_lines "$n/empty-queue" 2
+if grep -Eq "$S_RHDR" <<<"$(sed -n 2p "$t/s/$n/empty-queue/out")"; then ok "$n/empty-queue: runs header second"; else not_ok "$n/empty-queue: runs header second" "$t/s/$n/empty-queue/out"; fi
+no_state "$n/empty-queue"
+
+sattempt "$n/live" live
+wrun "$n/live" 0 '^\{.*\}$'
+assert_out_lines "$n/live" 1
+sjson "$n/live" "keys_unsorted == $S_KEYS and .v == 1 and .handle == \"$W_HANDLE\" and .op == \"$Q_OP\" and .pr == 7
+  and .certified_head == \"$W_HEAD\" and .entry == \"$W_ENTRY\" and .enqueued_at == \"$W_AT\"
+  and .state == \"AWAITING_CHECKS\" and .position == 1 and .group_sha == \"$W_G\" and .group_base == \"$E_BASE\"
+  and .run_id == $E_RUN and .run_attempt == 1 and .run_url == \"$S_URL/$E_RUN\"
+  and .lanes == {\"ci-required\": null, \"ci-desktop-web\": \"success\"} and .landed_sha == null
+  and .outcome == null and .recovery == \"none\" and .assessed_base == null and .unavailable == [\"assessed_base\"]"
+no_state "$n/live"
+no_cancel "$n/live"
+
+sattempt "$n/removed" removed
+wrun -e 'removed: failed_checks by github-merge-queue' "$n/removed" 0 '^\{.*\}$'
+sjson "$n/removed" "keys_unsorted == $S_KEYS and .outcome == \"removed\" and .recovery == \"new-op\" and .state == null
+  and .position == null and .group_sha == \"$W_G\" and .group_base == \"$E_BASE\" and .run_id == $E_RUN
+  and .run_attempt == 1 and .run_url == null and .lanes == {\"ci-required\": \"failure\", \"ci-desktop-web\": \"success\"}
+  and .landed_sha == null and .unavailable == [\"assessed_base\"]"
+no_state "$n/removed"
+no_cancel "$n/removed"
+
+sattempt "$n/merged" merged
+wrun -e "merged: group $W_G landed on main" "$n/merged" 0 '^\{.*\}$'
+sjson "$n/merged" "keys_unsorted == $S_KEYS and .outcome == \"merged\" and .recovery == \"none\" and .group_sha == \"$W_G\"
+  and .landed_sha == \"$W_G\" and .group_base == \"$E_BASE\" and .run_id == $E_RUN and .run_attempt == 1
+  and (.lanes | length) == 7 and .lanes[\"ci-required\"] == \"success\" and .unavailable == [\"assessed_base\"]"
+# The proof is wait's: the run and its attempts, evidence, then ancestry.
+assert_calls "$n/merged" "attempts/1$" 2
+assert_order "$n/merged" "head_sha=$W_G" 'git/trees'
+assert_order "$n/merged" 'git/trees' "compare/$W_G\\.\\.\\.main"
+no_state "$n/merged"
+
+# Two admissions since the head became current and no receipt on this host: the attempt
+# cannot be identified (decision 1). The report is printed (0) with the outcome unknown.
+sattempt "$n/ambiguous" gone-none
+wtl "$n/ambiguous" timeline.json "[$(wremoved failed_checks github-merge-queue "$W_X"),
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T04:10:00Z\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}},
+  $(wremoved manual the-sarge "$W_Z")]"
+wrun -e 'cannot be identified' "$n/ambiguous" 0 '^\{.*\}$'
+sjson "$n/ambiguous" "keys_unsorted == $S_KEYS and .outcome == null and .recovery == \"escalate\" and .group_sha == null
+  and .run_id == null and .unavailable == [\"assessed_base\",\"group_base\",\"group_sha\",\"run_id\",\"run_attempt\",\"run_url\",\"lanes\",\"landed_sha\",\"outcome\"]"
+no_state "$n/ambiguous"
+
+# The queue's later page holds a live entry: the run on its group commit is matched by
+# run and entry (no history read), and both entries are listed by position.
+n=status_live_entry_later_page
+snew "$n"
+mjq "$n" queue.json '.data.repository.mergeQueue.entries.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjI="}
+  | .data.repository.mergeQueue.entries.nodes |= .[0:1]'
+jq --arg e "$W_ENTRY" --arg g "$W_G" --arg h "$W_HEAD" '.data.repository.mergeQueue.entries.pageInfo = {hasNextPage: false, endCursor: "Y3Vyc29yOjM="}
+  | .data.repository.mergeQueue.entries.nodes = [.data.repository.mergeQueue.entries.nodes[0] | .id = $e | .position = 2
+    | .state = "QUEUED" | .headCommit = {oid: $g} | .pullRequest = {number: 7, headRefOid: $h}]' "$(mdir "$n")/queue.json" >"$(mdir "$n")/queue-2.json"
+madd "$n" queue2 'api graphql *mergeQueue(branch*-f after=Y3Vyc29yOjI=' queue-2.json
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
+sadd_run "$n" queued "$R_X" 3 "$W_X"
+wrun "$n" 0 "$S_HDR"
+assert_out_lines "$n" 6
+wrun_has() { if grep -Eq -- "$2" "$t/s/$1/out"; then ok "$1: stdout has /$2/"; else not_ok "$1: stdout lacks /$2/" "$t/s/$1/out"; fi; }
+wrun_has "$n" "^1 3 $S_ENTRY3 AWAITING_CHECKS $S_HEAD3 $W_X\$"
+wrun_has "$n" "^2 7 $W_ENTRY QUEUED $W_HEAD $W_G\$"
+wrun_has "$n" "^matched $R_X 3 $W_X $S_URL/$R_X entry $S_ENTRY3\$"
+wrun_has "$n" "^matched $E_RUN 7 $W_G $S_URL/$E_RUN entry $W_ENTRY\$"
+assert_calls "$n" 'REMOVED_FROM_MERGE_QUEUE_EVENT' 0
+no_state "$n"
+
+# Orphans (decision 6). (a) from GitHub alone: the run's commit is the beforeCommit of a
+# failed_checks removal of PR 7, whose entry is gone.
+n=status_orphan_removed_attempt
+snew "$n"
+cp "$wb/timeline.json" "$(mdir "$n")/"
+wtl "$n" timeline.json "[$(wremoved failed_checks github-merge-queue)]"
+sk "$n" tl timeline
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
+wrun "$n" 0 "$S_HDR"
+wrun_has "$n" "^orphan $E_RUN 7 $W_G $S_URL/$E_RUN its attempt ended unmerged: failed_checks by github-merge-queue at 2026-12-11T03:59:35Z \\(decision 6 \\(a\\)\\)\$"
+assert_out_lines "$n" 5
+wrun_has "$n" "^2 4 $S_ENTRY4 QUEUED $S_HEAD4 -\$"
+# (b) from this host's receipt: the live entry was read on 7bcf… (W_X) and is now built on
+# cccc… (W_G); the run on 7bcf… is an orphan, the run on cccc… matched. The receipt is not
+# changed.
+n=status_orphan_rebuilt_entry
+snew "$n"
+jq --arg e "$W_ENTRY" --arg g "$W_G" --arg h "$W_HEAD" '.data.repository.mergeQueue.entries.nodes = [.data.repository.mergeQueue.entries.nodes[0]
+  | .id = $e | .headCommit = {oid: $g} | .pullRequest = {number: 7, headRefOid: $h}]' "$(mdir "$n")/queue.json" >"$(mdir "$n")/q.json"
+mv "$(mdir "$n")/q.json" "$(mdir "$n")/queue.json"
+cp "$wb/timeline.json" "$(mdir "$n")/"
+wtl "$n" timeline.json '[]'
+sk "$n" tl timeline
+sadd_run "$n" in_progress "$R_X" 7 "$W_X"
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
+qrender "$n"
+scenario_start "$n" "$(mdir "$n")"
+mkdir -p "$sb/$W_STATE_REL"
+jq -cn --arg h "$W_HANDLE" --arg x "$W_X" '{v: 1, handle: $h, group_commits: [$x], group_sha: $x}' \
+  >"$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json"
+(cd "$sb/home" && find . -type f -exec cksum {} \; | sort) >"$sb/state.before"
+scenario_run 0 "$S_HDR" -- status --repo o/r
+(cd "$sb/home" && find . -type f -exec cksum {} \; | sort) >"$sb/state.after"
+cmp -s "$sb/state.before" "$sb/state.after" || problem "status changed the local state"
+grep -Eq "^orphan $R_X 7 $W_X $S_URL/$R_X entry $W_ENTRY was read on $W_X, later on $W_G \\(decision 6 \\(b\\)\\)\$" "$sb/out" ||
+  problem "no (b) orphan line"
+grep -Eq "^matched $E_RUN 7 $W_G " "$sb/out" || problem "no matched line"
+scenario_end
+# Without that receipt (another host), the same run is unresolved: nothing proves the rebuild.
+n=status_rebuilt_entry_other_host_unresolved
+snew "$n"
+jq --arg e "$W_ENTRY" --arg g "$W_G" --arg h "$W_HEAD" '.data.repository.mergeQueue.entries.nodes = [.data.repository.mergeQueue.entries.nodes[0]
+  | .id = $e | .headCommit = {oid: $g} | .pullRequest = {number: 7, headRefOid: $h}]' "$(mdir "$n")/queue.json" >"$(mdir "$n")/q.json"
+mv "$(mdir "$n")/q.json" "$(mdir "$n")/queue.json"
+cp "$wb/timeline.json" "$(mdir "$n")/"
+wtl "$n" timeline.json '[]'
+sk "$n" tl timeline
+sadd_run "$n" in_progress "$R_X" 7 "$W_X"
+wrun "$n" 0 "$S_HDR"
+wrun_has "$n" "^unresolved $R_X 7 $W_X $S_URL/$R_X no live entry runs on it"
+# Unresolved: a commit no removal names, and a run on a merged attempt's commit (a merge is
+# not an unmerged end); a receipt-recorded commit whose attempt has not ended stays unresolved.
+n=status_unresolved_without_proof
+snew "$n"
+mjq "$n" queue.json '.data.repository.mergeQueue.entries.nodes = []'
+cp "$wb/timeline.json" "$(mdir "$n")/"
+sk "$n" tl timeline
+sadd_run "$n" waiting "$R_X" 7 "$W_Z"
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
+wrun "$n" 0 "$S_HDR"
+wrun_has "$n" "^unresolved $R_X 7 $W_Z $S_URL/$R_X no live entry runs on it"
+wrun_has "$n" "^unresolved $E_RUN 7 $W_G $S_URL/$E_RUN removal merged by github-merge-queue at 2026-12-11T03:59:35Z is not a proven unmerged end\$"
+assert_calls "$n" 'REMOVED_FROM_MERGE_QUEUE_EVENT' 1
+# A run of another target's queue, or another workflow, is not this queue's: not listed.
+n=status_other_queue_runs_not_listed
+snew "$n"
+mjq "$n" queue.json '.data.repository.mergeQueue.entries.nodes = []'
+sadd_run "$n" in_progress "$E_RUN" 7 "$W_G"
+mjq "$n" mg-in_progress.json '.workflow_runs[0].head_branch = "gh-readonly-queue/release/pr-7-1111111111111111111111111111111111111111"'
+sadd_run "$n" queued "$R_X" 7 "$W_X"
+mjq "$n" mg-queued.json '.workflow_runs[0].path = ".github/workflows/other.yml"'
+wrun "$n" 0 "$S_HDR"
+assert_out_lines "$n" 2
+# A branch without a merge queue has no entries; its runs are still reported.
+n=status_no_merge_queue
+snew "$n"
+mjq "$n" queue.json '.data.repository.mergeQueue = null'
+wrun "$n" 0 "$S_HDR"
+assert_out_lines "$n" 2
+
+# Unreadable: 20, nothing on stdout (R11: 403 included; a later page failing too).
+n=status_unreadable_20
+snew "$n/repo"
+mresp "$n/repo" repo 500
+mdrop "$n/repo" queue in_progress queued waiting requested pending
+wrun -e 'unreadable: repository \(500\)' "$n/repo" 20 '^$'
+snew "$n/queue-forbidden"
+mresp "$n/queue-forbidden" queue 403
+mdrop "$n/queue-forbidden" in_progress queued waiting requested pending
+wrun -e 'unreadable: queue of main' "$n/queue-forbidden" 20 '^$'
+snew "$n/queue-later-page"
+mjq "$n/queue-later-page" queue.json '.data.repository.mergeQueue.entries.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjI="}'
+madd "$n/queue-later-page" queue2 'api graphql *mergeQueue(branch*-f after=Y3Vyc29yOjI=' 502
+mdrop "$n/queue-later-page" in_progress queued waiting requested pending
+wrun -e 'unreadable: queue of main' "$n/queue-later-page" 20 '^$'
+snew "$n/queue-malformed"
+mjq "$n/queue-malformed" queue.json '.data.repository.mergeQueue.entries.nodes[0].pullRequest = null'
+mdrop "$n/queue-malformed" in_progress queued waiting requested pending
+wrun -e 'unreadable: queue of main \(malformed\)' "$n/queue-malformed" 20 '^$'
+snew "$n/runs-later-page"
+mresp "$n/runs-later-page" waiting 'mg-waiting.json+next'
+madd "$n/runs-later-page" waiting2 "api repos/o/r/$S_RUNS=waiting&per_page=100&page=2" 500
+mdrop "$n/runs-later-page" requested pending
+wrun -e 'unreadable: merge_group runs \(group-runs-waiting-500\)' "$n/runs-later-page" 20 '^$'
+snew "$n/runs-forbidden"
+mresp "$n/runs-forbidden" in_progress 403
+mdrop "$n/runs-forbidden" queued waiting requested pending
+wrun -e 'group-runs-in_progress-403' "$n/runs-forbidden" 20 '^$'
+snew "$n/timeline"
+mjq "$n/timeline" queue.json '.data.repository.mergeQueue.entries.nodes = []'
+sadd_run "$n/timeline" in_progress "$E_RUN" 7 "$W_G"
+madd "$n/timeline" tl "$(wglob timeline)" timeline.json
+cp "$wb/timeline.json" "$(mdir "$n/timeline")/"
+mjq "$n/timeline" timeline.json '.data.repository.pullRequest.timelineItems.pageInfo = {hasNextPage: true, endCursor: "Y3Vyc29yOjk="}'
+madd "$n/timeline" tl2 'api graphql *REMOVED_FROM_MERGE_QUEUE_EVENT*-f after=Y3Vyc29yOjk=' 500
+wrun -e 'unreadable: timeline of pr 7' "$n/timeline" 20 '^$'
+sattempt "$n/attempt-entry" removed
+mresp "$n/attempt-entry" e.gone 403
+mdrop "$n/attempt-entry" tl gcommit c.g jobs
+wrun -e 'unreadable: entry ' "$n/attempt-entry" 20 '^$'
+sattempt "$n/attempt-timeline" removed
+mresp "$n/attempt-timeline" tl 502
+mdrop "$n/attempt-timeline" gcommit c.g jobs
+wrun -e 'unreadable: timeline of pr 7' "$n/attempt-timeline" 20 '^$'
+
+# Ancestry is GitHub's compare (<landed>...<base>), never a checkout: status runs from a
+# directory that is not one, with a git that records any use.
+n=status_ancestry_from_unrelated_dir
+mkdir -p "$t/unrelated" "$t/git-spy"
+printf '#!/bin/sh\nprintf "git %%s\\n" "$*" >>"%s/git-spy/used"\nexit 1\n' "$t" >"$t/git-spy/git"
+chmod +x "$t/git-spy/git"
+sattempt "$n" merged
+qrender "$n"
+read -r -a s_args <"$(mdir "$n")/args"
+run_scenario -C "$t/unrelated" -p "$t/git-spy:$PATH" -d "$(mdir "$n")" "$n" 0 '^\{.*\}$' -- "${s_args[@]}"
+sjson "$n" ".outcome == \"merged\" and .landed_sha == \"$W_G\""
+assert_calls "$n" "compare/$W_G\\.\\.\\.main\$" 1
+if [ -e "$t/git-spy/used" ]; then not_ok "$n: git was used" "$t/git-spy/used"; else ok "$n: git never used"; fi
+# The landed commit is not reachable from the base: merged-unverified (wait's 13).
+sattempt "$n/diverged" merged
+mjq "$n/diverged" compare.json '.status = "diverged"'
+qrender "$n/diverged"
+run_scenario -C "$t/unrelated" -p "$t/git-spy:$PATH" -e 'not reachable from the target' -d "$(mdir "$n/diverged")" "$n/diverged" 0 '^\{.*\}$' -- "${s_args[@]}"
+sjson "$n/diverged" '.outcome == "merged-unverified" and .recovery == "escalate" and .unavailable == ["assessed_base"]'
+
+# unavailable lists exactly the keys whose source could not be read: no intent on this
+# host, the group commit and the jobs unreadable. The proven removal stands.
+n=status_unavailable_fields_listed
+sattempt "$n" removed
+mresp "$n" gcommit 500
+mresp "$n" jobs 502
+wrun -e 'group base of .* unreadable \(commit-500\)' "$n" 0 '^\{.*\}$'
+sjson "$n" "keys_unsorted == $S_KEYS and .outcome == \"removed\" and .recovery == \"new-op\" and .group_base == null
+  and .lanes == null and .assessed_base == null and .run_id == $E_RUN and .group_sha == \"$W_G\"
+  and .unavailable == [\"assessed_base\",\"group_base\",\"lanes\"]"
+# This host's intent supplies assessed_base; the runs list unreadable empties the run keys.
+sattempt "$n/intent-runs-unreadable" removed
+mresp "$n/intent-runs-unreadable" c.g 500
+mdrop "$n/intent-runs-unreadable" jobs
+qrender "$n/intent-runs-unreadable"
+scenario_start "$n/intent-runs-unreadable" "$(mdir "$n/intent-runs-unreadable")"
+mkdir -p "$sb/$W_STATE_REL"
+jq -cn --arg op "$Q_OP" --arg h "$W_HEAD" --arg b "$E_BASE" \
+  '{v: 1, op: $op, repo: "o/r", pr: 7, head: $h, assessed_base: $b, state: "accepted"}' >"$sb/$W_STATE_REL/intent-$Q_OP.json"
+scenario_run 0 '^\{.*\}$' -- status --attempt "$W_HANDLE"
+scenario_end
+sjson "$n/intent-runs-unreadable" ".assessed_base == \"$E_BASE\" and .outcome == \"removed\" and .run_id == null
+  and .unavailable == [\"run_id\",\"run_attempt\",\"run_url\",\"lanes\"]"
+# Merged, the compare unreadable: the outcome cannot be told yet (resume), landed known.
+sattempt "$n/merged-compare-unreadable" merged
+mresp "$n/merged-compare-unreadable" landed 500
+wrun -e 'outcome not known: compare-500' "$n/merged-compare-unreadable" 0 '^\{.*\}$'
+sjson "$n/merged-compare-unreadable" ".outcome == null and .recovery == \"resume\" and .landed_sha == \"$W_G\"
+  and .unavailable == [\"assessed_base\",\"outcome\"]"
+# A receipt that recorded an outcome keeps it (decision 3), even where this host's reads
+# alone could not attribute the attempt; the receipt is not changed.
+sattempt "$n/recorded" gone-none
+wtl "$n/recorded" timeline.json "[$(wremoved manual the-sarge "$W_Z"),
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T04:10:00Z\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}}]"
+qrender "$n/recorded"
+scenario_start "$n/recorded" "$(mdir "$n/recorded")"
+mkdir -p "$sb/$W_STATE_REL"
+jq -cn --arg h "$W_HANDLE" '{v: 1, handle: $h, outcome: "withdrawn", recovery: "escalate", group_commits: []}' \
+  >"$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json"
+cp "$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json" "$sb/receipt.before"
+scenario_run -e 'recorded outcome is kept' 0 '^\{.*\}$' -- status --attempt "$W_HANDLE"
+cmp -s "$sb/receipt.before" "$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json" || problem "the receipt changed"
+scenario_end
+sjson "$n/recorded" '.outcome == "withdrawn" and .recovery == "escalate" and (.unavailable | index("outcome")) == null'
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1
