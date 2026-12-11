@@ -1,0 +1,7 @@
+{"data": {
+  "node": {"__typename": "MergeQueueEntry", "id": "MQE_lQDOWO_DNs8AAAABV9wa1t4ABiX2zgTLwai", "state": "AWAITING_CHECKS",
+    "position": 1, "headCommit": {"oid": "cccccccccccccccccccccccccccccccccccccccc"},
+    "baseCommit": {"oid": "1111111111111111111111111111111111111111"}, "pullRequest": {"number": 7}},
+  "repository": {"pullRequest": {"state": "OPEN", "headRefOid": "abababababababababababababababababababab",
+    "baseRefName": "main", "mergeCommit": null}}
+}}

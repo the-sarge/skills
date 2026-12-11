@@ -1,0 +1,11 @@
+{"data": {"repository": {"pullRequest": {"timelineItems": {
+  "pageInfo": {"hasNextPage": false, "endCursor": "Y3Vyc29yOjY="},
+  "nodes": [
+    {"__typename": "PullRequestCommit", "commit": {"oid": "abababababababababababababababababababab", "committedDate": "2026-12-11T03:40:00Z"}},
+    {"__typename": "ReadyForReviewEvent", "createdAt": "2026-12-11T03:50:00Z"},
+    {"__typename": "AddedToMergeQueueEvent", "createdAt": "2026-12-11T03:54:50Z", "actor": {"login": "the-sarge"}, "enqueuer": {"login": "the-sarge"}},
+    {"__typename": "MergedEvent", "createdAt": "2026-12-11T03:59:35Z", "actor": {"login": "the-sarge"}, "commit": {"oid": "cccccccccccccccccccccccccccccccccccccccc"}},
+    {"__typename": "ClosedEvent", "createdAt": "2026-12-11T03:59:35Z"},
+    {"__typename": "RemovedFromMergeQueueEvent", "createdAt": "2026-12-11T03:59:35Z", "actor": {"login": "github-merge-queue"},
+     "enqueuer": {"login": "github-merge-queue[bot]"}, "reason": "merged", "beforeCommit": {"oid": "cccccccccccccccccccccccccccccccccccccccc"}}
+  ]}}}}}

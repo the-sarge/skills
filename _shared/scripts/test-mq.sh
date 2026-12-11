@@ -312,9 +312,7 @@ run_scenario usage_help 0 '^usage: mq ' -- --help
 run_scenario usage_help_short 0 '^usage: mq ' -- -h
 run_scenario usage_help_word 0 '^usage: mq ' -- help
 run_scenario usage_subcommand_help 0 '^usage: mq ' -- enqueue --help
-for sub in wait status; do
-  run_scenario -e "^mq: $sub: not implemented" "stub_$sub" 2 '^$' -- "$sub"
-done
+run_scenario -e "^mq: status: not implemented" stub_status 2 '^$' -- status
 
 # --- required tools -----------------------------------------------------------------
 # mq runs by absolute $BASH, so a PATH of one directory is enough to hide a tool.
@@ -2579,6 +2577,514 @@ qstep enqueue_jump_cleanup_fault_keeps_admitted_0 0 "$ok_handle"
 scenario_end
 one_mutation enqueue_jump_cleanup_fault_keeps_admitted_0
 qresult enqueue_jump_cleanup_fault_keeps_admitted_0 '.exit == 0 and .outcome == "admitted" and .recovery == "none" and (.detail | test("jump cleanup failed: .*cleanup-.*unreadable"))'
+
+# --- mq wait --------------------------------------------------------------------------
+# Scenarios are generated at test time in $t/mode/<name>/ from testdata/mq/wait/ (and,
+# for the merged path, the evidence group world: enew ... group). entry-live.json and
+# entry-gone.json are wait's per-poll GraphQL read, node(id:) of the entry plus the PR:
+# entry-live has the snapshots.jsonl live-entry fields; entry-gone carries the node(id:)
+# NOT_FOUND error of an ended entry (the message is snapshots.jsonl's entry_node_errors;
+# the type/path/locations fields are the GraphQL error shape, synthetic). timeline.json is
+# a history page in pr-timelines.json's shape (PR 26: MergedEvent, ClosedEvent and Removed
+# merged in one second; the PullRequestCommit item is synthetic). The world: PR 7 head
+# abab… on main, entry MQE_…wai admitted 03:54:50 (the handle's enqueued_at), group commit
+# cccc… (single parent 1111…, ref gh-readonly-queue/main/pr-7-1111…), its ci.yml
+# merge_group run 48709354133 attempt 1 started 03:55:11, merged 03:59:35 with landed SHA
+# cccc…. Every SHA and ID is synthetic. Each read is one keyed line in <dir>/keys, so a
+# skipped read is an unconsumed line and an extra one an unexpected call.
+wb="$data/wait"
+W_HEAD=abababababababababababababababababababab
+W_ENTRY=MQE_lQDOWO_DNs8AAAABV9wa1t4ABiX2zgTLwai
+W_AT=2026-12-11T03:54:50Z
+W_G=$E_HEAD
+W_X=7bcf4a0a24e119a0c027565496f3886da7e1b07d
+W_Z=5656565656565656565656565656565656565656
+R_X=48700000201
+wjson() { # <entry> <enqueued_at> <op>: a canonical handle payload for PR 7 at W_HEAD
+  printf '{"v":1,"repo":"o/r","base":"main","pr":7,"head":"%s","entry":"%s","enqueued_at":"%s","op":"%s"}' \
+    "$W_HEAD" "$1" "$2" "$3"
+}
+W_HANDLE=$(henc "$(wjson "$W_ENTRY" "$W_AT" "$Q_OP")")
+hsha() { printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d' ' -f1; }
+W_STATE_REL="home/.local/state/mq/v1/$(hsha o/r)/7/$W_HEAD"
+wout() { printf '^%s %s$' "$1" "${2:-$W_HANDLE}"; } # <outcome> [handle]: the stdout line
+wkey() { # <key>: the standard glob TAB response of one read
+  case $1 in
+    entry) printf 'api graphql *node(id:*-f entry=%s\tentry-live.json' "$W_ENTRY" ;;
+    timeline) printf 'api graphql *REMOVED_FROM_MERGE_QUEUE_EVENT*-F number=7\ttimeline.json' ;;
+    gruns) printf 'api repos/o/r/actions/runs?event=merge_group&head_sha=%s&per_page=100&page=1\tgroup-runs.json' "$W_G" ;;
+    xruns) printf 'api repos/o/r/actions/runs?event=merge_group&head_sha=%s&per_page=100&page=1\tx-runs.json' "$W_X" ;;
+    attempt1) printf 'api repos/o/r/actions/runs/%s/attempts/1\trun.json' "$E_RUN" ;;
+    landed) printf 'api repos/o/r/compare/%s...main\tcompare.json' "$W_G" ;;
+    *) harness_bug "wkey: unknown key $1" ;;
+  esac
+}
+wglob() { wkey "$1" | cut -f1; }
+wk() { printf '%s\t%s\n' "$2" "$(wkey "$3")" >>"$(mdir "$1")/keys"; } # <name> <label> <key>
+wafter() { # <name> <after-label> <label> <glob> <response>: a keyed line right after another
+  local d
+  d=$(mdir "$1")
+  awk -F'\t' -v a="$2" -v l="$3\t$4\t$5" '{ print } $1 == a { print l; hit = 1 } END { exit !hit }' "$d/keys" \
+    >"$d/keys.tmp" || harness_bug "wafter: $1 has no key $2"
+  mv "$d/keys.tmp" "$d/keys"
+}
+# wremoved <reason> <actor> [before]: a RemovedFromMergeQueueEvent (jq object text).
+wremoved() {
+  printf '{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-11T03:59:35Z", actor: {login: "%s"}, reason: "%s", beforeCommit: {oid: "%s"}}' \
+    "$2" "$1" "${3:-$W_G}"
+}
+# wtl <name> <file> <jq array>: the base timeline with these nodes after the admission.
+wtl() { jq ".data.repository.pullRequest.timelineItems.nodes |= (.[0:3] + $3)" "$wb/timeline.json" >"$(mdir "$1")/$2"; }
+# wrun_on <file> <run-id> <sha> <status>: a runs list with one ci.yml merge_group run.
+wrun_on() {
+  jq --argjson id "$2" --arg s "$3" --arg st "$4" '.id = $id | .head_sha = $s | .status = $st
+    | .conclusion = (if $st == "completed" then "cancelled" else null end) | {total_count: 1, workflow_runs: [.]}' \
+    "$eb/run.json" >"$1"
+}
+# wnew <name> <ending>: one live read (the entry building on cccc…), one gone read, the
+# history, then by ending:
+#   merged       the verification reads: group runs, attempt 1, the evidence group world, ancestry
+#   merged-bare  the merged history without verification reads
+#   removed | withdrawn | closed | unknown | none    an unmerged ending (none: no removal),
+#                the PR open (closed: CLOSED); removed, withdrawn and closed read the runs on
+#                the attempt's group commit for decision 6 (a) cleanup (the run finished)
+wnew() {
+  local n=$1 d
+  d=$(mdir "$n")
+  if [ "$2" = merged ]; then
+    enew "$n" group
+  else
+    [ ! -e "$d" ] || harness_bug "wnew: duplicate scenario $n"
+    mkdir -p "$d"
+    : >"$d/keys"
+    cp "$eb/run.json" "$d/run.json"
+    cp "$eb/compare.json" "$d/compare.json"
+  fi
+  cp "$wb"/* "$d/"
+  jq '{total_count: 1, workflow_runs: [.]}' "$eb/run.json" >"$d/group-runs.json"
+  wk "$n" e.live entry
+  madd "$n" e.gone "$(wglob entry)" entry-gone.json
+  wk "$n" tl timeline
+  case $2 in
+    merged) wk "$n" gruns gruns; wk "$n" attempt1 attempt1; wk "$n" landed landed ;;
+    merged-bare) ;;
+    removed | withdrawn | closed | unknown | none)
+      mjq "$n" entry-gone.json '.data.repository.pullRequest.state = "OPEN" | .data.repository.pullRequest.mergeCommit = null'
+      case $2 in
+        removed) wtl "$n" timeline.json "[$(wremoved failed_checks github-merge-queue)]" ;;
+        withdrawn) wtl "$n" timeline.json "[$(wremoved manual the-sarge)]" ;;
+        closed)
+          wtl "$n" timeline.json "[{__typename: \"ClosedEvent\", createdAt: \"2026-12-11T03:59:35Z\"}, $(wremoved manual github-merge-queue)]"
+          mjq "$n" entry-gone.json '.data.repository.pullRequest.state = "CLOSED"'
+          ;;
+        unknown) wtl "$n" timeline.json "[$(wremoved status_check_timeout github-merge-queue)]" ;;
+        none) wtl "$n" timeline.json '[]' ;;
+      esac
+      case $2 in removed | withdrawn | closed) wk "$n" c.g gruns ;; esac
+      ;;
+    *) harness_bug "wnew: unknown ending $2" ;;
+  esac
+  printf 'wait %s --result result.json\n' "$W_HANDLE" >"$d/args"
+}
+wrun() { # [-e stderr-regex] <name> <exit> <stdout-regex>
+  local opts=() args=()
+  while :; do
+    case ${1:-} in
+      -e) opts+=("$1" "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  qrender "$1"
+  read -r -a args <"$(mdir "$1")/args"
+  run_scenario ${opts[@]+"${opts[@]}"} -d "$(mdir "$1")" "$1" "$2" "$3" -- "${args[@]}"
+}
+wstep() { # [-E N=V] [-e stderr-regex] <name> <exit> <stdout-regex> [handle]: one step, stored arguments
+  local opts=() args=()
+  while :; do
+    case ${1:-} in
+      -E | -e) opts+=("$1" "$2"); shift 2 ;;
+      *) break ;;
+    esac
+  done
+  read -r -a args <"$(mdir "$1")/args"
+  if [ -n "${4:-}" ]; then args[1]=$4; fi
+  scenario_run ${opts[@]+"${opts[@]}"} "$2" "$3" -- "${args[@]}"
+}
+wreceipt() { assert_json "$1" "$W_STATE_REL/receipt-$(hsha "${3:-$W_HANDLE}").json" "$2"; } # <name> <jq> [handle]
+wno_outcome() { wreceipt "$1" '(.outcome // null) == null' "${2:-}"; }
+no_cancel() { assert_calls "$1" '/cancel$' 0; }
+wsleeps() { assert_calls "$1" '^sleep' "$2"; }
+
+# Malformed handles: exit 2 before any path or remote call.
+w_bad_handle() { # <case> <handle>
+  local n="handle_malformed_2_no_calls/wait-$1"
+  run_scenario -e '^mq: wait: ' "$n" 2 '^$' -- wait "$2"
+  assert_calls "$n" '^gh ' 0
+  if [ -e "$t/s/$n/home/.local/state/mq" ]; then not_ok "$n: wrote state"; else ok "$n: no state written"; fi
+}
+w_payload=$(wjson "$W_ENTRY" "$W_AT" "$Q_OP")
+w_bad_handle version "mq2.${W_HANDLE#mq1.}"
+w_bad_handle schema "$(henc "${w_payload%\}},\"extra\":1}")"
+w_bad_handle pr "$(henc "${w_payload/\"pr\":7/\"pr\":-7}")"
+w_bad_handle head "$(henc "${w_payload/$W_HEAD/abab}")"
+w_bad_handle op "$(henc "${w_payload/$Q_OP/op-1}")"
+w_bad_handle missing ''
+run_scenario -e '^mq: wait: unknown option --frob' wait_usage_unknown_option 2 '^$' -- wait "$W_HANDLE" --frob
+run_scenario -e '^mq: wait: --result: no such directory' wait_usage_result_dir 2 '^$' -- wait "$W_HANDLE" --result nodir/r.json
+
+# The verified merge: the entry builds on cccc…, then ends merged; the credited run's
+# attempt 1 (the only one) started before the merge, evidence verifies it, and the landed
+# commit is on main.
+wnew wait_merged_verified merged
+wrun wait_merged_verified 0 "$(wout merged)"
+assert_out_lines wait_merged_verified 1
+wsleeps wait_merged_verified 1
+no_cancel wait_merged_verified
+assert_calls wait_merged_verified "evidence|attempts/1$" 2
+wreceipt wait_merged_verified ".outcome == \"merged\" and .group_sha == \"$W_G\" and .group_commits == [\"$W_G\"]
+  and .landed_sha == \"$W_G\" and .group_base == \"$E_BASE\" and .run_id == $E_RUN and .run_attempt == 1
+  and .entry == \"$W_ENTRY\" and .certified_head == \"$W_HEAD\" and .pr == 7 and .op == \"$Q_OP\" and .position == 1"
+# The order of the proof: the history, the run and its attempts, evidence, then ancestry.
+assert_order wait_merged_verified 'REMOVED_FROM_MERGE_QUEUE_EVENT' "head_sha=$W_G"
+assert_order wait_merged_verified "head_sha=$W_G" 'git/trees'
+assert_order wait_merged_verified 'attempts/1/jobs' "compare/$W_G\\.\\.\\.main"
+
+wnew wait_result_file_written merged
+wrun wait_result_file_written 0 "$(wout merged)"
+assert_json wait_result_file_written cwd/result.json "keys == ([\"v\",\"command\",\"op\",\"exit\",\"outcome\",\"recovery\",\"handle\",\"position\",\"detail\",\"host\",\"pid\",\"at\"] | sort)
+  and .v == 1 and .command == \"wait\" and .op == \"$Q_OP\" and .exit == 0 and .outcome == \"merged\"
+  and .recovery == \"none\" and .handle == \"$W_HANDLE\" and .position == 1 and (.detail | test(\"run $E_RUN\"))
+  and (.host | type == \"string\" and length > 0) and (.pid | type) == \"number\" and (.at | test(\"^[0-9-]{10}T[0-9:]{8}Z$\"))"
+
+# A recorded outcome is returned again without any read and without changing the receipt.
+wnew wait_resolved_returns_recorded merged
+qstart wait_resolved_returns_recorded
+wstep wait_resolved_returns_recorded 0 "$(wout merged)"
+cp "$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json" "$sb/receipt.before" 2>/dev/null || problem "no receipt after the first wait"
+rm -f "$sb/cwd/result.json"
+wstep wait_resolved_returns_recorded 0 "$(wout merged)"
+cmp -s "$sb/receipt.before" "$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json" || problem "the receipt changed on the second wait"
+scenario_end
+assert_calls wait_resolved_returns_recorded "node\\(id:" 2
+assert_json wait_resolved_returns_recorded cwd/result.json '.exit == 0 and .outcome == "merged" and (.detail | test("recorded"))'
+
+# Unmerged endings (decision 3).
+wnew wait_withdrawn_16 withdrawn
+wrun wait_withdrawn_16 16 "$(wout withdrawn)"
+qresult wait_withdrawn_16 '.exit == 16 and .outcome == "withdrawn" and .recovery == "escalate"'
+wreceipt wait_withdrawn_16 ".outcome == \"withdrawn\" and .group_sha == \"$W_G\""
+no_cancel wait_withdrawn_16
+wnew wait_unknown_reason_20 unknown
+wrun -e 'status_check_timeout' wait_unknown_reason_20 20 "$(wout indeterminate)"
+qresult wait_unknown_reason_20 '.exit == 20 and .recovery == "escalate" and (.detail | test("status_check_timeout"))'
+wno_outcome wait_unknown_reason_20
+# A manual removal by the queue with no ClosedEvent before it: escalate.
+wnew wait_manual_by_queue_not_closed_20 unknown
+wtl wait_manual_by_queue_not_closed_20 timeline.json "[$(wremoved manual github-merge-queue)]"
+wrun wait_manual_by_queue_not_closed_20 20 "$(wout indeterminate)"
+qresult wait_manual_by_queue_not_closed_20 '.recovery == "escalate"'
+# failed_checks by anyone but the queue is not decision 3's 10.
+wnew wait_failed_checks_by_user_20 unknown
+wtl wait_failed_checks_by_user_20 timeline.json "[$(wremoved failed_checks the-sarge)]"
+wrun wait_failed_checks_by_user_20 20 "$(wout indeterminate)"
+
+# Closed: the run on the attempt's group commit is still running (Q5) and is cancelled.
+wnew wait_closed_11_cancels_surviving closed
+wrun_on "$(mdir wait_closed_11_cancels_surviving)/group-runs.json" "$E_RUN" "$W_G" in_progress
+madd wait_closed_11_cancels_surviving c.cancel "$(qcancel $E_RUN)" 202
+wrun wait_closed_11_cancels_surviving 11 "$(wout closed)"
+assert_calls wait_closed_11_cancels_surviving "$(qcancel $E_RUN)\$" 1
+qresult wait_closed_11_cancels_surviving '.exit == 11 and .outcome == "closed" and .recovery == "none"'
+wreceipt wait_closed_11_cancels_surviving ".outcome == \"closed\" and .cancelled_runs == [$E_RUN]"
+
+# A cancel failure is logged on its own line and the outcome stands.
+wnew wait_cancel_failure_keeps_outcome removed
+wrun_on "$(mdir wait_cancel_failure_keeps_outcome)/group-runs.json" "$E_RUN" "$W_G" in_progress
+madd wait_cancel_failure_keeps_outcome c.cancel "$(qcancel $E_RUN)" 500
+wrun -e "^mq: wait: cancelling run $E_RUN failed" wait_cancel_failure_keeps_outcome 10 "$(wout removed)"
+qresult wait_cancel_failure_keeps_outcome '.exit == 10 and .outcome == "removed" and .recovery == "new-op"'
+wreceipt wait_cancel_failure_keeps_outcome '.outcome == "removed"'
+
+# Head pushed while the attempt is unresolved (gone, no removal yet): 12, and the run on
+# the recorded group commit is cancelled (the entry ended and the PR is not merged).
+wnew wait_head_pushed_12 none
+mjq wait_head_pushed_12 entry-gone.json ".data.repository.pullRequest.headRefOid = \"$W_Z\""
+wrun_on "$(mdir wait_head_pushed_12)/group-runs.json" "$E_RUN" "$W_G" in_progress
+wk wait_head_pushed_12 c.g gruns
+madd wait_head_pushed_12 c.cancel "$(qcancel $E_RUN)" 202
+wrun wait_head_pushed_12 12 "$(wout superseded)"
+qresult wait_head_pushed_12 ".exit == 12 and .outcome == \"superseded\" and .recovery == \"new-op\" and (.detail | test(\"$W_Z\"))"
+assert_calls wait_head_pushed_12 "/cancel\$" 1
+# On a live entry: 12 without cleanup (the entry has not ended).
+wnew wait_head_pushed_live_12 none
+mdrop wait_head_pushed_live_12 e.gone tl
+mjq wait_head_pushed_live_12 entry-live.json ".data.repository.pullRequest.headRefOid = \"$W_Z\""
+wrun wait_head_pushed_live_12 12 "$(wout superseded)"
+no_cancel wait_head_pushed_live_12
+
+# The wait reads no mode: three live polls, then the removal.
+wnew wait_mode_change_keeps_following removed
+mresp wait_mode_change_keeps_following e.live 'entry-live.json*3'
+wrun wait_mode_change_keeps_following 10 "$(wout removed)"
+assert_calls wait_mode_change_keeps_following 'rules/branches|actions/variables|api repos/o/r$|branches/main' 0
+assert_calls wait_mode_change_keeps_following '^sleep 120$' 3
+
+# Decision 6 (b): the live entry read on 7bcf… and later on cccc… makes the run on 7bcf…
+# obsolete; it is cancelled once, and the merge on cccc… is verified.
+wnew wait_live_rebuild_cancels_old_run merged
+d=$(mdir wait_live_rebuild_cancels_old_run)
+jq --arg x "$W_X" '.data.node.headCommit.oid = $x' "$wb/entry-live.json" >"$d/entry-live-x.json"
+mresp wait_live_rebuild_cancels_old_run e.live entry-live-x.json
+wafter wait_live_rebuild_cancels_old_run e.live e.live2 "$(wglob entry)" entry-live.json
+wrun_on "$d/x-runs.json" "$R_X" "$W_X" in_progress
+wk wait_live_rebuild_cancels_old_run c.x xruns
+madd wait_live_rebuild_cancels_old_run c.cancel "$(qcancel $R_X)" 202
+wrun wait_live_rebuild_cancels_old_run 0 "$(wout merged)"
+assert_calls wait_live_rebuild_cancels_old_run "/cancel\$" 1
+assert_calls wait_live_rebuild_cancels_old_run "$(qcancel $R_X)\$" 1
+wreceipt wait_live_rebuild_cancels_old_run ".group_commits == [\"$W_X\", \"$W_G\"] and .group_sha == \"$W_G\" and .cancelled_runs == [$R_X]"
+
+# Every page of the group runs: the ci.yml run is on page 2 (page 1 holds dup.yml's).
+wnew wait_run_later_page merged
+d=$(mdir wait_run_later_page)
+jq '.workflow_runs[0] |= (.id = 48709354999 | .path = ".github/workflows/dup.yml" | .name = "dup")' "$d/group-runs.json" >"$d/group-runs-p1.json"
+mresp wait_run_later_page gruns 'group-runs-p1.json+next'
+madd wait_run_later_page gruns.p2 "api repos/o/r/actions/runs?event=merge_group&head_sha=$W_G&per_page=100&page=2" group-runs.json
+wrun wait_run_later_page 0 "$(wout merged)"
+wreceipt wait_run_later_page ".run_id == $E_RUN"
+
+# A failed runs page: the rebuild cleanup cancels nothing (its list is incomplete) and the
+# merge cannot be credited; after 30 minutes without a complete read, 20 resume.
+wnew wait_run_page_fails_20_no_cancel merged-bare
+d=$(mdir wait_run_page_fails_20_no_cancel)
+jq --arg x "$W_X" '.data.node.headCommit.oid = $x' "$wb/entry-live.json" >"$d/entry-live-x.json"
+mresp wait_run_page_fails_20_no_cancel e.live entry-live-x.json
+wafter wait_run_page_fails_20_no_cancel e.live e.live2 "$(wglob entry)" entry-live.json
+wrun_on "$d/x-runs.json" "$R_X" "$W_X" in_progress
+madd wait_run_page_fails_20_no_cancel c.x "$(wglob xruns)" 'x-runs.json+next'
+madd wait_run_page_fails_20_no_cancel c.x2 "api repos/o/r/actions/runs?event=merge_group&head_sha=$W_X&per_page=100&page=2" 500
+mresp wait_run_page_fails_20_no_cancel e.gone 'entry-gone.json*6'
+mresp wait_run_page_fails_20_no_cancel tl 'timeline.json*6'
+madd wait_run_page_fails_20_no_cancel gruns "$(wglob gruns)" 'group-runs.json+next*6'
+madd wait_run_page_fails_20_no_cancel gruns.p2 "api repos/o/r/actions/runs?event=merge_group&head_sha=$W_G&per_page=100&page=2" '500*6'
+wrun -e "^mq: wait: .*runs on $W_X" wait_run_page_fails_20_no_cancel 20 "$(wout indeterminate)"
+no_cancel wait_run_page_fails_20_no_cancel
+qresult wait_run_page_fails_20_no_cancel '.exit == 20 and .recovery == "resume" and (.detail | test("30 minutes"))'
+wno_outcome wait_run_page_fails_20_no_cancel
+
+# Read failures back off 120, 240, 480, 600, 600 s; a complete read resets the backoff.
+wnew wait_backoff_caps_600 removed
+wafter wait_backoff_caps_600 e.live e.fail "$(wglob entry)" '500*5'
+wrun wait_backoff_caps_600 10 "$(wout removed)"
+assert_calls wait_backoff_caps_600 '^sleep 120$' 2
+assert_calls wait_backoff_caps_600 '^sleep 240$' 1
+assert_calls wait_backoff_caps_600 '^sleep 480$' 1
+assert_calls wait_backoff_caps_600 '^sleep 600$' 2
+assert_calls wait_backoff_caps_600 '^sleep ([0-9]+)$' 6
+assert_calls wait_backoff_caps_600 '^sleep (6[0-9][1-9]|[7-9][0-9][0-9]|[0-9]{4,})$' 0
+
+# 30 minutes without a successful read: 20 resume (six reads: 0, 120, 360, 840, 1440, 2040 s).
+scenario_start wait_outage_30_min_20 "$(mdir wait_outage_30_min_20)"
+mkdir -p "$(mdir wait_outage_30_min_20)"
+printf '%s 500*6\n' "$(wglob entry)" >"$(mdir wait_outage_30_min_20)/calls"
+scenario_run 20 "$(wout indeterminate)" -- wait "$W_HANDLE" --result result.json
+scenario_end
+assert_calls wait_outage_30_min_20 '^sleep' 5
+qresult wait_outage_30_min_20 '.exit == 20 and .outcome == "indeterminate" and .recovery == "resume" and (.detail | test("no complete read for 30 minutes"))'
+
+# The same outage, then a resume with readable state: no group commit was ever recorded, so
+# the one admission since the head became current (after the handle's enqueued_at) is this
+# attempt's, and its failed_checks removal is the outcome.
+wnew wait_outage_recovery_resume removed
+mresp wait_outage_recovery_resume e.live '500*6'
+qstart wait_outage_recovery_resume
+wstep wait_outage_recovery_resume 20 "$(wout indeterminate)"
+wstep wait_outage_recovery_resume 10 "$(wout removed)"
+scenario_end
+wreceipt wait_outage_recovery_resume ".outcome == \"removed\" and .group_sha == \"$W_G\" and (.group_commits // []) == []"
+
+# Evidence unreadable (20) keeps polling to the cutoff (20 resume); the resume verifies.
+wnew wait_merged_evidence_outage_then_recovers merged
+d=$(mdir wait_merged_evidence_outage_then_recovers)
+mresp wait_merged_evidence_outage_then_recovers e.gone 'entry-gone.json*7'
+mresp wait_merged_evidence_outage_then_recovers tl 'timeline.json*7'
+mresp wait_merged_evidence_outage_then_recovers gruns 'group-runs.json*7'
+mresp wait_merged_evidence_outage_then_recovers attempt1 'run.json*7'
+mresp wait_merged_evidence_outage_then_recovers run 'run.json*7'
+mresp wait_merged_evidence_outage_then_recovers hcommit '500*6'
+madd wait_merged_evidence_outage_then_recovers hcommit2 "api repos/o/r/commits/$E_HEAD" commit-head.json
+qstart wait_merged_evidence_outage_then_recovers
+wstep wait_merged_evidence_outage_then_recovers 20 "$(wout indeterminate)"
+assert_json wait_merged_evidence_outage_then_recovers cwd/result.json '.exit == 20 and .recovery == "resume" and (.detail | test("commit-"))'
+wstep wait_merged_evidence_outage_then_recovers 0 "$(wout merged)"
+scenario_end
+wreceipt wait_merged_evidence_outage_then_recovers '.outcome == "merged"'
+
+# Decision 10: a re-run attempt started after the merge is ignored; attempt 1 is credited.
+wnew wait_credited_attempt_kept_after_rerun merged
+d=$(mdir wait_credited_attempt_kept_after_rerun)
+mjq wait_credited_attempt_kept_after_rerun group-runs.json '.workflow_runs[0].run_attempt = 2'
+jq '.run_attempt = 2 | .run_started_at = "2026-12-11T04:10:00Z" | .url = "https://api.github.com/repos/o/r/actions/runs/48709354133/attempts/2"' \
+  "$eb/run.json" >"$d/attempt-2.json"
+madd wait_credited_attempt_kept_after_rerun attempt2 "api repos/o/r/actions/runs/$E_RUN/attempts/2" attempt-2.json
+wrun wait_credited_attempt_kept_after_rerun 0 "$(wout merged)"
+wreceipt wait_credited_attempt_kept_after_rerun ".run_attempt == 1 and .run_id == $E_RUN"
+# A re-run attempt started before the merge: the merge cannot be credited to one attempt.
+wnew wait_pre_merge_rerun_13 merged-bare
+d=$(mdir wait_pre_merge_rerun_13)
+mjq wait_pre_merge_rerun_13 group-runs.json '.workflow_runs[0].run_attempt = 2'
+jq '.run_attempt = 2 | .run_started_at = "2026-12-11T03:58:00Z"' "$eb/run.json" >"$d/attempt-2.json"
+wk wait_pre_merge_rerun_13 gruns gruns
+wk wait_pre_merge_rerun_13 attempt1 attempt1
+madd wait_pre_merge_rerun_13 attempt2 "api repos/o/r/actions/runs/$E_RUN/attempts/2" attempt-2.json
+wrun -e 'attempt 2 started' wait_pre_merge_rerun_13 13 "$(wout merged-unverified)"
+qresult wait_pre_merge_rerun_13 '.exit == 13 and .outcome == "merged-unverified" and .recovery == "escalate"'
+wreceipt wait_pre_merge_rerun_13 '.outcome == "merged-unverified"'
+
+# Evidence 15 (every lane ran only its Placeholder): 13.
+wnew wait_merged_placeholder_only_13 merged
+mjq wait_merged_placeholder_only_13 jobs.json \
+  '.jobs |= map(.steps |= map(if .name == "Placeholder" then .conclusion = "success" elif .name == "Task" then .conclusion = "skipped" else . end))'
+mdrop wait_merged_placeholder_only_13 landed
+wrun -e 'Placeholder success, want skipped' wait_merged_placeholder_only_13 13 "$(wout merged-unverified)"
+qresult wait_merged_placeholder_only_13 '.exit == 13 and (.detail | test("evidence"))'
+
+# The merged event names another commit than the attempt's removal: 13.
+wnew wait_merged_wrong_sha_13 merged-bare
+d=$(mdir wait_merged_wrong_sha_13)
+mjq wait_merged_wrong_sha_13 timeline.json ".data.repository.pullRequest.timelineItems.nodes |= map(if .__typename == \"MergedEvent\" then .commit.oid = \"$W_Z\" else . end)"
+mjq wait_merged_wrong_sha_13 entry-gone.json ".data.repository.pullRequest.mergeCommit.oid = \"$W_Z\""
+wrun wait_merged_wrong_sha_13 13 "$(wout merged-unverified)"
+qresult wait_merged_wrong_sha_13 ".exit == 13 and (.detail | test(\"$W_Z\"))"
+# The group commit (merged event and removal) differs from the PR's merge commit: 13.
+wnew wait_group_sha_differs_from_landed_13 merged-bare
+mjq wait_group_sha_differs_from_landed_13 entry-gone.json ".data.repository.pullRequest.mergeCommit.oid = \"$W_Z\""
+wrun wait_group_sha_differs_from_landed_13 13 "$(wout merged-unverified)"
+qresult wait_group_sha_differs_from_landed_13 ".exit == 13 and (.detail | test(\"landed $W_Z\"))"
+wreceipt wait_group_sha_differs_from_landed_13 ".outcome == \"merged-unverified\" and .landed_sha == \"$W_Z\" and .group_sha == \"$W_G\""
+# The landed commit is not reachable from main: 13.
+wnew wait_landed_not_on_target_13 merged
+mjq wait_landed_not_on_target_13 compare.json '.status = "diverged"'
+wrun wait_landed_not_on_target_13 13 "$(wout merged-unverified)"
+
+# A merged removal whose MergedEvent is not published yet is merged evidence still
+# incomplete (decision 3): it keeps polling and ends 20 resume at the read cutoff.
+wnew wait_merged_event_missing_20_resume merged-bare
+mjq wait_merged_event_missing_20_resume timeline.json '.data.repository.pullRequest.timelineItems.nodes |= map(select(.__typename != "MergedEvent"))'
+mresp wait_merged_event_missing_20_resume e.gone 'entry-gone.json*6'
+mresp wait_merged_event_missing_20_resume tl 'timeline.json*6'
+wrun wait_merged_event_missing_20_resume 20 "$(wout indeterminate)"
+qresult wait_merged_event_missing_20_resume '.recovery == "resume" and (.detail | test("without a merged event"))'
+wno_outcome wait_merged_event_missing_20_resume
+
+# Q12: same head, entry A dequeued (manual by the-sarge, on 7bcf…), entry B merged (cccc…).
+# Each handle gets its own attempt's outcome; A's handle on a host without its receipt
+# escalates (two admissions since the head became current).
+A_ENTRY=MQE_lQDOWO_DNs8AAAABV9aaaa4ABiX2zgTLAAA
+A_HANDLE=$(henc "$(wjson "$A_ENTRY" 2026-12-11T03:50:10Z "$Q_OP2")")
+wnew wait_A_removed_B_merged_same_head merged
+d=$(mdir wait_A_removed_B_merged_same_head)
+jq --arg a "$W_X" '.data.repository.pullRequest.timelineItems.nodes |= (.[0:2] + [
+    {__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-11T03:50:10Z", actor: {login: "the-sarge"}, enqueuer: {login: "the-sarge"}},
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-11T03:51:00Z", actor: {login: "the-sarge"}, reason: "manual", beforeCommit: {oid: $a}}]
+    + .[2:])' "$wb/timeline.json" >"$d/timeline.json"
+jq --arg a "$A_ENTRY" --arg x "$W_X" '.data.node.id = $a | .data.node.headCommit.oid = $x | .data.node.position = 1' "$wb/entry-live.json" >"$d/a-live.json"
+jq --arg a "$A_ENTRY" '.errors[0].message = "Could not resolve to a node with the global id of '"'"'\($a)'"'"'."
+  | .data.repository.pullRequest |= (.state = "OPEN" | .mergeCommit = null)' "$wb/entry-gone.json" >"$d/a-gone.json"
+wrun_on "$d/x-runs.json" "$R_X" "$W_X" completed
+{
+  printf 'a.live\tapi graphql *node(id:*-f entry=%s\ta-live.json\n' "$A_ENTRY"
+  printf 'a.gone\tapi graphql *node(id:*-f entry=%s\ta-gone.json*2\n' "$A_ENTRY"
+  printf 'a.tl\t%s\ttimeline.json*2\n' "$(wglob timeline)"
+  printf 'a.x\t%s\tx-runs.json\n' "$(wglob xruns)"
+} >"$d/keys.a"
+cat "$d/keys.a" "$d/keys" >"$d/keys.tmp" && mv "$d/keys.tmp" "$d/keys"
+qstart wait_A_removed_B_merged_same_head
+wstep wait_A_removed_B_merged_same_head 16 "$(wout withdrawn "$A_HANDLE")" "$A_HANDLE"
+wstep wait_A_removed_B_merged_same_head 0 "$(wout merged)"
+wstep -E XDG_STATE_HOME="$sb/host2" -e 'admissions' wait_A_removed_B_merged_same_head 20 "$(wout indeterminate "$A_HANDLE")" "$A_HANDLE"
+scenario_end
+wreceipt wait_A_removed_B_merged_same_head ".outcome == \"withdrawn\" and .group_sha == \"$W_X\"" "$A_HANDLE"
+wreceipt wait_A_removed_B_merged_same_head ".outcome == \"merged\" and .group_sha == \"$W_G\""
+no_cancel wait_A_removed_B_merged_same_head
+
+# A host with no receipt: the one admission after the handle's enqueued_at is this
+# attempt's, and its merge is verified.
+wnew wait_receipt_free_second_host merged
+mdrop wait_receipt_free_second_host e.live
+qstart wait_receipt_free_second_host
+wstep -E XDG_STATE_HOME="$sb/host2" wait_receipt_free_second_host 0 "$(wout merged)"
+scenario_end
+wsleeps wait_receipt_free_second_host 0
+assert_json wait_receipt_free_second_host "host2/mq/v1/$(hsha o/r)/7/$W_HEAD/receipt-$(hsha "$W_HANDLE").json" \
+  ".outcome == \"merged\" and .group_sha == \"$W_G\" and .assessed_base == null"
+
+# No recorded group commit and two admissions since the head became current: the attempt
+# cannot be identified; complete reads escalate at once.
+wnew wait_unattributable_after_complete_reads_escalate none
+mdrop wait_unattributable_after_complete_reads_escalate e.live
+wtl wait_unattributable_after_complete_reads_escalate timeline.json "[$(wremoved failed_checks github-merge-queue $W_Z),
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T03:56:00Z\", actor: {login: \"the-sarge\"}},
+  $(wremoved failed_checks github-merge-queue)]"
+wrun -e 'admissions' wait_unattributable_after_complete_reads_escalate 20 "$(wout indeterminate)"
+qresult wait_unattributable_after_complete_reads_escalate '.exit == 20 and .recovery == "escalate"'
+wsleeps wait_unattributable_after_complete_reads_escalate 0
+no_cancel wait_unattributable_after_complete_reads_escalate
+wno_outcome wait_unattributable_after_complete_reads_escalate
+
+# Entry gone, no Removed event: keep polling; 30 minutes of successful reads → 20 escalate.
+wnew wait_gone_without_removal_30_min_escalate none
+mresp wait_gone_without_removal_30_min_escalate e.gone 'entry-gone.json*16'
+mresp wait_gone_without_removal_30_min_escalate tl 'timeline.json*16'
+wrun wait_gone_without_removal_30_min_escalate 20 "$(wout indeterminate)"
+qresult wait_gone_without_removal_30_min_escalate '.recovery == "escalate" and (.detail | test("30 minutes"))'
+assert_calls wait_gone_without_removal_30_min_escalate '^sleep 120$' 16
+
+# One watcher per entry: a live watcher on this host refuses a second; a dead one is replaced;
+# another host's lock is the coordinator's to transfer.
+wnew wait_second_watcher_refused removed
+qstart wait_second_watcher_refused
+read -r -a w_args <"$(mdir wait_second_watcher_refused)/args"
+scenario_spawn -E MQ_TEST_HOLD_AT=wait-locked first -- "${w_args[@]}"
+scenario_await wait-locked
+scenario_run -e 'watcher' 20 "$(wout indeterminate)" -- wait "$W_HANDLE" --result second.json
+scenario_release wait-locked
+scenario_join first 10 "$(wout removed)"
+scenario_end
+assert_json wait_second_watcher_refused cwd/second.json '.exit == 20 and .recovery == "escalate" and (.detail | test("watcher"))'
+assert_calls wait_second_watcher_refused 'node\(id:' 2
+
+wnew wait_dead_watcher_replaced removed
+qstart wait_dead_watcher_replaced
+wstep -E MQ_TEST_KILL_AT=wait-locked wait_dead_watcher_replaced 137 '^$'
+[ -d "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")" ] || problem "the killed watcher left no lock"
+wstep wait_dead_watcher_replaced 10 "$(wout removed)"
+[ ! -e "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")" ] || problem "the watcher lock was not removed on exit"
+scenario_end
+
+scenario_start wait_other_host_lock_escalate
+mkdir -p "$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")"
+printf 'other-host\n' >"$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")/host"
+printf '1\n' >"$sb/$W_STATE_REL/wait-$(hsha "$W_ENTRY")/pid"
+scenario_run -e 'other-host' 20 "$(wout indeterminate)" -- wait "$W_HANDLE" --result result.json
+scenario_end
+qresult wait_other_host_lock_escalate '.recovery == "escalate"'
+assert_calls wait_other_host_lock_escalate '^gh ' 0
+
+# Local tooling failures: 2, an error result, no remote call.
+scenario_start wait_tooling_failure_2/state-unwritable
+printf 'a file\n' >"$sb/statefile"
+scenario_run -E XDG_STATE_HOME="$sb/statefile" -e '^mq: ' 2 '^$' -- wait "$W_HANDLE" --result result.json
+scenario_end
+assert_calls wait_tooling_failure_2/state-unwritable '^gh ' 0
+qresult wait_tooling_failure_2/state-unwritable '.exit == 2 and .outcome == "error" and .recovery == "escalate"'
+scenario_start wait_tooling_failure_2/receipt-corrupt
+mkdir -p "$sb/$W_STATE_REL"
+printf 'not json\n' >"$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json"
+scenario_run -e 'receipt' 2 '^$' -- wait "$W_HANDLE" --result result.json
+scenario_end
+assert_calls wait_tooling_failure_2/receipt-corrupt '^gh ' 0
+qresult wait_tooling_failure_2/receipt-corrupt '.exit == 2 and .outcome == "error"'
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1

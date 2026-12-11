@@ -10,7 +10,7 @@
 #             13 merged-unverified; 20 indeterminate; 2 usage
 #   status    0 report printed; 20 unreadable; 2 usage
 # Exit 2 also covers a missing required tool (gh, jq and git; shape needs only jq and yq;
-# evidence and enqueue need yq too) or an unresolvable repository.
+# evidence, enqueue and wait need yq too) or an unresolvable repository.
 #
 # mq shape <workflow-file> --policy <policy-file> [--others <dir>]
 #   Checks a merge-queue variant ci.yml against a version-1 policy (schema, rules
@@ -42,6 +42,12 @@
 #   base-moved <sha> (14) or <outcome>: <detail>, and writes the result file. The
 #   handle, the state directory, the result file and the steps are documented in the
 #   attempts and enqueue sections below.
+#
+# mq wait <handle> [--result FILE]
+#   Follows one admitted attempt until GitHub ends it and reports that attempt's own
+#   outcome: prints <outcome> <handle> (merged 0, removed 10, closed 11, superseded 12,
+#   merged-unverified 13, withdrawn 16, indeterminate 20), the detail on stderr, and
+#   writes the result file. The rules are documented in the wait section below.
 #
 # Building blocks for the commands:
 #   gh_call <out-var> api <gh api args...>
@@ -79,7 +85,8 @@
 #                    kill mq with SIGKILL, or hold it until released, at a named
 #                    point (mq_test_point). Enqueue's points: after-absence,
 #                    after-prepared, before-claim, after-sending, after-response,
-#                    after-persist, after-result, in-cleanup.
+#                    after-persist, after-result, in-cleanup. Wait's: wait-locked,
+#                    wait-recorded.
 set -euo pipefail
 
 usage() {
@@ -114,10 +121,15 @@ Usage of enqueue: mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --res
   prints the attempt handle (exit 0), base-moved <sha> (14), or head-changed: (12),
   refused: (15) or indeterminate: (20) with a detail; the result file says how to
   recover: none, resume (the same op again), escalate (the owner) or new-op
+Usage of wait:  mq wait <handle> [--result FILE]
+  prints <outcome> <handle>: merged (0), removed (10), closed (11), superseded (12),
+  merged-unverified (13), withdrawn (16) or indeterminate (20); the detail goes to
+  stderr and the result file
 
 Without --repo, the repository comes from the checkout's origin remote.
 Exit 2 means a usage error, a missing tool (gh, jq and git; shape needs only jq and
-yq; evidence and enqueue need yq too) or an unresolvable repository.
+yq; evidence, enqueue and wait need yq too), an unresolvable repository or, for wait,
+a local tooling failure (an unwritable state directory or an unreadable receipt).
 EOF
   printf '%s' "$text"
 }
@@ -1582,7 +1594,7 @@ cmd_evidence() {
   printf 'verified %s attempt %s %s %s\n' "$ev_id" "$ev_attempt" "$ev_want_event" "$ev_sha"
 }
 
-# --- attempts: handle, state and result files (enqueue now; wait and status reuse) ---
+# --- attempts: handle, state and result files (enqueue and wait; status reuses) ------
 # Handle: "mq1." + unpadded base64url of the compact JSON
 #   {"v":1,"repo":"o/r","base":"main","pr":N,"head":"<sha>","entry":"<id>","enqueued_at":"<iso>","op":"<uuid>"}
 # with the keys in that order. The base64 is jq's (@base64/@base64d), so BSD and GNU
@@ -1597,8 +1609,10 @@ cmd_evidence() {
 #   claim-<op>/           mkdir'd by the one process that may send (host, pid inside)
 #   snapshot-<op>.json    the pre-jump queue and group-run snapshot (--jump)
 #   cleanup-<op>.json     the jump cleanup's progress
+#   wait-<sha256(entry)>/ the one watcher of an entry on this host (host, pid inside)
 # and per handle receipt-<sha256(handle)>.json (mq_receipt_path; fields of the status
-# JSON, merged by mq_receipt_merge).
+# JSON, merged by mq_receipt_merge; wait adds group_commits, cancelled_runs and
+# outcome_detail, and its recorded outcome is final).
 #
 # Result file (--result FILE, temp file and mv before exit): mq_result_write.
 MQ_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -1890,8 +1904,17 @@ GQL
 # where the receipt's group_sha is consumed: a failure whose beforeCommit equals it is
 # the --retry-of attempt.
 # Output, one line: "ok <first|readmit|retry>", "refuse <detail>" or "escalate <detail>".
+# Shared by the retry rule and wait (decision 3): mq_user, a removal actor that is a
+# person; mq_closed_before($i), on the timeline nodes: the PR was closed before index $i
+# (the latest ClosedEvent or ReopenedEvent before it in timeline order is a ClosedEvent;
+# R27: never by createdAt).
+IFS= read -r -d '' MQ_ATTEMPT_DEFS <<'JQ' || true
+def mq_user: type == "string" and length > 0 and . != "github-merge-queue" and (endswith("[bot]") | not);
+def mq_closed_before($i): [to_entries[] | select(.key < $i
+    and (.value.__typename == "ClosedEvent" or .value.__typename == "ReopenedEvent")) | .value.__typename]
+  | if length == 0 then false else last == "ClosedEvent" end;
+JQ
 IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
-def user: type == "string" and length > 0 and . != "github-merge-queue" and (endswith("[bot]") | not);
 . as $all
 | mq_head_index($s) as $h
 | (reduce ([to_entries[] | select(.key > $h)][]) as $e ({open: null, attempts: [], err: null};
@@ -1905,15 +1928,11 @@ def user: type == "string" and length > 0 and . != "github-merge-queue" and (end
       else .attempts += [{added: .open, at: $v.createdAt, index: $e.key, reason: $v.reason,
           actor: ($v.actor.login? // null), before: ($v.beforeCommit.oid? // null)}] | .open = null end
     else . end)) as $w
-# R27: closed at a removal means the latest ClosedEvent or ReopenedEvent before it in
-# timeline order (never by createdAt) is a ClosedEvent.
-| def closed_before($i): [$all | to_entries[] | select(.key < $i
-      and (.value.__typename == "ClosedEvent" or .value.__typename == "ReopenedEvent")) | .value.__typename]
-    | if length == 0 then false else last == "ClosedEvent" end;
-  ($w.attempts | map(. + {class: (
+# R27: closed at a removal (mq_closed_before) reads timeline order.
+| ($w.attempts | map(. + {class: (
       if .reason == "failed_checks" or .reason == "merge_conflict" then "failure"
-      elif .reason == "manual" and (.actor | user) then "withdrawn"
-      elif .reason == "manual" and .actor == "github-merge-queue" and closed_before(.index) then "closed"
+      elif .reason == "manual" and (.actor | mq_user) then "withdrawn"
+      elif .reason == "manual" and .actor == "github-merge-queue" and (.index as $i | $all | mq_closed_before($i)) then "closed"
       else "indeterminate" end)})) as $a
 | ([$a[] | select(.class == "failure")] | length) as $failures
 | ($a | last) as $last
@@ -2253,7 +2272,7 @@ enq_retry_rule() {
     if [ -f "$receipt" ]; then group=$(jq -r '.group_sha // "" | strings' "$receipt" 2>/dev/null) || group=''; fi
   fi
   r=$(jq -r --arg s "$enq_head" --arg readmit "$enq_readmit" --arg retry "$retry" --arg retry_at "$retry_at" \
-    --arg group "$group" "$MQ_READY_DEFS$MQ_HISTORY_JQ" <<<"$enq_timeline") || die 2 "enqueue: internal error: retry rule"
+    --arg group "$group" "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_HISTORY_JQ" <<<"$enq_timeline") || die 2 "enqueue: internal error: retry rule"
   case $r in
     ok\ *) ;;
     refuse\ *) enq_fail 15 "${r#refuse }" ;;
@@ -2670,8 +2689,620 @@ enq_follow() {
   esac
 }
 
+# --- wait -------------------------------------------------------------------------------
+# mq wait <handle> [--result FILE]
+# Follows one admitted attempt (the handle's entry) until GitHub ends it and reports that
+# attempt's own outcome, never another attempt's. Prints "<outcome> <handle>" on stdout
+# and the detail on stderr, and writes the result file (mq_result_write). Exits: 0
+# merged, 10 removed, 16 withdrawn, 11 closed, 12 superseded, 13 merged-unverified, 20
+# indeterminate, 2 usage or a local tooling failure. Recovery: 0 and 11 none; 10 and 12
+# new-op (the next admission is a fresh op); 13 and 16 escalate (the owner decides); 20
+# resume (reads failed) or escalate (complete reads that cannot be resolved).
+#
+# 1. The handle is validated before any path or remote call (exit 2), and the receipt
+#    (mq_receipt_path, this handle's) must be one when present (else 2).
+# 2. A receipt that recorded an outcome returns it unchanged, with no read: a result once
+#    established is kept when the PR is later closed, reopened or readmitted (decision 3).
+# 3. One watcher per entry: mkdir wait-<sha256(entry)>/ in the attempt's state directory,
+#    holding host and pid. A live pid on this host, or another host's lock: 20 escalate
+#    (the coordinator transfers watcher ownership by entry ID); a dead pid on this host
+#    is replaced. The lock is removed on exit.
+# 4. Polls every 120 s; each poll reads the entry (node(id:)) with the PR (MQ_WAIT_QUERY).
+#    Live: each new non-null headCommit is appended to the receipt's group_commits and
+#    becomes its group_sha, written at once (decision 1); once the entry was read on one
+#    commit and later on another, the unfinished runs on the earlier commits are cancelled
+#    (decision 6 (b)); a PR head other than the handle's: 12.
+#    Gone (NOT_FOUND): the whole history (every page) gives the attempt's ending
+#    (MQ_WAIT_JQ), the removal's beforeCommit becomes group_sha, and decision 3 maps it:
+#    failed_checks or merge_conflict by github-merge-queue 10; manual by a user 16; manual
+#    by github-merge-queue with the PR closed at the removal 11; merged by
+#    github-merge-queue: step 5; any other reason or actor: 20 escalate. Unresolved: a
+#    changed PR head is 12; otherwise it keeps polling, and 30 minutes of successful
+#    reads still unresolved are 20 escalate (at once when the attempt can never be
+#    identified).
+# 5. Merged (decision 10): the attempt's group commit G must equal the MergedEvent's
+#    commit and the PR's mergeCommit (the landed SHA), else 13. The one ci.yml
+#    merge_group run on G for this PR's queue ref (every page; more than one: 13) is
+#    credited only when its attempt 1 started before the merge (MergedEvent.createdAt)
+#    and no later attempt started at or before it (attempt-scoped run records; attempts
+#    started after the merge are ignored), else 13. `mq evidence <run> --attempt 1
+#    --expect-sha G --expect-event merge_group --pr N --base-ref <target>` runs in-process:
+#    15 → 13, 20 keeps polling. The landed SHA must be reachable from the target
+#    (compare <landed>...<target>: ahead or identical), else 13. Then 0.
+# 6. A failed or incomplete read (403 included, R11) backs off 120, 240, 480, 600 s; 30
+#    minutes without a complete read: 20 resume. Never `gh run watch`.
+# 7. An outcome (0, 10, 11, 12, 13, 16) is recorded in the receipt first. Then on 10, 16,
+#    11 and a 12 whose entry ended unmerged, the unfinished runs on the attempt's
+#    beforeCommit and recorded group commits are cancelled (decision 6 (a); Q5: GitHub
+#    leaves them running). Runs are cancelled only when they are ci.yml merge_group runs
+#    on that commit with a gh-readonly-queue/<target>/pr-<N>-<sha> ref, once per run ID
+#    (the receipt's cancelled_runs); a cleanup read or cancel failure is logged on its own
+#    stderr line and never changes the outcome.
+#
+# Receipt fields wait writes (the status JSON's keys, plus group_commits, cancelled_runs
+# and outcome_detail): op, pr, certified_head, entry, enqueued_at and assessed_base (null
+# unless enqueue recorded it), state and position (the live entry), group_commits,
+# group_sha, group_base, landed_sha, run_id, run_attempt, run_url, outcome, recovery.
+IFS= read -r -d '' MQ_WAIT_QUERY <<'GQL' || true
+query($owner: String!, $name: String!, $number: Int!, $entry: ID!) {
+  node(id: $entry) {
+    __typename
+    ... on MergeQueueEntry { id state position headCommit { oid } baseCommit { oid } pullRequest { number } }
+  }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { state headRefOid baseRefName mergeCommit { oid } }
+  }
+}
+GQL
+
+# The poll's read. Arguments: $entry, $pr. Output: kind (live, gone or foreign), the PR's
+# state, head, base and merge commit, and for a live entry its state, position and
+# headCommit, joined by U+001F; an error when any of it is unreadable. Gone needs the one
+# NOT_FOUND error on node; any other error is unreadable.
+IFS= read -r -d '' MQ_WAIT_READ_JQ <<'JQ' || true
+def s: type == "string" and length > 0;
+def sha: type == "string" and test("^[0-9a-f]{40}$");
+if type != "object" or (.data | type) != "object" then error("malformed") else . end
+| .data.repository.pullRequest as $p
+| if ($p | type) != "object" or ($p.state | s | not) or ($p.headRefOid | sha | not) or ($p.baseRefName | s | not)
+    or ($p | has("mergeCommit") | not) or ($p.mergeCommit != null and ($p.mergeCommit.oid | sha | not))
+  then error("pull request") else . end
+| (.errors // []) as $e
+| (if (.data | has("node") | not) then error("node")
+   elif .data.node == null then
+     if ($e | type) == "array" and ($e | length) == 1 and $e[0].type == "NOT_FOUND" and $e[0].path == ["node"]
+     then "gone" else error("errors") end
+   elif $e != [] then error("errors")
+   else .data.node as $n
+     | if $n.__typename != "MergeQueueEntry" or $n.id != $entry then error("node")
+       elif $n.pullRequest.number? != $pr then "foreign"
+       elif ($n.state | s | not) or ($n.headCommit != null and ($n.headCommit.oid | sha | not))
+         or ($n.position != null and ($n.position | type) != "number") then error("entry")
+       else "live" end
+   end) as $k
+| [$k, $p.state, $p.headRefOid, $p.baseRefName, ($p.mergeCommit.oid? // ""),
+   (if $k == "live" then .data.node.state else "" end),
+   (if $k == "live" then (.data.node.position // "" | tostring) else "" end),
+   (if $k == "live" then (.data.node.headCommit.oid? // "") else "" end)] | join("\u001f")
+JQ
+
+# The attempt's ending (decision 1). Input: the history nodes (MQ_HISTORY_QUERY) in
+# timeline order. Arguments: $s (the handle's head), $commits (the receipt's
+# group_commits) and $at (the handle's enqueued_at). The attempt's removal is the one
+# whose beforeCommit is a recorded group commit; without one, the removal after the one
+# admission since the head became current, when that admission is at or after $at less
+# 1 s (mutation and event clocks differ) and the only one. Output: {kind: "ended", class
+# (merged, removed, withdrawn, closed or unknown), reason, actor, before, at, how,
+# merge_commit, merge_at} or {kind: "unresolved", permanent, why}; permanent when no
+# later read can identify the attempt.
+IFS= read -r -d '' MQ_WAIT_JQ <<'JQ' || true
+. as $all
+| [to_entries[] | .value + {i: .key}] as $ev
+| mq_head_index($s) as $h
+| [$ev[] | select(.__typename == "MergedEvent")] as $merges
+| ($merges[0] // null) as $m
+| [$ev[] | select(.__typename == "AddedToMergeQueueEvent" and .i > $h)] as $adds
+| def rec($c): $c != null and any($commits[]; . == $c);
+  def ending($r; $how):
+    {kind: "ended", how: $how, reason: ($r.reason // "null"), actor: ($r.actor.login? // "unknown"),
+     before: ($r.beforeCommit.oid? // ""), at: $r.createdAt, closed: ($all | mq_closed_before($r.i)),
+     merge_commit: ($m.commit.oid? // ""), merge_at: ($m.createdAt? // "")}
+    | .class = (if .reason == "merged" and .actor == "github-merge-queue" then "merged"
+        elif (.reason == "failed_checks" or .reason == "merge_conflict") and .actor == "github-merge-queue" then "removed"
+        elif .reason == "manual" and (.actor | mq_user) then "withdrawn"
+        elif .reason == "manual" and .actor == "github-merge-queue" and .closed then "closed"
+        else "unknown" end);
+  [$ev[] | select(.__typename == "RemovedFromMergeQueueEvent" and rec(.beforeCommit.oid? // null))] as $rc
+| if ($merges | length) > 1 then {kind: "unresolved", permanent: true, why: "the history has \($merges | length) merged events"}
+  elif ($rc | length) > 1 then {kind: "unresolved", permanent: true, why: "\($rc | length) removals name recorded group commits"}
+  elif ($rc | length) == 1 then ending($rc[0]; "its removal names recorded group commit \($rc[0].beforeCommit.oid)")
+  elif $m != null and rec($m.commit.oid? // null) then
+    {kind: "unresolved", permanent: false,
+     why: "merged event at \($m.createdAt) on recorded group commit \($m.commit.oid) without its removal event"}
+  elif ($adds | length) == 1 and ($adds[0].createdAt | fromdate) >= ($at | fromdate) - 1 then
+    ([$ev[] | select(.i > $adds[0].i and .__typename == "RemovedFromMergeQueueEvent")][0]) as $r
+    | if $r == null
+      then {kind: "unresolved", permanent: false,
+        why: "the one admission since the head became current (\($adds[0].createdAt)) has no removal event"}
+      else ending($r; "the one admission since the head became current, at \($adds[0].createdAt)") end
+  elif ($commits | length) == 0 and ($adds | length) >= 2 then
+    {kind: "unresolved", permanent: true,
+     why: "\($adds | length) admissions since the head became current and no group commit recorded for this attempt"}
+  else {kind: "unresolved", permanent: false,
+    why: "no removal names a recorded group commit (\($commits | join(" ") | if . == "" then "none" else . end)) and \($adds | length) admissions since the head became current"}
+  end
+JQ
+
+# This PR's ci.yml merge_group runs on one commit. Input: a runs list. Arguments: $s
+# (the commit), $p (MQ_CI_PATH), $prefix (gh-readonly-queue/<target>/pr-<N>-). An entry
+# without a field the filter reads makes the list unreadable (error), never shorter.
+IFS= read -r -d '' MQ_WAIT_RUNS_JQ <<'JQ' || true
+def s: type == "string";
+if type == "array" and all(.[]; type == "object" and (.id | type) == "number" and (.path | s) and (.event | s)
+    and (.head_sha | s) and (.head_branch | s) and (.status | s) and (.run_attempt | type) == "number")
+then [.[] | select(.path == $p and .event == "merge_group" and .head_sha == $s and (.head_branch | startswith($prefix))
+    and (.head_branch[($prefix | length):] | test("^[0-9a-f]{40}$")))]
+else error("malformed") end
+JQ
+
+wt_result=''
+wt_result_done=0
+wt_lock_dir=''
+wt_handle_ok=''
+wt_op=''
+wt_swept=''
+
+wt_word() {
+  case $1 in
+    0) printf merged ;;
+    10) printf removed ;;
+    11) printf closed ;;
+    12) printf superseded ;;
+    13) printf merged-unverified ;;
+    16) printf withdrawn ;;
+    20) printf indeterminate ;;
+    *) printf error ;;
+  esac
+}
+wt_exit_of() {
+  case $1 in
+    merged) printf 0 ;;
+    removed) printf 10 ;;
+    closed) printf 11 ;;
+    superseded) printf 12 ;;
+    merged-unverified) printf 13 ;;
+    withdrawn) printf 16 ;;
+    *) die 2 "wait: the receipt records an unknown outcome '$1'" ;;
+  esac
+}
+wt_recovery() {
+  case $1 in
+    0 | 11) printf none ;;
+    10 | 12) printf new-op ;;
+    *) printf escalate ;;
+  esac
+}
+
+# wt_end <exit> <recovery> <detail>: the result file, the detail (stderr), the result
+# line (stdout), and the exit.
+wt_end() {
+  local rc=$1 recovery=$2 detail=${3//$'\n'/ } pos=''
+  if [ -f "$wt_receipt" ]; then pos=$(jq -r '.position | numbers | tostring' "$wt_receipt" 2>/dev/null) || pos=''; fi
+  if [ -n "$wt_result" ]; then
+    mq_result_write "$wt_result" wait "$wt_op" "$rc" "$recovery" "$detail" "$wt_handle" "$pos"
+  fi
+  wt_result_done=1
+  printf 'mq: wait: %s\n' "$detail" >&2
+  printf '%s %s\n' "$(wt_word "$rc")" "$wt_handle"
+  exit "$rc"
+}
+
+# wt_on_exit: removes the private directory and this watcher's lock; a run that ends
+# without a result (a die, a set -e abort) still writes one, as an error for the owner.
+wt_on_exit() {
+  local rc=$?
+  if [ -n "$mq_tmp" ]; then rm -rf "$mq_tmp"; fi
+  if [ -n "$wt_lock_dir" ]; then rm -rf "$wt_lock_dir"; fi
+  if [ "$wt_result_done" = 0 ] && [ -n "$wt_result" ]; then
+    wt_result_done=1
+    (mq_result_write "$wt_result" wait "$wt_op" "$rc" escalate "${MQ_DIE_MSG:-mq exited with $rc}" "$wt_handle_ok") || true
+  fi
+  return "$rc"
+}
+
+# wt_update <jq-program> [jq args...]: the receipt rewritten by the program (temp file and mv).
+wt_update() {
+  local prog=$1 json
+  shift
+  json=$(jq -c --arg mq_handle "$wt_handle" "$@" "$prog"' | .v = 1 | .handle = $mq_handle' "$wt_receipt") ||
+    die 2 "wait: cannot update the receipt ${wt_receipt##*/}"
+  mq_write_json "$wt_receipt" "$json"
+}
+
+# wt_finish <exit> <detail> [commits]: records the outcome, cancels the unfinished runs on
+# the commits (decision 6 (a)), and ends.
+wt_finish() {
+  local rc=$1 detail=$2 recovery
+  recovery=$(wt_recovery "$rc")
+  # shellcheck disable=SC2016 # a jq program
+  wt_update '.outcome = $o | .recovery = $r | .outcome_detail = $d' --arg o "$(wt_word "$rc")" --arg r "$recovery" \
+    --arg d "$detail"
+  mq_test_point wait-recorded
+  # shellcheck disable=SC2086 # SHAs, one word each
+  if [ -n "${3:-}" ]; then wt_cancel_on $3 || true; fi
+  wt_end "$rc" "$recovery" "$detail"
+}
+
+# wt_cleanup_commits <before>: the attempt's recorded group commits and its beforeCommit.
+wt_cleanup_commits() {
+  jq -r --arg b "$1" '(.group_commits // []) + (if $b == "" then [] else [$b] end) | unique | join(" ")' "$wt_receipt" ||
+    die 2 "wait: internal error: cleanup commits"
+}
+
+# wt_cancel_on <sha...>: cancels, once per run ID, the unfinished ci.yml merge_group runs
+# of this PR's queue ref on each commit. Returns 1 when a list was unreadable. Failures
+# are logged, one stderr line each.
+wt_cancel_on() {
+  local sha body ids id r rc=0 prefix="gh-readonly-queue/$wt_base/pr-$wt_pr-"
+  for sha in "$@"; do
+    gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$sha"
+    if [ "$MQ_ERR" != ok ]; then
+      printf 'mq: wait: cleanup: the runs on %s are unreadable (%s); none cancelled there\n' "$sha" "$(mq_status)" >&2
+      rc=1
+      continue
+    fi
+    if ! ids=$(jq -r --arg s "$sha" --arg p "$MQ_CI_PATH" --arg prefix "$prefix" \
+      "$MQ_WAIT_RUNS_JQ"' | map(select(.status != "completed")) | .[].id' <<<"$body" 2>/dev/null); then
+      printf 'mq: wait: cleanup: the runs on %s are unreadable (malformed); none cancelled there\n' "$sha" >&2
+      rc=1
+      continue
+    fi
+    for id in $ids; do
+      if jq -e --argjson id "$id" '(.cancelled_runs // []) | any(. == $id)' "$wt_receipt" >/dev/null 2>&1; then continue; fi
+      gh_call r api -X POST "repos/$mq_repo/actions/runs/$id/cancel"
+      if [ "$MQ_ERR" = ok ]; then
+        printf 'mq: wait: cancelled run %s on %s\n' "$id" "$sha" >&2
+      else
+        printf 'mq: wait: cancelling run %s failed (%s)\n' "$id" "$(mq_status)" >&2
+      fi
+      # shellcheck disable=SC2016 # a jq program
+      wt_update '.cancelled_runs = ((.cancelled_runs // []) + [$id])' --argjson id "$id"
+    done
+  done
+  return "$rc"
+}
+
+# wt_read: one poll's read (MQ_WAIT_QUERY). Sets wt_kind, wt_p_* and wt_e_*; returns 1
+# with mq_read_detail when unreadable.
+wt_read() {
+  local body r
+  gh_call body api graphql -f "query=$MQ_WAIT_QUERY" -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" \
+    -F "number=$wt_pr" -f "entry=$wt_entry"
+  if [ "$MQ_ERR" != ok ]; then mq_read_detail="entry-$(mq_status)"; return 1; fi
+  if ! r=$(jq -r --arg entry "$wt_entry" --argjson pr "$wt_pr" "$MQ_WAIT_READ_JQ" <<<"$body" 2>/dev/null); then
+    mq_read_detail='entry-malformed'
+    return 1
+  fi
+  IFS=$'\x1f' read -r wt_kind wt_p_state wt_p_head _ wt_p_merge wt_e_state wt_e_pos wt_e_commit <<<"$r"
+}
+
+# wt_live: the entry lives. Its group commits are recorded and swept (decision 6 (b)).
+wt_live() {
+  local commits c
+  # shellcheck disable=SC2016 # a jq program
+  wt_update '.state = $s | .position = (if $p == "" then null else ($p | tonumber) end)' --arg s "$wt_e_state" \
+    --arg p "$wt_e_pos"
+  if [ -n "$wt_e_commit" ] && ! jq -e --arg c "$wt_e_commit" '(.group_commits // []) | any(. == $c)' "$wt_receipt" >/dev/null; then
+    # shellcheck disable=SC2016 # a jq program
+    wt_update '.group_commits = ((.group_commits // []) + [$c]) | .group_sha = $c' --arg c "$wt_e_commit"
+  fi
+  # Every recorded commit but the latest was followed by another non-null commit.
+  commits=$(jq -r '(.group_commits // []) | .[0:-1] | .[]' "$wt_receipt") || die 2 "wait: internal error: group commits"
+  for c in $commits; do
+    case " $wt_swept " in *" $c "*) continue ;; esac
+    if wt_cancel_on "$c"; then wt_swept="$wt_swept $c"; fi
+  done
+  if [ "$wt_p_head" != "$wt_head" ]; then
+    wt_finish 12 "head pushed: pr $wt_pr head is $wt_p_head, the attempt's is $wt_head (entry $wt_entry still live)"
+  fi
+  wt_poll_state=live
+}
+
+# wt_gone: the entry ended; the history names its ending (MQ_WAIT_JQ).
+wt_gone() {
+  local tl commits r f class reason actor before at how mcommit mat why permanent detail
+  gql_nodes tl '.data.repository.pullRequest.timelineItems' -f "query=$MQ_HISTORY_QUERY" \
+    -f "owner=${mq_repo%%/*}" -f "name=${mq_repo#*/}" -F "number=$wt_pr"
+  if [ "$MQ_ERR" != ok ]; then wt_detail="timeline-$(mq_status)"; return 0; fi
+  if ! jq -e "$MQ_READY_DEFS"' mq_timeline_ok' >/dev/null 2>&1 <<<"$tl"; then
+    wt_detail='timeline-malformed'
+    return 0
+  fi
+  commits=$(jq -c '.group_commits // []' "$wt_receipt") || die 2 "wait: internal error: group commits"
+  r=$(jq -r --arg s "$wt_head" --argjson commits "$commits" --arg at "$wt_at" "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"'
+    | [.kind, (.class // ""), (.reason // ""), (.actor // ""), (.before // ""), (.at // ""), (.how // ""),
+       (.merge_commit // ""), (.merge_at // ""), (.why // ""), (.permanent // false | tostring)] | join("\u001f")' \
+    <<<"$tl") || die 2 "wait: internal error: the attempt's ending"
+  IFS=$'\x1f' read -r f class reason actor before at how mcommit mat why permanent <<<"$r"
+  if [ "$f" = unresolved ]; then
+    if [ "$wt_p_head" != "$wt_head" ]; then
+      r=''
+      if [ "$wt_p_state" != MERGED ]; then r=$(wt_cleanup_commits ''); fi
+      wt_finish 12 "head pushed: pr $wt_pr head is $wt_p_head, the attempt's is $wt_head (entry $wt_entry ended: $why)" "$r"
+    fi
+    [ "$permanent" != true ] || wt_end 20 escalate "the attempt cannot be identified: $why"
+    wt_detail=$why wt_poll_state=gone
+    return 0
+  fi
+  # shellcheck disable=SC2016 # a jq program
+  if [ -n "$before" ]; then wt_update '.group_sha = $b' --arg b "$before"; fi
+  detail="$reason by $actor at $at ($how)"
+  case $class in
+    removed) wt_finish 10 "removed: $detail" "$(wt_cleanup_commits "$before")" ;;
+    withdrawn) wt_finish 16 "withdrawn: $detail" "$(wt_cleanup_commits "$before")" ;;
+    closed) wt_finish 11 "closed: $detail, the pull request closed" "$(wt_cleanup_commits "$before")" ;;
+    merged) wt_merged "$before" "$mcommit" "$mat" "$detail" ;;
+    *) wt_end 20 escalate "removal $detail has no known outcome" ;;
+  esac
+}
+
+# wt_merged <group> <merged-event commit> <merged-event time> <detail>: step 5.
+wt_merged() {
+  local g=$1 m=$2 mat=$3 detail=$4
+  [ -n "$g" ] || wt_finish 13 "merged: $detail, without a group commit"
+  # Decision 3: merged with the evidence incomplete keeps polling to the read cutoff.
+  if [ -z "$m" ]; then
+    wt_detail="merged removal ($detail) without a merged event yet"
+    return 0
+  fi
+  [ "$m" = "$g" ] || wt_finish 13 "merged event names $m, the attempt's group commit is $g"
+  if [ "$wt_p_state" != MERGED ] || [ -z "$wt_p_merge" ]; then
+    wt_detail="pr $wt_pr not yet read as merged (state $wt_p_state)"
+    return 0
+  fi
+  # shellcheck disable=SC2016 # a jq program
+  wt_update '.landed_sha = $l' --arg l "$wt_p_merge"
+  [ "$wt_p_merge" = "$g" ] || wt_finish 13 "group sha $g differs from landed $wt_p_merge"
+  wt_credit "$g" "$mat" || return 0
+  wt_evidence "$g" || return 0
+  wt_ancestry "$wt_p_merge" || return 0
+  wt_finish 0 "merged: group $g landed on $wt_base; run $wt_run_id attempt 1 verified"
+}
+
+# wt_credit <group> <merge-time>: the credited attempt (decision 10). Sets wt_run_id;
+# returns 1 with wt_detail when a read is incomplete; ends with 13 when no single
+# attempt before the merge exists.
+wt_credit() {
+  local g=$1 mat=$2 body runs n id attempts url branch k started v
+  gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$g"
+  if [ "$MQ_ERR" != ok ]; then wt_detail="group-runs-$(mq_status)"; return 1; fi
+  if ! runs=$(jq -c --arg s "$g" --arg p "$MQ_CI_PATH" --arg prefix "gh-readonly-queue/$wt_base/pr-$wt_pr-" \
+    "$MQ_WAIT_RUNS_JQ" <<<"$body" 2>/dev/null); then
+    wt_detail='group-runs-malformed'
+    return 1
+  fi
+  n=$(jq length <<<"$runs")
+  if [ "$n" = 0 ]; then
+    wt_detail="no ci.yml merge_group run on group commit $g is listed"
+    return 1
+  fi
+  [ "$n" = 1 ] || wt_finish 13 "$n ci.yml merge_group runs on group commit $g: $(jq -r 'map(.id | tostring) | join(" ")' <<<"$runs")"
+  IFS=$'\x1f' read -r id attempts url branch <<<"$(jq -r '.[0] | [(.id | tostring), (.run_attempt | tostring),
+    (.html_url // "" | strings), .head_branch] | join("\u001f")' <<<"$runs")"
+  k=1
+  while [ "$k" -le "$attempts" ]; do
+    gh_call body api "repos/$mq_repo/actions/runs/$id/attempts/$k"
+    if [ "$MQ_ERR" != ok ]; then wt_detail="run-$id-attempt-$k-$(mq_status)"; return 1; fi
+    if ! v=$(jq -r --argjson id "$id" --argjson k "$k" --arg m "$mat" --arg iso "$MQ_ISO_RE" '
+      if type == "object" and .id == $id and .run_attempt == $k and (.run_started_at | type == "string" and test($iso))
+      then "\(if (.run_started_at | fromdate) < ($m | fromdate) then "before" else "after" end) \(.run_started_at)"
+      else error("malformed") end' <<<"$body" 2>/dev/null); then
+      wt_detail="run-$id-attempt-$k-malformed"
+      return 1
+    fi
+    started=${v#* }
+    if [ "$k" = 1 ]; then
+      [ "${v%% *}" = before ] || wt_finish 13 "attempt 1 of run $id started $started, not before the merge at $mat"
+    else
+      # Same second as the merge counts as before it: the order cannot be told.
+      if [ "${v%% *}" = before ] || [ "$started" = "$mat" ]; then
+        wt_finish 13 "attempt $k started $started (run $id), at or before the merge at $mat: the merge is not credited to one attempt"
+      fi
+      break
+    fi
+    k=$((k + 1))
+  done
+  wt_run_id=$id
+  # shellcheck disable=SC2016 # a jq program
+  wt_update '.run_id = ($id | tonumber) | .run_attempt = 1 | .run_url = (if $u == "" then null else $u end)
+    | .group_base = $b' --arg id "$id" --arg u "$url" --arg b "${branch##*-}"
+}
+
+# wt_evidence <group>: `mq evidence` on the credited attempt, in-process (a subshell).
+wt_evidence() {
+  local out rc
+  mq_capture out rc cmd_evidence "$wt_run_id" --attempt 1 --expect-sha "$1" --expect-event merge_group \
+    --pr "$wt_pr" --base-ref "$wt_base" --repo "$mq_repo"
+  case $rc in
+    0) return 0 ;;
+    20)
+      wt_detail="evidence: ${out%%$'\n'*}"
+      return 1
+      ;;
+    15) wt_finish 13 "evidence: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;/; /g; s/; $//')" ;;
+    *) die 2 "wait: mq evidence failed (exit $rc)" ;;
+  esac
+}
+
+# wt_ancestry <landed>: the landed SHA is reachable from the target (compare).
+wt_ancestry() {
+  local body st
+  gh_call body api "repos/$mq_repo/compare/$1...$wt_base"
+  if [ "$MQ_ERR" != ok ]; then wt_detail="compare-$(mq_status)"; return 1; fi
+  st=$(jq -r '.status | strings' <<<"$body" 2>/dev/null) || st=''
+  case $st in
+    ahead | identical) return 0 ;;
+    '')
+      wt_detail=compare-malformed
+      return 1
+      ;;
+    *) wt_finish 13 "landed $1 is $st from $wt_base, not reachable from the target" ;;
+  esac
+}
+
+# wt_poll: one poll; wt_poll_state is live, gone (complete reads, unresolved) or
+# incomplete (with wt_detail).
+wt_poll() {
+  wt_poll_state=incomplete
+  if ! wt_read; then
+    wt_detail=$mq_read_detail
+    return 0
+  fi
+  case $wt_kind in
+    foreign) wt_end 20 escalate "entry $wt_entry belongs to another pull request than $wt_pr" ;;
+    live) wt_live ;;
+    *) wt_gone ;;
+  esac
+}
+
+wt_loop() {
+  local t last_ok gone_since='' backoff=0
+  last_ok=$(now)
+  while :; do
+    wt_poll
+    t=$(now)
+    case $wt_poll_state in
+      live)
+        last_ok=$t backoff=0 gone_since=''
+        mq_sleep 120
+        ;;
+      gone)
+        last_ok=$t backoff=0
+        [ -n "$gone_since" ] || gone_since=$t
+        if [ $((t - gone_since)) -ge 1800 ]; then
+          wt_end 20 escalate "entry gone for 30 minutes of successful reads without a known ending: $wt_detail"
+        fi
+        mq_sleep 120
+        ;;
+      *)
+        if [ $((t - last_ok)) -ge 1800 ]; then wt_end 20 resume "no complete read for 30 minutes ($wt_detail)"; fi
+        if [ "$backoff" = 0 ]; then backoff=120; else backoff=$((backoff * 2)); fi
+        [ "$backoff" -le 600 ] || backoff=600
+        mq_sleep "$backoff"
+        ;;
+    esac
+  done
+}
+
+# wt_pid_alive <pid>: true unless the pid is proven gone (kill -0: no such process).
+wt_pid_alive() {
+  local m
+  [[ $1 =~ ^[1-9][0-9]*$ ]] || return 0
+  if kill -0 "$1" 2>/dev/null; then return 0; fi
+  m=$(kill -0 "$1" 2>&1) || true
+  case $m in *'No such process'*) return 1 ;; esac
+  return 0
+}
+
+# wt_lock: step 3.
+wt_lock() {
+  local d h='' p=''
+  d="$wt_dir/wait-$(mq_sha256_text "$wt_entry")"
+  if ! mkdir "$d" 2>/dev/null; then
+    if [ -f "$d/host" ]; then read -r h <"$d/host" || true; fi
+    if [ -f "$d/pid" ]; then read -r p <"$d/pid" || true; fi
+    if [ -z "$h" ] || [ -z "$p" ]; then
+      wt_end 20 escalate "the watcher lock ${d##*/} of entry $wt_entry names no host or pid"
+    fi
+    if [ "$h" != "$(mq_host)" ]; then
+      wt_end 20 escalate "the watcher of entry $wt_entry runs on host $h (pid $p); the coordinator transfers watcher ownership by entry ID"
+    fi
+    if wt_pid_alive "$p"; then wt_end 20 escalate "a live watcher (pid $p on $h) follows entry $wt_entry"; fi
+    printf 'mq: wait: replacing the watcher lock of pid %s, which is gone\n' "$p" >&2
+    rm -rf "$d"
+    mkdir "$d" 2>/dev/null || wt_end 20 escalate "another watcher took the lock of entry $wt_entry"
+  fi
+  wt_lock_dir=$d
+  printf '%s\n' "$(mq_host)" >"$d/host"
+  printf '%s\n' "$$" >"$d/pid"
+}
+
+# wt_recorded: step 2.
+wt_recorded() {
+  local o
+  [ -f "$wt_receipt" ] || return 0
+  o=$(jq -r '.outcome // "" | strings' "$wt_receipt") || die 2 "wait: cannot read the receipt ${wt_receipt##*/}"
+  [ -n "$o" ] || return 0
+  o=$(wt_exit_of "$o")
+  wt_end "$o" "$(wt_recovery "$o")" "recorded: $(jq -r '.outcome_detail // "" | strings' "$wt_receipt")"
+}
+
+cmd_wait() {
+  local have_result=0 have_handle=0 f
+  wt_handle='' mq_tmp='' wt_dir=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --result=*) set -- --result "${1#*=}" "${@:2}" ;;
+    esac
+    case $1 in
+      --result)
+        [ $# -ge 2 ] || die 2 "wait: --result needs a value"
+        [ "$have_result" = 0 ] || die 2 "wait: --result given twice"
+        wt_result=$2 have_result=1
+        shift 2
+        ;;
+      -*) die 2 "wait: unknown option $1" ;;
+      *)
+        [ "$have_handle" = 0 ] || die 2 "wait: one handle only"
+        wt_handle=$1 have_handle=1
+        shift
+        ;;
+    esac
+  done
+  if [ "$have_result" = 1 ]; then
+    [ -n "$wt_result" ] || die 2 "wait: --result needs a file"
+    case $wt_result in */*) f=${wt_result%/*} ;; *) f=. ;; esac
+    [ -d "${f:-/}" ] || die 2 "wait: --result: no such directory: ${f:-/}"
+  fi
+  trap wt_on_exit EXIT
+  [ -n "$wt_handle" ] || die 2 "wait: want one attempt handle"
+  mq_handle_parse "$wt_handle" || die 2 "wait: $mqh_error"
+  wt_handle_ok=$wt_handle
+  mq_repo=$mqh_repo wt_base=$mqh_base wt_pr=$mqh_pr wt_head=$mqh_head wt_entry=$mqh_entry
+  wt_at=$mqh_enqueued_at wt_op=$mqh_op
+  mq_load_ciq
+
+  # Steps 1 and 2: the receipt.
+  mq_state_dir wt_dir "$mq_repo" "$wt_pr" "$wt_head"
+  wt_receipt=$(mq_receipt_path "$wt_dir" "$wt_handle")
+  if [ -e "$wt_receipt" ]; then
+    jq -e --arg h "$wt_handle" '
+      def known: . == "merged" or . == "removed" or . == "closed" or . == "superseded" or . == "merged-unverified" or . == "withdrawn";
+      type == "object" and .handle == $h
+      and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("^[0-9a-f]{40}$")))
+      and ((.cancelled_runs // []) | type == "array" and all(.[]; type == "number"))
+      and (.outcome == null or (.outcome | type == "string" and known))' "$wt_receipt" >/dev/null 2>&1 ||
+      die 2 "wait: ${wt_receipt##*/} is not a receipt of this handle"
+  fi
+  wt_recorded
+
+  # Step 3: one watcher per entry.
+  (umask 077 && mkdir -p "$wt_dir") || die 2 "wait: cannot create $wt_dir"
+  wt_lock
+  mq_test_point wait-locked
+  wt_recorded
+  mq_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.XXXXXX") || die 2 "wait: cannot create a temporary directory"
+  if [ ! -f "$wt_receipt" ]; then mq_write_json "$wt_receipt" "{}"; fi
+  # shellcheck disable=SC2016 # a jq program
+  wt_update '. + {op: $op, pr: $pr, certified_head: $head, entry: $entry, enqueued_at: $at}
+    | .assessed_base = (.assessed_base // null)' --arg op "$wt_op" --argjson pr "$wt_pr" --arg head "$wt_head" \
+    --arg entry "$wt_entry" --arg at "$wt_at"
+
+  # Steps 4 to 7.
+  wt_loop
+}
+
 # --- commands ---------------------------------------------------------------------
-cmd_wait() { die 2 "wait: not implemented"; }
 cmd_status() { die 2 "status: not implemented"; }
 
 main() {
@@ -2699,7 +3330,7 @@ main() {
   # shape is local: it reads no network and no checkout.
   case $cmd in
     shape) require_tools jq yq ;;
-    evidence | enqueue) require_tools gh jq git yq ;;
+    evidence | enqueue | wait) require_tools gh jq git yq ;;
     *) require_tools gh jq git ;;
   esac
   "cmd_$cmd" "$@"
