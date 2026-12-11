@@ -361,6 +361,22 @@ mkdir -p "$t/wf-clean"
 cp "$canonical" "$t/wf-clean/ci.yml"
 printf 'name: nightly\non:\n  schedule:\n    - cron: "0 3 * * *"\njobs:\n  fuzz:\n    name: fuzz\n    runs-on: ubuntu-latest\n    steps:\n      - run: task nightly\n' >"$t/wf-clean/nightly.yaml"
 run_scenario shape_canonical_with_others_ok 0 '^$' -- shape "$t/wf-clean/ci.yml" --policy "$example" --others "$t/wf-clean"
+# --others reads .yaml files too, and every spelling of the trigger: a mapping key, a
+# plain string and a list.
+others_case() { # <name> <file-name> <workflow text> <expected line>
+  mkdir -p "$t/oth-$1"
+  cp "$canonical" "$t/oth-$1/ci.yml"
+  printf '%s' "$3" >"$t/oth-$1/$2"
+  run_scenario "$1" 15 "^$(ere_quote "$4")\$" -- shape "$t/oth-$1/ci.yml" --policy "$example" --others "$t/oth-$1"
+}
+others_case shape_others_yaml_extension lint.yaml $'on:\n  merge_group:\njobs:\n  lint:\n    runs-on: x\n' \
+  'others lint.yaml: merge_group trigger'
+others_case shape_others_on_string lint.yml $'on: merge_group\njobs:\n  lint:\n    runs-on: x\n' \
+  'others lint.yml: merge_group trigger'
+others_case shape_others_on_list lint.yml $'on: [push, merge_group]\njobs:\n  lint:\n    runs-on: x\n' \
+  'others lint.yml: merge_group trigger'
+others_case shape_others_on_list_quoted lint.yml $'"on": ["push", "merge_group"]\njobs:\n  lint:\n    runs-on: x\n' \
+  'others lint.yml: merge_group trigger'
 
 # The shared mutation corpus (GridCast's validator runs the same materializer): one
 # spec row per mutation; materialize.sh writes the files and expect.tsv, each file

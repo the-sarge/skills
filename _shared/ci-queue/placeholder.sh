@@ -20,10 +20,11 @@ unset GH_HOST GH_REPO
 [ -n "${GITHUB_BASE_REF:-}" ] || fail "GITHUB_BASE_REF is not set"
 [ -f "${GITHUB_EVENT_PATH:-}" ] || fail "GITHUB_EVENT_PATH does not name the event file"
 base_sha=$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH") || fail "cannot read the event file"
-[[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no pull_request.base.sha"
+[[ $base_sha =~ ^[0-9a-f]{40}$ ]] || fail "the event has no 40-hex pull_request.base.sha"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 gh api -H 'Accept: application/vnd.github.raw+json' \
   "repos/$GITHUB_REPOSITORY/contents/scripts/ci-queue-policy.sh?ref=$base_sha" >"$dir/policy.sh" ||
   fail "cannot read scripts/ci-queue-policy.sh at the base $base_sha"
-MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF bash "$dir/policy.sh" placeholder
+# The running interpreter, never a `bash` found on PATH.
+MQ_BASE_SHA=$base_sha MQ_BASE_REF=$GITHUB_BASE_REF "$BASH" "$dir/policy.sh" placeholder

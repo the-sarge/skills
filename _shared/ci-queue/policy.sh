@@ -37,6 +37,8 @@ def str: type == "string" and length > 0;
 def posint: type == "number" and . == floor and . > 0;
 def nonneg: type == "number" and . == floor and . >= 0;
 def isbool: type == "boolean";
+# The global constraints are part of version 1: these fields take exactly one value.
+def pinned($where; $want): if . == $want then empty else "\($where): got \(tojson), want \($want | tojson)" end;
 def keys_exactly($want; $where):
   (keys - $want | .[] | "\($where)unexpected key \(.)"),
   ($want - keys | .[] | "\($where)missing key \(.)");
@@ -50,10 +52,13 @@ def envmap($where; $job_env_keys):
         else empty end),
     (keys[] as $k | select($job_env_keys | index($k)) | "\($where): \($k) is also in job_env")
   end;
-def repo_settings($where):
+def repo_settings($where; $pin_auto_merge):
   if type != "object" then "\($where): want a mapping"
   else keys_exactly(["allow_auto_merge", "allow_forking"]; "\($where): "),
-    (.allow_auto_merge | if isbool then empty else "\($where).allow_auto_merge: want true or false" end),
+    (if has("allow_auto_merge") | not then empty
+     elif $pin_auto_merge then .allow_auto_merge | pinned("\($where).allow_auto_merge"; false)
+     elif (.allow_auto_merge | isbool) then empty
+     else "\($where).allow_auto_merge: want true or false" end),
     (.allow_forking | if isbool then empty else "\($where).allow_forking: want true or false" end)
   end;
 def names_list($where):
@@ -82,7 +87,7 @@ else
           elif (.value | str | not) then "task_map.\($k): want a command"
           else empty end
       end),
-  (.check_integration_id | if posint then empty else "check_integration_id: want a positive integer" end),
+  (.check_integration_id | pinned("check_integration_id"; 15368)),
   (.placeholder_label | if str then empty else "placeholder_label: want a runner label" end),
   (.workflow_contract_run | if str then empty else "workflow_contract_run: want a command" end),
   (.placeholder_sha256
@@ -108,31 +113,23 @@ else
       end),
   (.merge_queue
     | if type != "object" then "merge_queue: want a mapping"
-      else keys_exactly(["merge_method", "grouping_strategy", "max_entries_to_build", "min_entries_to_merge",
-          "max_entries_to_merge", "min_entries_to_merge_wait_minutes", "check_response_timeout_minutes"]; "merge_queue: "),
-        (if has("merge_method") and (.merge_method | IN("MERGE", "SQUASH", "REBASE") | not)
-          then "merge_queue.merge_method: want MERGE, SQUASH or REBASE" else empty end),
-        (if has("grouping_strategy") and (.grouping_strategy | IN("ALLGREEN", "HEADGREEN") | not)
-          then "merge_queue.grouping_strategy: want ALLGREEN or HEADGREEN" else empty end),
-        (to_entries[]
-          | select(.key | IN("max_entries_to_build", "min_entries_to_merge", "max_entries_to_merge", "check_response_timeout_minutes"))
-          | select(.value | posint | not) | "merge_queue.\(.key): want a positive integer"),
-        (if has("min_entries_to_merge_wait_minutes") and (.min_entries_to_merge_wait_minutes | nonneg | not)
-          then "merge_queue.min_entries_to_merge_wait_minutes: want a whole number of minutes" else empty end)
+      else
+        {merge_method: "SQUASH", grouping_strategy: "ALLGREEN", max_entries_to_build: 1, min_entries_to_merge: 1,
+         max_entries_to_merge: 1, min_entries_to_merge_wait_minutes: 0, check_response_timeout_minutes: 180} as $want
+        | keys_exactly($want | keys; "merge_queue: "),
+          (to_entries[] | .key as $k | select($want | has($k)) | .value | pinned("merge_queue.\($k)"; $want[$k]))
       end),
   (.queue_mode | strict_mode("queue_mode")),
   (.direct_mode | strict_mode("direct_mode")),
   (.pull_request
     | if type != "object" then "pull_request: want a mapping"
       else keys_exactly(["allowed_merge_methods"]; "pull_request: "),
-        (.allowed_merge_methods
-          | if type == "array" and length > 0 and all(.[]; IN("merge", "squash", "rebase")) and (unique | length) == length
-            then empty
-            else "pull_request.allowed_merge_methods: want a non-empty list of distinct merge, squash, rebase" end)
+        (if has("allowed_merge_methods") then .allowed_merge_methods | pinned("pull_request.allowed_merge_methods"; ["squash"])
+         else empty end)
       end),
   (.protections | names_list("protections")),
   (.bypass_actors | if type == "array" then empty else "bypass_actors: want a list" end),
-  (.repository | repo_settings("repository")),
+  (.repository | repo_settings("repository"; true)),
   (.dormant_baseline
     | if type != "object" then "dormant_baseline: want a mapping"
       else keys_exactly(["required_checks", "strict_required_status_checks_policy", "protections", "bypass_actors", "repository"];
@@ -148,7 +145,7 @@ else
           | if isbool then empty else "dormant_baseline.strict_required_status_checks_policy: want true or false" end),
         (.protections | names_list("dormant_baseline.protections")),
         (.bypass_actors | if type == "array" then empty else "dormant_baseline.bypass_actors: want a list" end),
-        (.repository | repo_settings("dormant_baseline.repository"))
+        (.repository | repo_settings("dormant_baseline.repository"; false))
       end)
 end
 '
@@ -351,6 +348,7 @@ ciq_main() {
   esac
   command -v jq >/dev/null 2>&1 || ciq_fail "jq is not installed"
   command -v gh >/dev/null 2>&1 || ciq_fail "gh is not installed"
+  if [ "$1" = group ]; then command -v git >/dev/null 2>&1 || ciq_fail "git is not installed"; fi
   unset GH_HOST GH_REPO
   ciq_tmp=$(mktemp -d)
   trap 'rm -rf "$ciq_tmp"' EXIT

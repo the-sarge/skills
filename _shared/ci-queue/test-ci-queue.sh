@@ -124,7 +124,7 @@ rsc='(.[] | select(.type == "required_status_checks") | .parameters)'
 mqr='(.[] | select(.type == "merge_queue") | .parameters)'
 prr='(.[] | select(.type == "pull_request") | .parameters)'
 rules_variant ok '.'
-rules_variant candidate_only "$mqr.check_response_timeout_minutes = 120"
+rules_variant candidate_only "$rsc.required_status_checks |= map(select(.context != \"ci-desktop-windows\"))"
 rules_variant four_checks "$rsc.required_status_checks |= .[0:4]"
 rules_variant wrong_integration "$rsc.required_status_checks[1].integration_id = 12345"
 rules_variant extra_check "$rsc.required_status_checks += [{\"context\": \"ci-extra\", \"integration_id\": 15368}]"
@@ -173,6 +173,8 @@ not_a_list	^ci-queue-policy: rules page 1 for main is not a list$'
 base_sha=1111111111111111111111111111111111111111
 printf '{"pull_request": {"base": {"sha": "%s", "ref": "main"}}}\n' "$base_sha" >"$t/event.json"
 printf '{"pull_request": {"base": {"ref": "main"}}}\n' >"$t/event-no-sha.json"
+printf '{"pull_request": {"base": {"sha": "%s", "ref": "main"}}}\n' "${base_sha:0:12}" >"$t/event-short-sha.json"
+printf '{"pull_request": {"base": {"sha": "%s", "ref": "main"}}}\n' "$(printf '%s' "$base_sha" | tr 1 G)" >"$t/event-bad-sha.json"
 contents="api -H Accept: application/vnd.github.raw+json repos/o/r/contents"
 rules_call="api repos/o/r/rules/branches/main?per_page=100&page=1"
 
@@ -220,14 +222,26 @@ case_run 1 '^ci-queue-placeholder: GITHUB_BASE_REF is not set$' -- \
 case_start placeholder_missing_event
 case_run 1 '^ci-queue-placeholder: GITHUB_EVENT_PATH does not name the event file$' -- \
   GH_TOKEN=tok GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$t/nope.json" GITHUB_BASE_REF=main "$BASH" "$placeholder_sh"
-case_start placeholder_empty_base_sha
-case_run 1 '^ci-queue-placeholder: the event has no pull_request.base.sha$' -- \
-  GH_TOKEN=tok GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$t/event-no-sha.json" GITHUB_BASE_REF=main "$BASH" "$placeholder_sh"
+for ev in no-sha short-sha bad-sha; do
+  case_start "placeholder_base_sha_$ev"
+  case_run 1 '^ci-queue-placeholder: the event has no 40-hex pull_request.base.sha$' -- \
+    GH_TOKEN=tok GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$t/event-$ev.json" GITHUB_BASE_REF=main "$BASH" "$placeholder_sh"
+done
 
-case_start placeholder_policy_script_unreadable
-call "$contents/scripts/ci-queue-policy.sh?ref=$base_sha" 500
-case_run 1 "^ci-queue-placeholder: cannot read scripts/ci-queue-policy.sh at the base $base_sha\$" -- \
-  "${ph_env[@]}" "$BASH" "$placeholder_sh"
+# The bootstrap cannot fetch the base's vendored policy script: absent (404) or unreadable.
+for status in 404 500 403 transport; do
+  case_start "placeholder_policy_script_unreadable_$status"
+  call "$contents/scripts/ci-queue-policy.sh?ref=$base_sha" "$status"
+  case_run 1 "^ci-queue-placeholder: cannot read scripts/ci-queue-policy.sh at the base $base_sha\$" -- \
+    "${ph_env[@]}" "$BASH" "$placeholder_sh"
+done
+# The bootstrap runs the fetched script with its own interpreter, never a `bash` from PATH.
+ph_start placeholder_runs_policy_with_its_own_bash
+cp "$t/rules/ok.json" "$fx/rules.json"
+call "$rules_call" rules.json
+printf '#!/bin/sh\necho "bash from PATH"\nexit 97\n' >"$sb/bin/bash"
+chmod +x "$sb/bin/bash"
+case_run 0 '^ci-queue-policy: the merge queue is in force' -- "${ph_env[@]}" "$BASH" "$placeholder_sh"
 # The base carries only the pending policy (or none): the placeholder fails.
 case_start placeholder_missing_base_policy
 cp "$policy_sh" "$fx/policy-sh.txt"
@@ -258,10 +272,10 @@ for status in 500 403 transport; do
 done
 
 # --- policy.sh group ----------------------------------------------------------------
-# A fixture checkout: the base commit carries the base policy, HEAD a distinct
-# candidate policy (a different check_response_timeout_minutes), so a pass proves the
-# live rules were compared with the base policy.
-jq '.merge_queue.check_response_timeout_minutes = 120' "$example" >"$t/candidate.json"
+# A fixture checkout: the base commit carries the base policy, HEAD a distinct valid
+# candidate policy (without the ci-desktop-windows lane), so a pass proves the live
+# rules were compared with the base policy.
+jq '.required_checks -= ["ci-desktop-windows"] | del(.lanes["ci-desktop-windows"])' "$example" >"$t/candidate.json"
 mkrepo() { # <dir> <base: file|-> <head: file|-> [head-pending-file] [base-pending-file]
   local d=$1
   mkdir -p "$d/.github"
@@ -308,7 +322,7 @@ assert_calls group_match_ok '^gh ' 1
 case_start group_rules_match_candidate_only
 cp "$t/rules/candidate_only.json" "$fx/rules.json"
 call "$rules_call" rules.json
-case_run -C "$t/repo" 1 '^rules: merge_queue check_response_timeout_minutes is 120, want 180$' -- \
+case_run -C "$t/repo" 1 '^rules: required check ci-desktop-windows is not required$' -- \
   "${g[@]}" "$BASH" "$policy_sh" group
 
 case_start group_union_across_rules_ok
@@ -390,6 +404,13 @@ group_policy_case group_invalid_candidate_policy "$t/repo-candidate-invalid" '^c
 group_policy_case group_candidate_not_json "$t/repo-candidate-not-json" '^candidate policy: not valid JSON$'
 g_env "$t/repo"
 
+mkdir -p "$t/path-jq"
+ln -s "$(command -v jq)" "$t/path-jq/jq"
+case_start group_requires_git
+case_run -C "$t/repo" 1 '^ci-queue-policy: git is not installed$' -- \
+  "${g[@]}" PATH="$sb/bin:$t/path-jq" "$BASH" "$policy_sh" group
+assert_calls group_requires_git '^gh ' 0
+
 case_start group_unknown_subcommand
 case_run -C "$t/repo" 2 '^$' -- "${g[@]}" "$BASH" "$policy_sh" frobnicate
 
@@ -424,12 +445,29 @@ schema_case schema_queue_key_missing 'del(.merge_queue.grouping_strategy)' '^mer
 schema_case schema_queue_mode_type '.queue_mode.strict_required_status_checks_policy = "false"' \
   '^queue_mode.strict_required_status_checks_policy: want true or false$'
 schema_case schema_merge_methods '.pull_request.allowed_merge_methods = ["fast-forward"]' \
-  '^pull_request.allowed_merge_methods: want a non-empty list of distinct merge, squash, rebase$'
+  '^pull_request.allowed_merge_methods: got \["fast-forward"\], want \["squash"\]$'
 schema_case schema_dormant_check '.dormant_baseline.required_checks[0] |= del(.integration_id)' \
   '^dormant_baseline.required_checks\[0\]: want \{"context": name, "integration_id": integer or null\}$'
-schema_case schema_repository '.repository.allow_auto_merge = null' '^repository.allow_auto_merge: want true or false$'
+schema_case schema_repository '.repository.allow_forking = null' '^repository.allow_forking: want true or false$'
+schema_case schema_dormant_repository '.dormant_baseline.repository.allow_auto_merge = null' \
+  '^dormant_baseline.repository.allow_auto_merge: want true or false$'
 lib schema_not_an_object 0 '^not a JSON object$' "printf '[]' >'$t/array.json'; ciq_schema_errors '$t/array.json'"
 lib schema_not_json 0 '^not valid JSON$' "ciq_schema_errors '$t/not-json.json'"
+# The global constraints are pinned: version 1 accepts only these values.
+while IFS=$'\t' read -r label edit line; do
+  schema_case "schema_pinned_$label" "$edit" "$line"
+done <<'EOF'
+merge_method	.merge_queue.merge_method = "MERGE"	^merge_queue.merge_method: got "MERGE", want "SQUASH"$
+grouping_strategy	.merge_queue.grouping_strategy = "HEADGREEN"	^merge_queue.grouping_strategy: got "HEADGREEN", want "ALLGREEN"$
+max_entries_to_build	.merge_queue.max_entries_to_build = 2	^merge_queue.max_entries_to_build: got 2, want 1$
+min_entries_to_merge	.merge_queue.min_entries_to_merge = 2	^merge_queue.min_entries_to_merge: got 2, want 1$
+max_entries_to_merge	.merge_queue.max_entries_to_merge = 5	^merge_queue.max_entries_to_merge: got 5, want 1$
+min_entries_to_merge_wait_minutes	.merge_queue.min_entries_to_merge_wait_minutes = 5	^merge_queue.min_entries_to_merge_wait_minutes: got 5, want 0$
+check_response_timeout_minutes	.merge_queue.check_response_timeout_minutes = 60	^merge_queue.check_response_timeout_minutes: got 60, want 180$
+check_integration_id	.check_integration_id = 12345	^check_integration_id: got 12345, want 15368$
+allowed_merge_methods	.pull_request.allowed_merge_methods = ["squash", "merge"]	^pull_request.allowed_merge_methods: got \["squash","merge"\], want \["squash"\]$
+allow_auto_merge	.repository.allow_auto_merge = true	^repository.allow_auto_merge: got true, want false$
+EOF
 
 # The same normalization in direct mode (mq mode's direct readback): strict on and no
 # merge_queue rule.
