@@ -1,0 +1,15 @@
+# Command and error output from the probe scripts (selected)
+remote: error: GH006: Protected branch update failed for refs/heads/s2-push.
+--
+To github.com:GridCastIO/merge-queue-probe.git
+ ! [remote rejected] s2-push -> s2-push (protected branch hook declined)
+error: failed to push some refs to 'github.com:GridCastIO/merge-queue-probe.git'
+
+# W13 (s5.log): status posted on the PR 22 group head
++ gh api -X POST repos/GridCastIO/merge-queue-probe/statuses/e1c3a8dfc39bbd6748bba2b49de7d463e96267d1 -f state=success -f context=b -f 'description=probe W13' --jq '{id, state, context, creator: .creator.login}'
++ tee /Users/josh/bench-merge-queue/probe/out/W13-readback.json
+
+# s5 Q3 check-runs on that group head
+[{"app":15368,"conclusion":"success","name":"token","status":"completed"},{"app":15368,"conclusion":"success","name":"coe","status":"completed"},{"app":15368,"conclusion":null,"name":"b","status":"in_progress"},{"app":15368,"conclusion":"success","name":"b","status":"completed"},{"app":15368,"conclusion":"success","name":"a","status":"completed"}]
+
+# Q17 rerun outputs

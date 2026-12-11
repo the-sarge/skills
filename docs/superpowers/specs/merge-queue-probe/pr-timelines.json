@@ -1,0 +1,1560 @@
+[
+  {
+    "number": 1,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "cedf8e62da9a2eec08be9268d7da604540a4da77",
+    "mergeCommit": "e6296a11bc5dd4571b6eee8da38767a55da37c43",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T02:54:58Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T02:55:49Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "e6296a11bc5dd4571b6eee8da38767a55da37c43"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T02:55:50Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "e6296a11bc5dd4571b6eee8da38767a55da37c43"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T02:55:50Z"
+      }
+    ]
+  },
+  {
+    "number": 2,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "54935a0f8cac7adda33cfc3d4dcd016ab621347b",
+    "mergeCommit": "ea9df9676c2db287f54653a01a89afcffc12acd4",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T02:58:08Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T02:58:58Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "ea9df9676c2db287f54653a01a89afcffc12acd4"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T02:58:58Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T02:58:58Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "ea9df9676c2db287f54653a01a89afcffc12acd4"
+        }
+      }
+    ]
+  },
+  {
+    "number": 3,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "c15ef0fdeb6b7ce9c6296ebcf3ffea085433cea0",
+    "mergeCommit": "94e9bda972e5b48f02322ff557da6fc1a66d3c8b",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:00:36Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:04:40Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "94e9bda972e5b48f02322ff557da6fc1a66d3c8b"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:04:41Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "94e9bda972e5b48f02322ff557da6fc1a66d3c8b"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:04:41Z"
+      }
+    ]
+  },
+  {
+    "number": 4,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "a7ad72bd7dfb5ccac0e6c7835bc826acc3096751",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:01:08Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:04:41Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merge_conflict",
+        "beforeCommit": null
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:08:43Z"
+      }
+    ]
+  },
+  {
+    "number": 5,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "c7818c14c13f3d1f5a193bd138d3984043bb3af5",
+    "mergeCommit": "d879e98a1d9df1a86835d76095fc2e9ac49db128",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:01:10Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:05:54Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "d879e98a1d9df1a86835d76095fc2e9ac49db128"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:05:54Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "d879e98a1d9df1a86835d76095fc2e9ac49db128"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:05:55Z"
+      }
+    ]
+  },
+  {
+    "number": 6,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "2f1bd1bd7cd7469075a755ec723c288adca61ef8",
+    "mergeCommit": "bc5f929fc41159799d6e47c068ef90657a1f1ddb",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:01:37Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:02:28Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "bc5f929fc41159799d6e47c068ef90657a1f1ddb"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:02:28Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "bc5f929fc41159799d6e47c068ef90657a1f1ddb"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:02:29Z"
+      }
+    ]
+  },
+  {
+    "number": 7,
+    "title": null,
+    "state": "OPEN",
+    "isDraft": false,
+    "headRefOid": "4ef9eb0b46e341cf74ddec68cc2f6e7c33dd56a1",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:15:04Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:16:22Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        },
+        "reason": "manual",
+        "beforeCommit": {
+          "oid": "88ff22b66b7c051bdd31d2fddee08b9743a2cb8f"
+        }
+      }
+    ]
+  },
+  {
+    "number": 8,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "203c32fffb50ab61babd132195e15546e9efa1e0",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:16:49Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:18:00Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "failed_checks",
+        "beforeCommit": {
+          "oid": "314a0792fe4ba776e9053ed16a5ab7aec6c81583"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:57:04Z"
+      }
+    ]
+  },
+  {
+    "number": 9,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "55e71811591b6b98737fe0ef06c23634ce7ba46d",
+    "mergeCommit": "ffe87ca8df8629d5ff77796ae663a6a9c565ed6a",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:17:16Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:22:03Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "ffe87ca8df8629d5ff77796ae663a6a9c565ed6a"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:22:03Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:22:03Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "ffe87ca8df8629d5ff77796ae663a6a9c565ed6a"
+        }
+      }
+    ]
+  },
+  {
+    "number": 10,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "0ad073cda41daad022104f3474f82e8edb4a9ff1",
+    "mergeCommit": "1d4c16e9b1349a714ba0fee838fe73b113d4aedb",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:17:45Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:25:14Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "1d4c16e9b1349a714ba0fee838fe73b113d4aedb"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:25:15Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "1d4c16e9b1349a714ba0fee838fe73b113d4aedb"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:25:15Z"
+      }
+    ]
+  },
+  {
+    "number": 11,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "d2e70ebe4b3d3d9985b2eec09ae4e51e1816fe85",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:23:37Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:26:14Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:26:14Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "manual",
+        "beforeCommit": {
+          "oid": "eccd5d5426b5f8f0e0cf0a38b4d6c8236466f26d"
+        }
+      }
+    ]
+  },
+  {
+    "number": 12,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": true,
+    "headRefOid": "52de2544106989bf702cb9688efef856e6d4791d",
+    "mergeCommit": "4cf131c73c59ae7b7cfebed3436539baf7b7f4a3",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:26:50Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "ConvertToDraftEvent",
+        "createdAt": "2026-12-11T03:28:08Z"
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:30:16Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "4cf131c73c59ae7b7cfebed3436539baf7b7f4a3"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:30:16Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:30:16Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "4cf131c73c59ae7b7cfebed3436539baf7b7f4a3"
+        }
+      }
+    ]
+  },
+  {
+    "number": 13,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "cc4913779166529097ffaa4c777c5e5bab3904f2",
+    "mergeCommit": "cb87055f348702b228bb318c079adba9145abd81",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:28:43Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:30:50Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "cb87055f348702b228bb318c079adba9145abd81"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:30:50Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:30:50Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "cb87055f348702b228bb318c079adba9145abd81"
+        }
+      }
+    ]
+  },
+  {
+    "number": 14,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "dbb93c78f49be01cc4a61b27d6d8bcffd7832c74",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:28:46Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:30:50Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merge_conflict",
+        "beforeCommit": null
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:57:06Z"
+      }
+    ]
+  },
+  {
+    "number": 15,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "5955a07aee7fc55602af13d00df85ba826ccee0e",
+    "mergeCommit": "e5260051271ab13f2deeca91669ecde07f56d397",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:33:31Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:36:29Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "e5260051271ab13f2deeca91669ecde07f56d397"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:36:29Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:36:29Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "e5260051271ab13f2deeca91669ecde07f56d397"
+        }
+      }
+    ]
+  },
+  {
+    "number": 16,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "3fc468e3a734b76ba03967ec6dcb1436a93f7e34",
+    "mergeCommit": "e45342542c40d1dadb2770e629b681723d7b5aec",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:33:33Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:37:05Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "e45342542c40d1dadb2770e629b681723d7b5aec"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:37:05Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:37:05Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "e45342542c40d1dadb2770e629b681723d7b5aec"
+        }
+      }
+    ]
+  },
+  {
+    "number": 17,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "f22e1c634a7d437952d2f1082382fa464b246493",
+    "mergeCommit": "2599f39e8a1f9e0bd6287a7869fe4dffa7e2a82b",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:33:35Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:37:40Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "2599f39e8a1f9e0bd6287a7869fe4dffa7e2a82b"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:37:40Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "2599f39e8a1f9e0bd6287a7869fe4dffa7e2a82b"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:37:40Z"
+      }
+    ]
+  },
+  {
+    "number": 18,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "10c312d8f75476806dfb77d6d4f87364a592116d",
+    "mergeCommit": "eec8c1a362a4f82078bb9d9595290fe99314b6d6",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:40:04Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:45:37Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "eec8c1a362a4f82078bb9d9595290fe99314b6d6"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:45:38Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "eec8c1a362a4f82078bb9d9595290fe99314b6d6"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:45:38Z"
+      }
+    ]
+  },
+  {
+    "number": 19,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "29b55671c98f9ebd7da3263d954153ecd90b60e3",
+    "mergeCommit": "aaa1341d02a9157e70201a46b6cb2273a753f892",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:43:03Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:48:48Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "aaa1341d02a9157e70201a46b6cb2273a753f892"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:48:48Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:48:48Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "aaa1341d02a9157e70201a46b6cb2273a753f892"
+        }
+      }
+    ]
+  },
+  {
+    "number": 20,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "70cbbcca88cd099c140bd966272a2200ba85d9ab",
+    "mergeCommit": "d9696c9817a402319db82b667fd7ed644b5da1e6",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:54:52Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T03:59:48Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "d9696c9817a402319db82b667fd7ed644b5da1e6"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T03:59:48Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T03:59:48Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "d9696c9817a402319db82b667fd7ed644b5da1e6"
+        }
+      }
+    ]
+  },
+  {
+    "number": 21,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "6615d74d936d13a5034ea4c9316d4cc5f9a3e19f",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T03:56:36Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:01:31Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "failed_checks",
+        "beforeCommit": {
+          "oid": "2490ce6814e8843a7b550531bfa26e3469161119"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:57:08Z"
+      }
+    ]
+  },
+  {
+    "number": 22,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "fb9dd783be7b0a45f2929c0af9a8e3a31326f847",
+    "mergeCommit": "e1c3a8dfc39bbd6748bba2b49de7d463e96267d1",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:01:16Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:06:13Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "e1c3a8dfc39bbd6748bba2b49de7d463e96267d1"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T04:06:14Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "e1c3a8dfc39bbd6748bba2b49de7d463e96267d1"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:06:14Z"
+      }
+    ]
+  },
+  {
+    "number": 23,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "bcd8cd9c9f30789a8e0976daa7ca6188e30852d9",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:12:52Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:57:10Z"
+      }
+    ]
+  },
+  {
+    "number": 24,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "8fbf00e653c09ecee3d8fc9a324fac77bf39f079",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:12:55Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:57:11Z"
+      }
+    ]
+  },
+  {
+    "number": 25,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "cf5142784b12a3253d5b0502ae4e9f3a3ee0b1ce",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "ConvertToDraftEvent",
+        "createdAt": "2026-12-11T04:21:29Z"
+      },
+      {
+        "__typename": "ReadyForReviewEvent",
+        "createdAt": "2026-12-11T04:21:40Z"
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:22:53Z"
+      }
+    ]
+  },
+  {
+    "number": 26,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "4d4c2c829acd8974d0377ae7e420da81c5db635b",
+    "mergeCommit": "04097b41fe145863c97dd687ec309aca70f28756",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:28:35Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:29:30Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        },
+        "reason": "manual",
+        "beforeCommit": {
+          "oid": "bfbc05a70b386884d5e93de13f3b7177cb42b6b6"
+        }
+      },
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:29:56Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T04:32:39Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "04097b41fe145863c97dd687ec309aca70f28756"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:32:39Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:32:39Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "04097b41fe145863c97dd687ec309aca70f28756"
+        }
+      }
+    ]
+  },
+  {
+    "number": 27,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "cba4b02374347372a12bf746f0c36442d07bc870",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:33:13Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:33:19Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        },
+        "reason": "manual",
+        "beforeCommit": null
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:33:45Z"
+      }
+    ]
+  },
+  {
+    "number": 28,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "86d1603d721e8a00fc3608cccdcf467162f90e04",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "ReadyForReviewEvent",
+        "createdAt": "2026-12-11T04:36:05Z"
+      },
+      {
+        "__typename": "ConvertToDraftEvent",
+        "createdAt": "2026-12-11T04:37:41Z"
+      },
+      {
+        "__typename": "BaseRefChangedEvent",
+        "createdAt": "2026-12-11T04:37:42Z",
+        "previousRefName": "main",
+        "currentRefName": "alt"
+      },
+      {
+        "__typename": "ReadyForReviewEvent",
+        "createdAt": "2026-12-11T04:37:53Z"
+      },
+      {
+        "__typename": "ConvertToDraftEvent",
+        "createdAt": "2026-12-11T04:38:41Z"
+      },
+      {
+        "__typename": "BaseRefChangedEvent",
+        "createdAt": "2026-12-11T04:38:42Z",
+        "previousRefName": "alt",
+        "currentRefName": "main"
+      },
+      {
+        "__typename": "ReadyForReviewEvent",
+        "createdAt": "2026-12-11T04:38:53Z"
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:39:41Z"
+      }
+    ]
+  },
+  {
+    "number": 29,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "f712e2c645a1c58740b6a7db508856e591c93a09",
+    "mergeCommit": "cc9d7f9d2e36eecd07611b7b1de6e8b2d5e8fe51",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:40:55Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T04:41:47Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "cc9d7f9d2e36eecd07611b7b1de6e8b2d5e8fe51"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:41:47Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:41:47Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "cc9d7f9d2e36eecd07611b7b1de6e8b2d5e8fe51"
+        }
+      }
+    ]
+  },
+  {
+    "number": 30,
+    "title": null,
+    "state": "CLOSED",
+    "isDraft": false,
+    "headRefOid": "8f916b28ed0c79689a10ca21947414d747610918",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:43:12Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:44:02Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "failed_checks",
+        "beforeCommit": {
+          "oid": "bf4f18df4215e43181e9429e96f0b97b9d2d3b4a"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:44:58Z"
+      }
+    ]
+  },
+  {
+    "number": 31,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "07147b520b90eb1a121b8254b80faf3508baafd1",
+    "mergeCommit": "398d77a283c2b5c60b60c3e70aca4511a14dd677",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:49:54Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T04:54:19Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "398d77a283c2b5c60b60c3e70aca4511a14dd677"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:54:19Z"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:54:19Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "398d77a283c2b5c60b60c3e70aca4511a14dd677"
+        }
+      }
+    ]
+  },
+  {
+    "number": 32,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "d4eab2a57265d3c8ae523cab0665192772789955",
+    "mergeCommit": "67cc4ef660baf271bf6d2aa86ccb10295cb81a9c",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T04:54:53Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T04:55:43Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "67cc4ef660baf271bf6d2aa86ccb10295cb81a9c"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T04:55:44Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "67cc4ef660baf271bf6d2aa86ccb10295cb81a9c"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T04:55:44Z"
+      }
+    ]
+  },
+  {
+    "number": 33,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "b2191dae90e13781131cd65156b5f214ddbc5a09",
+    "mergeCommit": "7ec651bb9a71833781c8b12cda364eb12fa9da5a",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AutoMergeEnabledEvent",
+        "createdAt": "2026-12-11T05:17:31Z",
+        "enabler": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T05:27:21Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T05:28:12Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "7ec651bb9a71833781c8b12cda364eb12fa9da5a"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T05:28:13Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "7ec651bb9a71833781c8b12cda364eb12fa9da5a"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T05:28:13Z"
+      }
+    ]
+  },
+  {
+    "number": 34,
+    "title": null,
+    "state": "OPEN",
+    "isDraft": false,
+    "headRefOid": "d39f808935aeab1722c5f35fa347aa5e84b2db89",
+    "mergeCommit": null,
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AutoMergeEnabledEvent",
+        "createdAt": "2026-12-11T05:17:53Z",
+        "enabler": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "AutoMergeDisabledEvent",
+        "createdAt": "2026-12-11T05:18:04Z",
+        "reason": "Manually disabled by user"
+      }
+    ]
+  },
+  {
+    "number": 35,
+    "title": null,
+    "state": "MERGED",
+    "isDraft": false,
+    "headRefOid": "b4ed46046d28120b53e28e30ee95c9b3d2d5de73",
+    "mergeCommit": "05403fa620f2833b67843d7dd23dd4364b6f7599",
+    "autoMergeRequest": null,
+    "timeline": [
+      {
+        "__typename": "AddedToMergeQueueEvent",
+        "createdAt": "2026-12-11T05:18:28Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "enqueuer": {
+          "login": "the-sarge"
+        }
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-11T05:20:25Z",
+        "actor": {
+          "login": "github-merge-queue"
+        },
+        "enqueuer": {
+          "login": "github-merge-queue[bot]"
+        },
+        "reason": "merged",
+        "beforeCommit": {
+          "oid": "05403fa620f2833b67843d7dd23dd4364b6f7599"
+        }
+      },
+      {
+        "__typename": "MergedEvent",
+        "createdAt": "2026-12-11T05:20:26Z",
+        "actor": {
+          "login": "the-sarge"
+        },
+        "commit": {
+          "oid": "05403fa620f2833b67843d7dd23dd4364b6f7599"
+        }
+      },
+      {
+        "__typename": "ClosedEvent",
+        "createdAt": "2026-12-11T05:20:26Z"
+      }
+    ]
+  }
+]
