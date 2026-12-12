@@ -7,7 +7,11 @@
 # Env:   CI_AUDIT_RULESET_JSON=<file>  audit default-branch rules from this JSON (array from
 #                                      GET /repos/{o}/{r}/rules/branches/{branch}) instead of GitHub
 #        CI_AUDIT_RULESET=live         query GitHub with gh for the default-branch rules
-# Exit:  0 conformant, 3 deviations found, 2 usage or tool error.
+# Exit:  0 conformant, 3 deviations found, 2 usage or tool error. Every audit, direct or
+#        variant, first asks scripts/select-ci-asset.sh which standard applies, so its
+#        refusals are exit 2 here too: a dot-prefixed *.yml or *.yaml workflow, an
+#        unreadable workflow, or a workflow with a backslash that mikefarah yq v4 is
+#        unavailable to read or cannot parse.
 #
 # The merge-queue variant needs the skills repository's shared files beside the skill
 # (<skill>/../_shared, the installed layout): scripts/mq and ci-queue/policy.sh and
@@ -70,7 +74,7 @@ if test "$variant" -eq 1; then
   done
   # Sourced, not run: ciq_schema_errors, ciq_rules_mismatches and ciq_placeholder_digest,
   # the one copy of the version-1 schema, the rules normalization and the placeholder digest.
-  # shellcheck source=SCRIPTDIR/../../_shared/ci-queue/policy.sh
+  # shellcheck source=SCRIPTDIR/../../_shared/ci-queue/policy.sh disable=SC1091
   . "$ciq_lib"
 fi
 
@@ -155,7 +159,7 @@ if test "$variant" -eq 1; then
   fi
   if test -z "$policy_file"; then
     printf -- '- Policy: none\n\n'
-    deviate MQ-POLICY-FILE 'a workflow has a merge_group trigger but neither .github/merge-queue.json nor .github/merge-queue.pending.json exists; adopt the variant from assets/merge-queue.json (references/migration.md), or remove the trigger'
+    deviate MQ-POLICY-FILE 'a workflow mentions merge_group (literal text counts, comments included) but neither .github/merge-queue.json nor .github/merge-queue.pending.json exists; adopt the variant (references/migration.md §9), or remove the text: the trigger or the mention'
   else
     policy_rel="${policy_file#"$repo_root"/}"
     # An invalid policy is a tool error, never a shape finding: nothing can be compared with it.
@@ -499,7 +503,7 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
         exit 2
         ;;
       '3:hold: '*)
-        deviate RULES-MODE "default branch: mq mode reports \`$mode_line\`; the live rules, variables or settings disagree with the policy or are between modes (references/migration.md owner procedures)"
+        deviate RULES-MODE "default branch: mq mode reports \`$mode_line\`; the live rules, variables or settings disagree with the policy or are between modes; a hold: policy while MERGE_QUEUE is on and no merge_queue rule is present is a rule loss (references/migration.md §9 owner procedures)"
         ;;
       *)
         printf 'error: mq mode failed for %s %s (exit %s): %s\n' "$slug" "$default_branch" "$mode_rc" "$(printf '%s' "$mode_out" | tr '\n' ' ')" >&2

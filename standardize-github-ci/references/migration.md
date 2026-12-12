@@ -14,14 +14,16 @@ Migrate one repository at a time to the [portfolio CI standard](ci-policy.md). E
 
 Produce, per repository: the mapping from old jobs to `ci-required` / `ci-<lane>` / non-required workflows; the `runs-on` per job; the `task check` and `task docs-check` bodies (existing lanes renamed, not rewritten); any `CI_DOCS_GLOBS` extension; the ruleset diff including any `ci-<lane>` contexts to add; and the bootstrap note below; and, for every caller found in §1.5, the purpose-named target it will call (`release-gate` for tag-push workflows — `check` plus the repository's deep checks; `nightly` or a descriptive name for scheduled ones); and, for every path-gated `ci-<lane>`, the glob variable name and value it will use (for example `CI_CODEC_GLOBS: 'codec/* internal/codec/*'`) and the body of that target.
 
+Adopting the [merge-queue variant](ci-policy.md#merge-queue-variant) is the repository owner's decision for an eligible repository. When the owner has authorized it, the plan records that decision and follows §9 Adopt, with no ruleset diff.
+
 ## 3. Apply (on a feature branch, after approval)
 
-1. Copy the workflow asset `scripts/select-ci-asset.sh <repo>` names to `.github/workflows/ci.yml`; for the merge-queue variant (`ci.merge-queue.yml`) follow §9 instead of the rest of this step. For `assets/ci.yml`, set `runs-on`; swap the toolchain setup step (`actions/setup-go` in the asset) for the repository's own SHA-pinned toolchain setup, or delete it when the repository has no toolchain to install; add `ci-<lane>` jobs by duplicating `ci-required` and changing only the job name, `runs-on`, `timeout-minutes`, the `task ci-<lane>` step, and any job-level `env:`/`services:` the lane needs. For a cross-runner exchange, add `needs:` on the destination `ci-<lane>` jobs only, listing origin `ci-*` jobs by name, and move artifacts with SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps; never read `needs.<job>.result` or `toJSON(needs)`.
+1. For a repository the plan adopts onto the merge-queue variant, follow §9 Adopt instead of this step; its step 1 writes the pending policy, after which `scripts/select-ci-asset.sh <repo>` prints `ci.merge-queue.yml`. Otherwise copy the workflow asset `scripts/select-ci-asset.sh <repo>` names to `.github/workflows/ci.yml` (`assets/ci.yml` for a repository without the variant's signal; a repository that already has it follows §9 Re-standardize). For `assets/ci.yml`, set `runs-on`; swap the toolchain setup step (`actions/setup-go` in the asset) for the repository's own SHA-pinned toolchain setup, or delete it when the repository has no toolchain to install; add `ci-<lane>` jobs by duplicating `ci-required` and changing only the job name, `runs-on`, `timeout-minutes`, the `task ci-<lane>` step, and any job-level `env:`/`services:` the lane needs. For a cross-runner exchange, add `needs:` on the destination `ci-<lane>` jobs only, listing origin `ci-*` jobs by name, and move artifacts with SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps; never read `needs.<job>.result` or `toJSON(needs)`.
 2. Copy `assets/ci-classify.sh` to `scripts/ci-classify.sh` unchanged and make it executable.
 3. Merge `assets/Taskfile.ci.yml` into `Taskfile.yml`: add `ci`, `docs-check`, `check`, and one `ci-<lane>` per extra job; point `check` and `docs-check` at the repository's existing commands; for each path-gated lane, declare its glob variable under `vars:` and pass it as `CI_MATCH_GLOBS` in that `ci-<lane>` target exactly as the `ci-platform` example does.
-4. Remove `pull_request` and `pull_request_target` from every other workflow; delete workflows that only existed to certify PRs (dispatch/label/status-bridge workflows). Keep deep, security, fuzz, cross-platform, and release workflows on their non-PR triggers, pinned and with timeouts.
+4. Remove `pull_request`, `pull_request_target` and `merge_group` from every other workflow; delete workflows that only existed to certify PRs (dispatch/label/status-bridge workflows). Keep deep, security, fuzz, cross-platform, and release workflows on their non-PR triggers, pinned and with timeouts.
 5. Define the purpose-named targets planned in §2 in `Taskfile.yml` and repoint every caller from §1.5 (`task ci` / `task ci-<lane>` in release or scheduled workflows, scripts, docs) to them; rename steps whose names no longer describe what runs.
-6. Run `task ci` locally on the branch (expect the docs-only or full path as appropriate); run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after.
+6. Run `task ci` locally on the branch (expect the docs-only or full path as appropriate); run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after. On a branch that adopts the merge-queue variant, expect instead the live audit's `RULES-MODE` deviation quoting `direct` (§9 Adopt step 4).
 7. Commit. Do not open the PR yet.
 
 ## 4. Bootstrap warning
@@ -38,6 +40,8 @@ gh pr create --draft --title "ci: adopt portfolio CI standard" --body "<summary 
 While the PR is a draft, `ci.yml` runs but every `ci-*` job is skipped by the draft guard (the check shows `skipped`; a draft cannot be merged regardless). The old default-branch workflow may still run, see §4.
 
 ## 6. Apply the ruleset (external mutation, needs explicit authorization)
+
+This step is for the direct standard. Adopting the merge-queue variant skips it (§9 Adopt).
 
 1. Edit a copy of `assets/ruleset.json` to list every `ci-*` job as a required check.
 2. Create it: `gh api --method POST repos/<o>/<r>/rulesets --input <copy>.json`. If a ruleset for the default branch already exists, `gh api repos/<o>/<r>/rulesets` to find its id and `--method PUT repos/<o>/<r>/rulesets/<id>` instead.
@@ -60,20 +64,29 @@ Record head SHAs, run ids, and check names for each observation in the PR descri
 
 ## 8. Merge
 
-`gh pr merge --squash --match-head-commit <live-head-sha>`. Then run the repository's usual post-merge steps (journal, tracking).
+When `mq mode` (§9) reads `direct` or `direct variant`: `gh pr merge --squash --match-head-commit <live-head-sha>`. When it reads `queue`, follow the queue path in [ci-policy.md Agent convention](ci-policy.md#agent-convention); on a `hold:` line, merge nothing and report the line to the owner. Then run the repository's usual post-merge steps (journal, tracking).
 
 ## 9. Merge-queue variant
 
-[ci-policy.md](ci-policy.md#merge-queue-variant) defines the variant. Here the **owner** is the person who alone writes the target's rulesets, variables and repository settings, and the **merge-token holder** is the agent that grants merge turns on the target. A readback is `mq mode` on the target unless the step names another read. These procedures are authoritative; the skill's reviewed wizard `scripts/queue-switch-wizard.sh`, added before the first production switch, implements them.
+[ci-policy.md](ci-policy.md#merge-queue-variant) defines the variant. Here the **owner** is the person who alone writes the target's rulesets, variables and repository settings, and the **merge-token holder** is the agent that grants merge turns on the target. `mq` is the merge-queue helper `<skill-base-dir>/../_shared/scripts/mq`. A readback is `mq mode` on the target unless the step names another read. These procedures are authoritative.
 
 ### Adopt the variant
 
-Adoption lands in direct mode and changes no setting. On the migration branch, with §4–§8 as for the standard:
+Adoption lands in direct mode. It skips §6: the live rules stay as they are and are recorded in `dormant_baseline`, so there is no ruleset write and no legacy-protection delete. These steps replace §3.1; §3.2–§3.7, §4, §5, §7 and §8 apply as for the standard.
 
-1. Copy `assets/ci.merge-queue.yml` to `.github/workflows/ci.yml` and `assets/merge-queue.json` to `.github/merge-queue.pending.json`. Fill in the policy: one `required_checks` name and `lanes` entry per `ci-*` job, `job_env`, the two runner labels, and `dormant_baseline` from today's live rules and bypass actors. Change the workflow only where the policy says.
+0. Precheck, read-only. The repository is organization-owned (`gh api repos/<o>/<r> --jq .owner.type` reads `Organization`); its origin is trusted: `allow_forking` is false and the organization's private-fork policy has been checked; its merge traffic is heavy enough for reruns to matter; and the repository owner has authorized adoption. Read the merge-button settings `mq mode` compares in every mode: `allow_squash_merge` true and `allow_merge_commit`, `allow_rebase_merge`, `allow_auto_merge` and `allow_forking` false. Any of these that is not already so is an owner settings change, made before adoption.
+1. Record `dormant_baseline` before any ruleset change: today's live rules, bypass actors, and in `repository` the live `allow_auto_merge` and `allow_forking`. Copy `assets/ci.merge-queue.yml` to `.github/workflows/ci.yml` and `assets/merge-queue.json` to `.github/merge-queue.pending.json`, and fill in the policy: one `required_checks` name and `lanes` entry per `ci-*` job, `job_env`, the two runner labels, and that `dormant_baseline`. Change the workflow only where the policy says.
 2. Vendor `_shared/ci-queue/policy.sh` as `scripts/ci-queue-policy.sh`, unchanged and executable.
 3. Add the in-repository workflow contract validator, and set `workflow_contract_run` and the `Workflow contract` step to its exact invocation. Qualify it: run it on every file `_shared/scripts/testdata/mq/shape/materialize.sh <dir>` writes and record each row's specific failure. A row it accepts blocks adoption.
 4. Expect `scripts/audit-ci.sh .` to report no deviations and, after the merge, `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` to report `direct variant`. Before the adoption PR merges, the live audit reports a `RULES-MODE` deviation quoting `direct`, because the remote default branch is still on the direct standard.
+
+### Re-standardize a variant repository
+
+Re-standardizing brings an adopted repository back to the current shared definition: the current `assets/ci.merge-queue.yml` where the policy allows, a fresh copy of `_shared/ci-queue/policy.sh` as `scripts/ci-queue-policy.sh`, the `Placeholder` step body and `placeholder_sha256` from the current `_shared/ci-queue/placeholder.sh`, and current action pins. `scripts/select-ci-asset.sh` picks `ci.merge-queue.yml` for it, and the audit lists the work (`MQ-VENDOR`, `MQ-PLACEHOLDER-DIGEST`, `CI-SHAPE`, `CI-PIN`). The merge path follows the target's mode:
+
+- `direct variant`, dormant included: an ordinary direct-mode PR through §3–§8, with the variant asset.
+- `queue`: the [Policy change](#policy-change) procedure (hold and drain, the change as the sole queue entry), because a placeholder, vendored-script or pin change alters the shape or the policy.
+- a `hold:` line: nothing merges; report the line to the owner.
 
 ### Forward: first activation
 
@@ -81,7 +94,7 @@ Adoption lands in direct mode and changes no setting. On the migration branch, w
 2. The merge-token holder stops granting turns, confirms that the last turn, its post-ready CI run and its merge have drained, and records the **hold-start SHA**: the default branch's tip.
 3. Merge the policy activation PR, which renames `.github/merge-queue.pending.json` to `.github/merge-queue.json`.
 4. The owner applies the queue ruleset (`assets/ruleset.merge-queue.json` with the target's checks). Readback: `hold: transition`.
-5. Cancel every armed "Merge when ready" request: Disable auto-merge on the PR (GraphQL `disablePullRequestAutoMerge`), then read back `autoMergeRequest: null`.
+5. Cancel every armed "Merge when ready" request: disable auto-merge on the PR (GraphQL `disablePullRequestAutoMerge`), then read back `autoMergeRequest: null`.
 6. The owner sets the repository variable `MERGE_QUEUE` to `on`. Readback: `queue`.
 7. Immediately before admitting the canary, re-read the armed requests, the queue entries and their history, the `merge_group` runs, and the default branch since the hold-start SHA. Route anything unexpected to the owner and keep the hold.
 8. Admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.
@@ -92,7 +105,7 @@ The active policy file is already present. Run Forward without step 3, with a ne
 
 ### Abort before the forward ruleset write
 
-When the activation PR has merged and the queue rule is not applied, the owner chooses: continue Forward from step 4, or revert the activation with a direct-mode PR that renames `.github/merge-queue.json` back to `.github/merge-queue.pending.json`. Readback: `direct variant` (dormant).
+When the activation PR has merged and the queue rule is not applied, the owner chooses: continue Forward from step 4, or revert the activation with a PR that renames `.github/merge-queue.json` back to `.github/merge-queue.pending.json`. The owner merges that PR, because `mq mode` can read a `hold:` line at this point and agents merge nothing on one. Readback: `direct variant` (dormant).
 
 ### Rollback to direct mode
 
@@ -111,7 +124,12 @@ When the activation PR has merged and the queue rule is not applied, the owner c
 
 ### Unexpected rule loss
 
-`hold: unsafe` means `MERGE_QUEUE` is on without the queue rule.
+The procedure starts when a target that was in `queue` reads either line:
+
+- `hold: unsafe`: `MERGE_QUEUE` is on without the queue rule, and the remaining rules match the direct policy.
+- `hold: policy` while `MERGE_QUEUE` is on and the default-branch rules have no `merge_queue` rule. `policy` outranks `unsafe`, because the remaining rules also differ from the direct policy.
+
+To tell a rule loss from another `hold: policy`, the owner reads the rules (`gh api repos/<o>/<r>/rules/branches/<default>`: no rule of type `merge_queue`) and the variable (`gh api repos/<o>/<r>/actions/variables/MERGE_QUEUE`: value `on`).
 
 1. Hold admissions.
 2. The owner restores the approved queue rule.

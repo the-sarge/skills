@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # Chooses the required-workflow asset for one repository's working tree: prints
-# ci.merge-queue.yml when the repository has adopted the merge-queue variant or is
-# adopting it, else ci.yml. The skill's apply and re-standardize steps and audit-ci.sh
-# use it, so the choice is made in one place.
+# ci.merge-queue.yml when the repository already carries a merge-queue variant signal
+# (it has adopted the variant, or is adopting it: the pending policy is committed),
+# else ci.yml. Adopting the variant is the owner's decision, recorded in the plan; this
+# script only reads the signal. The skill's apply step, the re-standardize procedure
+# (references/migration.md §9) and audit-ci.sh use it, so the choice is made in one place.
 #
-# Usage: select-ci-asset.sh <repository-path>
-# Exit:  0 printed; 2 usage error, or a workflow whose triggers cannot be read.
+# Usage: select-ci-asset.sh <path>   (any path inside the repository's working tree)
+# Exit:  0 printed; 2 usage error, a path outside a git repository, or a workflow whose
+#        triggers cannot be read: a dot-prefixed *.yml or *.yaml file in
+#        .github/workflows (refused, as `mq mode` refuses it), an unreadable workflow,
+#        or a workflow with a backslash that mikefarah yq v4 is unavailable to read or
+#        cannot parse.
 #
-# The variant signal, as mq mode reads it (R23 of the merge-queue plan):
+# The variant signal:
 #   - .github/merge-queue.json (active policy) or .github/merge-queue.pending.json
 #     (pending policy) exists; or
-#   - a *.yml or *.yaml file in .github/workflows has a merge_group trigger. A file
-#     holding the literal text merge_group is a signal. Otherwise only a YAML escape,
-#     which needs a backslash, could spell the trigger, so a file with a backslash is
-#     parsed with mikefarah yq v4 and its parsed `on` checked; without that yq, or when
-#     yq cannot parse it, the trigger is unknown and the script exits 2.
+#   - a *.yml or *.yaml file in .github/workflows mentions merge_group. This script
+#     treats the literal text as the signal wherever it appears, comments included
+#     (`mq mode` in _shared/scripts/mq uses the same text as a prefilter, then parses).
+#     Without the text only a YAML escape, which needs a backslash, could spell the
+#     trigger, so a file with a backslash is parsed with mikefarah yq v4 and its parsed
+#     `on` checked.
 set -euo pipefail
 
 fail() {
@@ -22,9 +29,14 @@ fail() {
   exit 2
 }
 
-[ $# -eq 1 ] || fail 'usage: select-ci-asset.sh <repository-path>'
-root=$1
-[ -d "$root" ] || fail "not a directory: $root"
+[ $# -eq 1 ] || fail 'usage: select-ci-asset.sh <path>'
+[ -d "$1" ] || fail "not a directory: $1"
+root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || fail "not inside a git repository: $1"
+
+for f in "$root"/.github/workflows/.*.yml "$root"/.github/workflows/.*.yaml; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  fail "$f is a dot-prefixed workflow, which mq mode refuses; rename or remove it"
+done
 
 if [ -f "$root/.github/merge-queue.json" ] || [ -f "$root/.github/merge-queue.pending.json" ]; then
   printf 'ci.merge-queue.yml\n'
@@ -42,13 +54,26 @@ have_yq() {
   [ "$yq_ok" = yes ]
 }
 
+# has <fixed-text> <file>: 0 found, 1 not found. A read error is exit 2, so "no signal"
+# comes only from a successful read.
+has() {
+  local rc=0
+  grep -qF -e "$1" "$2" 2>/dev/null || rc=$?
+  case $rc in
+    0 | 1) return "$rc" ;;
+    *) fail "cannot read $2" ;;
+  esac
+}
+
 for f in "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml; do
-  [ -f "$f" ] || continue
-  if grep -q merge_group "$f"; then
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  [ ! -d "$f" ] || continue
+  { [ -f "$f" ] && [ -r "$f" ]; } || fail "cannot read $f"
+  if has merge_group "$f"; then
     printf 'ci.merge-queue.yml\n'
     exit 0
   fi
-  grep -qF -e "\\" "$f" || continue
+  has "\\" "$f" || continue
   have_yq || fail "$f has a backslash: reading its triggers needs mikefarah yq v4"
   json=$(yq -o=json 'explode(.)' "$f" 2>/dev/null) || fail "cannot parse $f"
   # One document whose `on` names merge_group as a string, a list item or a key.
