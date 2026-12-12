@@ -1225,6 +1225,16 @@ $out"
   printf '%s\n' "$out" | rg -Fq "$vvendor/scripts" || fail "audit: must name the unsearchable scripts directory:
 $out"
 fi
+# A regular file at scripts is a confirmed absence of the vendored copy: MQ-VENDOR, exit 3.
+mv "$vvendor/scripts" "$tmp/vendor-scripts-aside"
+printf 'not a directory\n' > "$vvendor/scripts"
+run_audit "$vvendor"; out="$audit_out"
+rm "$vvendor/scripts"; mv "$tmp/vendor-scripts-aside" "$vvendor/scripts"
+test "$audit_rc" -eq 3 || fail "audit: a regular file at scripts must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+printf '%s\n' "$out" | rg -Fq 'scripts is not a directory' || fail "audit: must say scripts is not a directory:
+$out"
 run_audit "$vvendor"; out="$audit_out"
 test "$audit_rc" -eq 0 || fail "audit: the restored vendored copy must be conformant again; got $audit_rc:
 $out"

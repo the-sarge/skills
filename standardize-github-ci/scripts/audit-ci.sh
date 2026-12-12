@@ -184,13 +184,16 @@ if test "$variant" -eq 1; then
     vendored="$vendor_dir/ci-queue-policy.sh"
     # A regular file with no symlink on its path below the repository root, before its
     # bytes and mode are checked: a link can point outside the repository, where a runner
-    # cannot follow it. Only a confirmed absence (no scripts at all, or a searchable scripts
-    # without the file) is "missing"; a path that cannot be probed is a tool error.
+    # cannot follow it. Only a confirmed absence (no scripts at all, a scripts that is not a
+    # directory, or a searchable scripts without the file) is "missing"; a scripts directory
+    # that cannot be searched is a tool error.
     if test -L "$vendor_dir" || test -L "$vendored"; then
       deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: a symlink on its path (scripts or the file); replace it with a regular, unchanged, executable copy of _shared/ci-queue/policy.sh in a regular scripts directory'
     elif ! test -e "$vendor_dir"; then
       deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing; vendor the skills repository'"'"'s _shared/ci-queue/policy.sh there unchanged and make it executable'
-    elif ! test -d "$vendor_dir" || ! test -x "$vendor_dir"; then
+    elif ! test -d "$vendor_dir"; then
+      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing, because scripts is not a directory; replace scripts with a regular directory holding an unchanged, executable copy of _shared/ci-queue/policy.sh'
+    elif ! test -x "$vendor_dir"; then
       printf 'error: cannot check %s: %s is not a searchable directory\n' "$vendored" "$vendor_dir" >&2
       exit 2
     elif ! test -e "$vendored"; then
