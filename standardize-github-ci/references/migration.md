@@ -144,11 +144,11 @@ To tell a rule loss from another `hold: policy`, the owner reads every page of t
 
 A rules-only or workflow-shape change to the active policy. A shape change updates `workflow_contract_run`, `placeholder_sha256` or `lanes` together with the workflow, in the same PR.
 
-1. Hold and drain the queue. The merge-token holder stops admitting entries with `mq enqueue`, and the owner holds native admissions (the merge queue's own button and any armed "Merge when ready" request, cancelled as in Forward step 5). Attempts already in the queue are allowed to finish or leave. Then complete reads (`mq status`, the queue entries and the `merge_group` runs) must show that the queue has no entries and no `merge_group` run is active. An incomplete read keeps the hold.
-2. Admit the change with `mq enqueue` as the sole queue entry, and follow it with `mq wait`. It passes: the group's base policy and the live rules are still the old ones.
-3. The owner applies the matching ruleset.
+1. Hold and drain the queue. The owner announces the admission hold to every session that enqueues and names one coordinating session. Each session confirms in its own thread that it has stopped `mq enqueue`; the coordinator keeps the confirmations, as at cutover, and a session that has not confirmed does not enqueue. The owner also holds native admissions (the merge queue's own button and any armed "Merge when ready" request, cancelled as in Forward step 5). Attempts already in the queue are allowed to finish or leave. Then complete reads (`mq status`, the queue entries and the `merge_group` runs) must show that the queue has no entries and no `merge_group` run is active. An incomplete read keeps the hold.
+2. The coordinator admits the policy PR as the sole entry with `mq enqueue`, and follows it with `mq wait`. It passes: the group's base policy and the live rules are still the old ones.
+3. Only after `mq wait` ends `merged` for that PR, the owner applies the matching ruleset. Any other outcome keeps the hold, skips the ruleset write and goes to the owner.
 4. The entry's receipt verifies the shape against its own candidate policy and the checks against the old base policy, so `mq wait` reaches `merged`.
-5. Release the hold once `mq mode` reads `queue`.
+5. The owner announces the release once `mq mode` reads `queue`.
 
 A change the old required checks cannot pass goes through Rollback to direct mode, then the change, then Forward.
 

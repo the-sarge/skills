@@ -1937,6 +1937,19 @@ done
 if rg -Fq 'Hold and drain as in Forward step 2' "$migration"; then
   fail 'migration.md: a policy change drains the queue, not the direct-mode merge turns'
 fi
+# The policy-change hold covers every enqueuing session, and the ruleset write waits for the
+# policy PR to land.
+policy_change="$(awk '/^### Policy change/{on=1; print; next} on && /^##/{exit} on' "$migration")"
+for phrase in 'announces the admission hold to every session that enqueues' 'names one coordinating session' \
+  'confirms in its own thread that it has stopped `mq enqueue`' 'keeps the confirmations, as at cutover' \
+  'a session that has not confirmed does not enqueue' 'The coordinator admits the policy PR as the sole entry with `mq enqueue`' \
+  'Only after `mq wait` ends `merged` for that PR, the owner applies the matching ruleset' \
+  'Any other outcome keeps the hold, skips the ruleset write and goes to the owner' 'The owner announces the release once `mq mode` reads `queue`'; do
+  printf '%s\n' "$policy_change" | rg -Fq -- "$phrase" || fail "migration.md Policy change: must say: $phrase"
+done
+if printf '%s\n' "$policy_change" | rg -Fq 'merge-token holder'; then
+  fail 'migration.md Policy change: the hold is announced to every enqueuing session, not left to the merge-token holder'
+fi
 for phrase in 'gh api --paginate repos/<o>/<r>/actions/variables' 'gh api --paginate repos/<o>/<r>/actions/organization-variables' 'case-insensitively' 'hold: policy pending-with-variable'; do
   rg -Fq -- "$phrase" "$migration" || fail "migration.md: the Adopt precheck must check MERGE_QUEUE: $phrase"
 done
