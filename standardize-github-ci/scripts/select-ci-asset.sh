@@ -8,11 +8,13 @@
 #
 # Usage: select-ci-asset.sh <path>   (any path inside the repository's working tree)
 # Exit:  0 printed; 2 usage error, a path outside a git repository, or a workflow whose
-#        triggers cannot be read: .github or .github/workflows a symlink, or present
-#        but not a readable, searchable directory; a *.yml or *.yaml entry in .github/workflows
+#        triggers cannot be read (scripts/checkout-entry.sh holds the entry-type rule):
+#        .github or .github/workflows not absent and not a real readable, searchable
+#        directory (a symlink included); a policy file not absent and not a regular
+#        readable file (a symlink included); a *.yml or *.yaml entry in .github/workflows
 #        whose name starts with a dot (`.yml` and `.yaml` included, refused as `mq mode`
-#        refuses them) or that is not a regular readable file (a dangling symlink, a
-#        directory, a permission-denied file); or a workflow with a backslash that
+#        refuses them) or that is not a regular readable file (a symlink, dangling or
+#        not, a directory, a permission-denied file); or a workflow with a backslash that
 #        mikefarah yq v4 is unavailable to read or cannot parse.
 #
 # Inventory first: every entry of .github/workflows is listed (find, dot names included)
@@ -40,18 +42,25 @@ fail() {
 root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || fail "not inside a git repository: $1"
 wf_dir="$root/.github/workflows"
 
-# GitHub does not read workflows through a linked directory: a symlinked .github or
-# .github/workflows is refused before anything below reads through it.
-for d in "$root/.github" "$wf_dir"; do
-  [ ! -L "$d" ] || fail "$d is a symlink; GitHub does not read workflows through a linked directory"
-done
+case "${BASH_SOURCE[0]}" in */*) script_dir="${BASH_SOURCE[0]%/*}" ;; *) script_dir=. ;; esac
+# The entry-type rule every checkout input follows (checkout_entry, checkout_require).
+checkout_kind='' checkout_reason=''
+# shellcheck source=SCRIPTDIR/checkout-entry.sh disable=SC1091
+. "$script_dir/checkout-entry.sh" || fail "cannot load $script_dir/checkout-entry.sh"
+# require <relative-path> <kind>...: the entry is one of the kinds, else exit 2 naming it.
+require() {
+  checkout_require "$root" "$@" || fail "$checkout_reason"
+}
 
-# A present .github or .github/workflows must be a readable, searchable directory.
-for d in "$root/.github" "$wf_dir"; do
-  if [ -e "$d" ] || [ -L "$d" ]; then
-    { [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ]; } || fail "$d is not a readable directory"
-  fi
-done
+# .github and .github/workflows: absent, or real readable, searchable directories (a
+# symlink on either is refused: GitHub does not read workflows through a linked directory).
+require .github absent dir
+require .github/workflows absent dir
+wf_kind=$checkout_kind
+require .github/merge-queue.json absent file
+active_kind=$checkout_kind
+require .github/merge-queue.pending.json absent file
+pending_kind=$checkout_kind
 
 # has <fixed-text> <file>: 0 found, 1 not found. A read error is exit 2, so "no signal"
 # comes only from a successful read.
@@ -64,7 +73,7 @@ has() {
   esac
 }
 
-if [ -d "$wf_dir" ]; then
+if [ "$wf_kind" = dir ]; then
   inventory=$(mktemp "${TMPDIR:-/tmp}/select-ci-asset.XXXXXX") || fail 'cannot create a temporary file'
   trap 'rm -f "$inventory"' EXIT
   find "$wf_dir" -mindepth 1 -maxdepth 1 -print0 >"$inventory" 2>/dev/null || fail "cannot list $wf_dir"
@@ -77,12 +86,12 @@ if [ -d "$wf_dir" ]; then
     case $name in
       .*) fail "$f is a dot-prefixed workflow, which mq mode refuses; rename or remove it" ;;
     esac
-    { [ -f "$f" ] && [ -r "$f" ]; } || fail "cannot read $f: not a regular readable file"
+    require ".github/workflows/$name" file
     has merge_group "$f" >/dev/null || true
   done <"$inventory"
 fi
 
-if [ -f "$root/.github/merge-queue.json" ] || [ -f "$root/.github/merge-queue.pending.json" ]; then
+if [ "$active_kind" = file ] || [ "$pending_kind" = file ]; then
   printf 'ci.merge-queue.yml\n'
   exit 0
 fi

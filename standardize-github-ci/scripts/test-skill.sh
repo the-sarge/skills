@@ -1111,6 +1111,46 @@ mv "$linked_repo/.github" "$linked_ext/github"
 ln -s "$linked_ext/github" "$linked_repo/.github"
 linked_refuses github .github 'a linked .github'
 
+# One entry-type rule for every checkout input: a regular in-tree file (or a real
+# directory for .github, .github/workflows and scripts), with no symlink on any component.
+# Anything else is refused by the selector and the audit alike (exit 2), naming the path.
+entry_refuses() { # name text label: $linked_repo prepared by the caller
+  select_in "$linked_repo"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: $3 must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq -- "$2" || fail "select-ci-asset.sh: $3 must name $2:
+$sel_out"
+  run_audit "$linked_repo"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: $3 must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$2" || fail "audit: $3 must name $2:
+$out"
+}
+linked_copy wf-file-link
+cp "$linked_repo/.github/workflows/ci.yml" "$linked_ext/extra.yml"
+ln -s "$linked_ext/extra.yml" "$linked_repo/.github/workflows/extra.yml"
+entry_refuses wf-file-link 'workflows/extra.yml is a symlink' 'a resolvable symlinked workflow beside an active policy'
+linked_copy policy-link
+mv "$linked_repo/.github/merge-queue.json" "$linked_ext/merge-queue.json"
+ln -s "$linked_ext/merge-queue.json" "$linked_repo/.github/merge-queue.json"
+entry_refuses policy-link 'merge-queue.json is a symlink' 'a symlinked active policy'
+linked_copy policy-dangling
+mv "$linked_repo/.github/merge-queue.json" "$linked_repo/.github/merge-queue.pending.json"
+ln -s "$linked_ext/no-such-policy.json" "$linked_repo/.github/merge-queue.json"
+entry_refuses policy-dangling 'merge-queue.json is a symlink' 'a dangling active-policy link beside a valid pending policy'
+linked_copy pending-dir
+mkdir "$linked_repo/.github/merge-queue.pending.json"
+entry_refuses pending-dir 'merge-queue.pending.json' 'a pending policy that is a directory beside a valid active policy'
+linked_copy workflows-file
+rm -rf "$linked_repo/.github/workflows"
+printf 'not a directory\n' > "$linked_repo/.github/workflows"
+entry_refuses workflows-file '.github/workflows' 'a regular file at .github/workflows'
+# The control: a regular conformant checkout passes both.
+expect_selection "$vconf" ci.merge-queue.yml 'a regular conformant variant checkout'
+run_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: a regular conformant variant checkout must exit 0; got $audit_rc:
+$out"
+
 # Each mutation of the variant repository produces its named deviation and exit 3.
 vmutate() { # code, yq-expression on ci.yml, [jq program on the policy]
   d="$tmp/vmut-$1"
@@ -1316,12 +1356,63 @@ $out"
 # exits 2 for one command and runs the real mq for the others.
 stub_mq() { # command
   printf '#!/usr/bin/env bash\nif [ "$1" = %s ]; then printf "stub mq: %%s failed\\n" "$1" >&2; exit 2; fi\nexec bash %q "$@"\n' "$1" "$mq_bin" > "$skcopy/_shared/scripts/mq"
+  chmod +x "$skcopy/_shared/scripts/mq"
 }
 stub_mq shape
 copy_audit "$vconf"; out="$audit_out"
 test "$audit_rc" -eq 2 || fail "audit: a failing mq shape must exit 2; got $audit_rc:
 $out"
 printf '%s\n' "$out" | rg -Fq 'stub mq: shape failed' || fail "audit: must report the mq shape failure:
+$out"
+
+# Reading, sourcing or hashing a shared dependency is a tool error (exit 2) naming the file
+# or the tool, never exit 1 and never placeholder drift. A fresh copied installation.
+skdeps="$tmp/skill-copy-deps"
+mkdir -p "$skdeps/_shared/ci-queue" "$skdeps/_shared/scripts"
+cp -R "$skill_root" "$skdeps/standardize-github-ci"
+cp "$ciq_lib" "$ciq_placeholder" "$skdeps/_shared/ci-queue/"
+cp "$mq_bin" "$skdeps/_shared/scripts/mq"
+deps_audit() { # [env...]: sets audit_out and audit_rc
+  set +e
+  audit_out="$(env "$@" "$BASH" "$skdeps/standardize-github-ci/scripts/audit-ci.sh" "$vconf" 2>&1)"
+  audit_rc=$?
+  set -e
+}
+deps_audit; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the copied installation control must exit 0; got $audit_rc:
+$out"
+if test "$(id -u)" -ne 0; then
+  for dep in ci-queue/policy.sh ci-queue/placeholder.sh scripts/mq; do
+    chmod 000 "$skdeps/_shared/$dep"
+    deps_audit; out="$audit_out"
+    chmod 755 "$skdeps/_shared/$dep"
+    test "$audit_rc" -eq 2 || fail "audit: an unreadable _shared/$dep must exit 2; got $audit_rc:
+$out"
+    printf '%s\n' "$out" | rg -Fq "_shared/$dep" || fail "audit: must name the unreadable _shared/$dep:
+$out"
+    if printf '%s\n' "$out" | rg -Fq 'MQ-PLACEHOLDER-DIGEST'; then
+      fail "audit: an unreadable _shared/$dep is not placeholder drift:
+$out"
+    fi
+  done
+fi
+# A failing checksum tool: stubs for both tools ciq_sha256 may use.
+mkdir -p "$tmp/path-bad-sha"
+for tool in sha256sum shasum; do
+  printf '#!/bin/sh\necho "%s: simulated failure" >&2\nexit 1\n' "$tool" > "$tmp/path-bad-sha/$tool"
+  chmod +x "$tmp/path-bad-sha/$tool"
+done
+deps_audit PATH="$tmp/path-bad-sha:$PATH"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: a failing checksum tool must exit 2; got $audit_rc:
+$out"
+if printf '%s\n' "$out" | rg -Fq 'MQ-PLACEHOLDER-DIGEST'; then
+  fail "audit: a failing checksum tool is not placeholder drift:
+$out"
+fi
+printf '%s\n' "$out" | rg -Fq 'placeholder.sh' || fail "audit: a failed digest must name the placeholder:
+$out"
+deps_audit; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the restored copied installation must exit 0; got $audit_rc:
 $out"
 
 # Every rejection in the shared mutation corpus (_shared/scripts/testdata/mq/shape/mutations)
@@ -1839,6 +1930,16 @@ rg -Fq '§9 Adopt step 0' "$migration" || fail 'migration.md §2: planning must 
 rg -Fq '§3–§5, §7 and §8' "$migration" || fail 'migration.md: re-standardize must not run §6'
 rg -Fq 'queue admission follows the [Agent convention]' "$policy" || fail 'ci-policy.md: the responsibility row must split the direct sequence from queue admission'
 rg -Fq 'any mq failure is exit 2' "$audit" || fail 'audit-ci.sh: the header must give the mq failure mapping'
+# Policy change drains the queue itself; Adopt refuses a MERGE_QUEUE variable at either scope.
+for phrase in 'native admissions' 'no entries' 'no `merge_group` run is active' 'An incomplete read keeps the hold'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the policy-change drain must cover: $phrase"
+done
+if rg -Fq 'Hold and drain as in Forward step 2' "$migration"; then
+  fail 'migration.md: a policy change drains the queue, not the direct-mode merge turns'
+fi
+for phrase in 'gh api --paginate repos/<o>/<r>/actions/variables' 'gh api --paginate repos/<o>/<r>/actions/organization-variables' 'case-insensitively' 'hold: policy pending-with-variable'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the Adopt precheck must check MERGE_QUEUE: $phrase"
+done
 for heading in '### Adopt the variant' '### Re-standardize a variant repository' '### Forward: first activation' '### Reactivation after a rollback' '### Abort before the forward ruleset write' \
   '### Rollback to direct mode' '### Unexpected rule loss' '### Policy change'; do
   rg -Fq -- "$heading" "$migration" || fail "migration.md: missing owner procedure: $heading"

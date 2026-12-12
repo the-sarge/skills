@@ -25,7 +25,10 @@
 # hold: indeterminate is exit 2, and any mq failure is exit 2. Live, the audit's own gh
 # reads (default branch, legacy protection) go to github.com, the host mq pins; on the
 # variant path a legacy-protection probe that is neither 200 nor 404 is exit 2. Rules
-# from a fixture must be exactly one top-level JSON array.
+# from a fixture must be exactly one top-level JSON array. Checkout inputs (.github,
+# its workflows and policy files, scripts and the vendored copy) follow one entry-type
+# rule, scripts/checkout-entry.sh, shared with select-ci-asset.sh. A _shared file the
+# audit cannot read, source or hash is exit 2.
 #
 # shellcheck disable=SC2016
 # SC2016: single quotes are intentional throughout; they hold jq programs and
@@ -66,19 +69,39 @@ case "$ci_asset" in
   *) printf 'error: select-ci-asset.sh printed %s\n' "$ci_asset" >&2; exit 2 ;;
 esac
 if test "$variant" -eq 1; then
+  # The entry-type rule for checkout inputs, shared with select-ci-asset.sh.
+  checkout_kind='' checkout_problem='' checkout_reason=''
+  # shellcheck source=SCRIPTDIR/checkout-entry.sh disable=SC1091
+  . "$script_dir/checkout-entry.sh" || {
+    printf 'error: cannot load %s\n' "$script_dir/checkout-entry.sh" >&2
+    exit 2
+  }
   mq="$shared_dir/scripts/mq"
   ciq_lib="$shared_dir/ci-queue/policy.sh"
   ciq_placeholder="$shared_dir/ci-queue/placeholder.sh"
+  # Present, readable (and for mq executable): a file the audit cannot read is a tool
+  # error naming it, never exit 1 or a drift finding.
   for shared_file in "$mq" "$ciq_lib" "$ciq_placeholder"; do
     test -f "$shared_file" || {
       printf 'error: the merge-queue variant needs %s (the skills repository'"'"'s _shared, installed beside this skill)\n' "$shared_file" >&2
       exit 2
     }
+    test -r "$shared_file" || {
+      printf 'error: cannot read %s\n' "$shared_file" >&2
+      exit 2
+    }
   done
+  test -x "$mq" || {
+    printf 'error: %s is not executable\n' "$mq" >&2
+    exit 2
+  }
   # Sourced, not run: ciq_schema_errors, ciq_rules_mismatches and ciq_placeholder_digest,
   # the one copy of the version-1 schema, the rules normalization and the placeholder digest.
   # shellcheck source=SCRIPTDIR/../../_shared/ci-queue/policy.sh disable=SC1091
-  . "$ciq_lib"
+  . "$ciq_lib" || {
+    printf 'error: cannot source %s\n' "$ciq_lib" >&2
+    exit 2
+  }
 fi
 
 deviations=""
@@ -152,12 +175,23 @@ if test "$variant" -eq 1; then
   printf '## Merge-queue variant\n\n'
   active_policy="$repo_root/.github/merge-queue.json"
   pending_policy="$repo_root/.github/merge-queue.pending.json"
-  if test -f "$active_policy"; then
+  # The same entry-type answers the selector used: absent or a regular in-tree file.
+  checkout_require "$repo_root" .github/merge-queue.json absent file || {
+    printf 'error: %s\n' "$checkout_reason" >&2
+    exit 2
+  }
+  active_kind=$checkout_kind
+  checkout_require "$repo_root" .github/merge-queue.pending.json absent file || {
+    printf 'error: %s\n' "$checkout_reason" >&2
+    exit 2
+  }
+  pending_kind=$checkout_kind
+  if test "$active_kind" = file; then
     policy_file="$active_policy"
-  elif test -f "$pending_policy"; then
+  elif test "$pending_kind" = file; then
     policy_file="$pending_policy"
   fi
-  if test -f "$active_policy" && test -f "$pending_policy"; then
+  if test "$active_kind" = file && test "$pending_kind" = file; then
     deviate MQ-POLICY-FILE '.github/merge-queue.json and .github/merge-queue.pending.json both exist; keep exactly one: the pending file until activation, the active file after it'
   fi
   if test -z "$policy_file"; then
@@ -180,27 +214,43 @@ if test "$variant" -eq 1; then
     else
       printf -- '- Policy: `%s` (pending: dormant until activation)\n' "$policy_rel"
     fi
-    vendor_dir="$repo_root/scripts"
-    vendored="$vendor_dir/ci-queue-policy.sh"
-    # A regular file with no symlink on its path below the repository root, before its
-    # bytes and mode are checked: a link can point outside the repository, where a runner
-    # cannot follow it. Only a confirmed absence (no scripts at all, a scripts that is not a
-    # directory, or a searchable scripts without the file) is "missing"; a scripts directory
-    # that cannot be searched is a tool error.
-    if test -L "$vendor_dir" || test -L "$vendored"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: a symlink on its path (scripts or the file); replace it with a regular, unchanged, executable copy of _shared/ci-queue/policy.sh in a regular scripts directory'
-    elif ! test -e "$vendor_dir"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing; vendor the skills repository'"'"'s _shared/ci-queue/policy.sh there unchanged and make it executable'
-    elif ! test -d "$vendor_dir"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing, because scripts is not a directory; replace scripts with a regular directory holding an unchanged, executable copy of _shared/ci-queue/policy.sh'
-    elif ! test -x "$vendor_dir"; then
-      printf 'error: cannot check %s: %s is not a searchable directory\n' "$vendored" "$vendor_dir" >&2
-      exit 2
-    elif ! test -e "$vendored"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing; vendor the skills repository'"'"'s _shared/ci-queue/policy.sh there unchanged and make it executable'
-    elif ! test -f "$vendored"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not a regular file; replace it with an unchanged, executable copy of _shared/ci-queue/policy.sh'
-    else
+    vendored="$repo_root/scripts/ci-queue-policy.sh"
+    # The entry-type rule (checkout_require) answers for scripts, then for the file, before
+    # bytes and mode are checked. A symlink on either, a non-directory scripts and a
+    # non-file copy are MQ-VENDOR (a runner cannot follow a link out of the repository);
+    # a confirmed absence is the missing MQ-VENDOR; an entry the audit cannot read or
+    # search is a tool error naming it.
+    vendor_state=''
+    if ! checkout_require "$repo_root" scripts absent dir; then
+      case "$checkout_problem" in
+        symlink) vendor_state=symlink ;;
+        type) vendor_state=scripts-not-dir ;;
+        *)
+          printf 'error: cannot check %s: %s\n' "$vendored" "$checkout_reason" >&2
+          exit 2
+          ;;
+      esac
+    elif test "$checkout_kind" = absent; then
+      vendor_state=missing
+    elif ! checkout_require "$repo_root" scripts/ci-queue-policy.sh absent file; then
+      case "$checkout_problem" in
+        symlink) vendor_state=symlink ;;
+        type) vendor_state=not-file ;;
+        *)
+          printf 'error: cannot compare %s with %s: %s\n' "$vendored" "$ciq_lib" "$checkout_reason" >&2
+          exit 2
+          ;;
+      esac
+    elif test "$checkout_kind" = absent; then
+      vendor_state=missing
+    fi
+    case "$vendor_state" in
+      symlink) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: a symlink on its path (scripts or the file); replace it with a regular, unchanged, executable copy of _shared/ci-queue/policy.sh in a regular scripts directory' ;;
+      scripts-not-dir) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing, because scripts is not a directory; replace scripts with a regular directory holding an unchanged, executable copy of _shared/ci-queue/policy.sh' ;;
+      missing) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing; vendor the skills repository'"'"'s _shared/ci-queue/policy.sh there unchanged and make it executable' ;;
+      not-file) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not a regular file; replace it with an unchanged, executable copy of _shared/ci-queue/policy.sh' ;;
+    esac
+    if test -z "$vendor_state"; then
       # cmp: 0 identical, 1 a confirmed difference; anything else is a failed comparison.
       vendor_rc=0
       cmp -s "$vendored" "$ciq_lib" || vendor_rc=$?
@@ -222,7 +272,18 @@ if test "$variant" -eq 1; then
     if test "$(jq -r .workflow_contract_run "$policy_file")" = "$sentinel"; then
       deviate MQ-CONTRACT-RUN "$policy_rel: workflow_contract_run is still the template's placeholder; set it, and the Workflow contract step with it, to the exact invocation of the repository's workflow contract validator"
     fi
-    placeholder_digest="$(ciq_placeholder_digest "$ciq_placeholder")"
+    # The shared digest, run where its own failures stop it (errexit inside the
+    # substitution) and its status is kept; anything but 64 lowercase hex digits is a
+    # failed digest, a tool error, never drift.
+    hex64_re='^[0-9a-f]{64}$'
+    set +e
+    placeholder_digest="$(set -e; ciq_placeholder_digest "$ciq_placeholder" 2>/dev/null)"
+    digest_rc=$?
+    set -e
+    if test "$digest_rc" -ne 0 || ! [[ $placeholder_digest =~ $hex64_re ]]; then
+      printf 'error: cannot compute the digest of %s with ciq_placeholder_digest (exit %s)\n' "$ciq_placeholder" "$digest_rc" >&2
+      exit 2
+    fi
     if test "$(jq -r .placeholder_sha256 "$policy_file")" != "$placeholder_digest"; then
       deviate MQ-PLACEHOLDER-DIGEST "$policy_rel: placeholder_sha256 differs from the shared _shared/ci-queue/placeholder.sh ($placeholder_digest); update it together with every Placeholder step body"
     fi
