@@ -17,7 +17,8 @@
 # with the policy by policy.sh's normalization in the mode the fixture shows (a
 # merge_queue rule is queue; otherwise an active policy is direct, a pending one
 # dormant); live, `mq mode` reads the audited repository's default branch: queue or
-# direct variant conform, any other hold is a deviation, hold: indeterminate is exit 2.
+# direct variant conform, direct (a plain target) and any other hold are deviations,
+# hold: indeterminate is exit 2.
 #
 # shellcheck disable=SC2016
 # SC2016: single quotes are intentional throughout; they hold jq programs and
@@ -490,6 +491,9 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
     mode_line="${mode_out%%$'\n'*}"
     case "$mode_rc:$mode_line" in
       '0:queue' | '0:direct variant') ;;
+      '0:direct')
+        deviate RULES-MODE "default branch: mq mode reports \`$mode_line\`; the target is still on the direct standard, which is expected until the adoption PR merges (references/migration.md §9)"
+        ;;
       '3:hold: indeterminate'*)
         printf 'error: cannot read the merge mode of %s %s: mq mode reports %s\n' "$slug" "$default_branch" "$mode_line" >&2
         exit 2

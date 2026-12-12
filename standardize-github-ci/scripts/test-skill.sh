@@ -1301,6 +1301,22 @@ $audit_out"
 printf '%s\n' "$audit_out" | rg -Fq 'hold: indeterminate rules-500' || fail "audit: must quote the indeterminate hold:
 $audit_out"
 
+# A variant checkout against a plain remote (before the adoption PR merges): mq mode reads
+# only step 1 and answers `direct`, which is a RULES-MODE deviation, not a tool failure (P2-15).
+live_scenario plain
+cp "$tmp/mq-live/plain/nightly.yml" "$tmp/mq-live/plain/ci.yml"
+live_jq plain tree-github.json 'del(.tree[] | select(.path == "merge-queue.json"))'
+live_jq plain rules.json "$no_queue_rule | $strict_on"
+grep -Ev 'blobs/7777|rulesets/100|actions/(organization-)?variables' "$tmp/mq-live/plain/calls" > "$tmp/mq-live/plain/calls.tmp"
+mv "$tmp/mq-live/plain/calls.tmp" "$tmp/mq-live/plain/calls"
+live_audit plain
+test "$audit_rc" -eq 3 || fail "audit: a variant checkout against a plain remote must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-MODE
+printf '%s\n' "$audit_out" | rg -Fq 'mq mode reports `direct`; the target is still on the direct standard' || fail "audit: must quote mq mode's direct answer:
+$audit_out"
+live_consumed plain
+
 # Checkout B audited from inside checkout A: the repository and default branch are B's.
 other_checkout="$tmp/other-checkout"
 make_conformant_repo "$other_checkout"

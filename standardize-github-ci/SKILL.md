@@ -61,7 +61,7 @@ Proceed only when the user explicitly asks to implement or has approved the plan
 
 ## Validate
 
-1. Run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after. For the merge-queue variant the live audit reports `mq mode`'s answer: expect `direct variant` after adoption, and `queue` only after the owner's forward switch.
+1. Run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after. For the merge-queue variant the live audit reports `mq mode`'s answer: expect `direct variant` after adoption, and `queue` only after the owner's forward switch. Before the adoption PR merges, expect a `RULES-MODE` deviation quoting `direct`, since the remote default branch is still on the direct standard.
 2. `actionlint .github/workflows/ci.yml` passes; every edited YAML parses.
 3. `task ci` runs locally on a docs-only diff and on a source diff and takes the expected path.
 4. The live-PR observations in migration §7 are performed and recorded in the PR description.

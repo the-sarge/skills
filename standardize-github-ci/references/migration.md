@@ -73,7 +73,7 @@ Adoption lands in direct mode and changes no setting. On the migration branch, w
 1. Copy `assets/ci.merge-queue.yml` to `.github/workflows/ci.yml` and `assets/merge-queue.json` to `.github/merge-queue.pending.json`. Fill in the policy: one `required_checks` name and `lanes` entry per `ci-*` job, `job_env`, the two runner labels, and `dormant_baseline` from today's live rules and bypass actors. Change the workflow only where the policy says.
 2. Vendor `_shared/ci-queue/policy.sh` as `scripts/ci-queue-policy.sh`, unchanged and executable.
 3. Add the in-repository workflow contract validator, and set `workflow_contract_run` and the `Workflow contract` step to its exact invocation. Qualify it: run it on every file `_shared/scripts/testdata/mq/shape/materialize.sh <dir>` writes and record each row's specific failure. A row it accepts blocks adoption.
-4. Expect `scripts/audit-ci.sh .` to report no deviations and, after the merge, `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` to report `direct variant`.
+4. Expect `scripts/audit-ci.sh .` to report no deviations and, after the merge, `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` to report `direct variant`. Before the adoption PR merges, the live audit reports a `RULES-MODE` deviation quoting `direct`, because the remote default branch is still on the direct standard.
 
 ### Forward: first activation
 
