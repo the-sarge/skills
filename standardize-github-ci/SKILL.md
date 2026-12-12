@@ -5,11 +5,11 @@ description: Bring one repository onto the portfolio CI standard — a draft-gat
 
 # Standardize GitHub CI
 
-Converge one repository at a time onto the standard in [references/ci-policy.md](references/ci-policy.md). The standard is a fixed shape, not a menu: identical `ci.yml`, identical ruleset, repository-owned Taskfile bodies. Do not adapt the shape to repository evidence; adapt the repository to the shape and record any genuinely impossible case as a documented exception for the operator to decide.
+Converge one repository at a time onto the standard in [references/ci-policy.md](references/ci-policy.md). The standard is a fixed shape, not a menu: identical `ci.yml`, identical ruleset, repository-owned Taskfile bodies. A repository that merges through GitHub's merge queue uses the standard's merge-queue variant, equally fixed, whose per-repository values live in its policy file; `scripts/select-ci-asset.sh <repository-path>` says which shape applies. Do not adapt the shape to repository evidence; adapt the repository to the shape and record any genuinely impossible case as a documented exception for the operator to decide.
 
 ## Trust and review boundary
 
-GitHub carries no review-tool state. The agent opens PRs as drafts, reviews out of band, marks the PR ready (`gh pr ready`) when local certification passes, waits for a `ci` run triggered after the PR was marked ready to succeed on the live head (a draft-phase `skipped` check is never merge evidence), and merges that head with a squash. Draft status is the only signal and means "not ready for CI".
+GitHub carries no review-tool state. The agent opens PRs as drafts, reviews out of band, marks the PR ready (`gh pr ready`) when local certification passes, and waits for a `ci` run triggered after the PR was marked ready to succeed on the live head (a draft-phase `skipped` check is never merge evidence). The target's merge mode decides the merge. Direct (the standard, or `mq mode` reads `direct variant`): merge that head with a squash. Queue (`mq mode` reads `queue`): once that run's `Placeholder` steps succeed, admit the certified head with `mq enqueue` and follow it with `mq wait`; never `gh pr merge`, and repository auto-merge stays off. The shared review loop owns both sequences. Draft status is the only signal and means "not ready for CI".
 
 ## Choose the mode
 
@@ -39,6 +39,7 @@ Report the audit output plus:
 - self-hosted runner labels in use, and every GitHub-hosted runner a proposed required job would use (hosted required jobs start on every PR run, docs-only included; call that out);
 - which proposed `ci-<lane>` jobs are path-gated, with the glob variable each will use;
 - the current required check names and whether enforcement is a ruleset or legacy protection;
+- for the merge-queue variant: which policy file exists, the mode the live audit reports, and whether the workflow contract validator rejects the shared mutation corpus;
 - anything the standard cannot express for this repository, stated as an exception with evidence.
 
 Do not present self-hosted work as billed minutes. Include "no change needed" findings.
@@ -52,14 +53,15 @@ Follow §1–§2 of [references/migration.md](references/migration.md). The plan
 Proceed only when the user explicitly asks to implement or has approved the plan. Follow §3–§8 of [references/migration.md](references/migration.md) in order. In particular:
 
 - work in an isolated worktree and feature branch;
-- copy assets verbatim ([assets/ci.yml](assets/ci.yml), [assets/ci-classify.sh](assets/ci-classify.sh), [assets/Taskfile.ci.yml](assets/Taskfile.ci.yml), [assets/ruleset.json](assets/ruleset.json)); do not hand-edit the workflow beyond `runs-on`, the toolchain setup step (replace with the repository's SHA-pinned toolchain setup — keeping `cache: false`, self-hosted jobs never use the GitHub Actions cache — or delete it when there is none), `ci-<lane>` jobs, job-level `env:`/`services:` a lane needs, and, for a cross-runner artifact exchange, `needs:` on destination `ci-<lane>` jobs plus SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps (the single `task` run step stays);
+- choose the workflow asset with `scripts/select-ci-asset.sh <repository-path>`: [assets/ci.yml](assets/ci.yml) for the standard, [assets/ci.merge-queue.yml](assets/ci.merge-queue.yml) for the merge-queue variant, which changes only where its policy ([assets/merge-queue.json](assets/merge-queue.json)) says and follows migration §9;
+- copy assets verbatim ([assets/ci-classify.sh](assets/ci-classify.sh), [assets/Taskfile.ci.yml](assets/Taskfile.ci.yml), [assets/ruleset.json](assets/ruleset.json), the chosen workflow); do not hand-edit the standard's workflow beyond `runs-on`, the toolchain setup step (replace with the repository's SHA-pinned toolchain setup — keeping `cache: false`, self-hosted jobs never use the GitHub Actions cache — or delete it when there is none), `ci-<lane>` jobs, job-level `env:`/`services:` a lane needs, and, for a cross-runner artifact exchange, `needs:` on destination `ci-<lane>` jobs plus SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps (the single `task` run step stays);
 - keep the diff scoped to CI standardization;
 - obtain explicit authorization before every external mutation (ruleset create/update, legacy protection removal, cancelling or rerunning a workflow, opening the PR);
 - open the migration PR as a draft and warn about the bootstrap run first.
 
 ## Validate
 
-1. Run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after.
+1. Run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after. For the merge-queue variant the live audit reports `mq mode`'s answer: expect `direct variant` after adoption, and `queue` only after the owner's forward switch.
 2. `actionlint .github/workflows/ci.yml` passes; every edited YAML parses.
 3. `task ci` runs locally on a docs-only diff and on a source diff and takes the expected path.
 4. The live-PR observations in migration §7 are performed and recorded in the PR description.

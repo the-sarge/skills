@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "required_checks": ["ci-required"],
+  "task_map": {"ci-required": "task ci"},
+  "check_integration_id": 15368,
+  "placeholder_label": "repo-placeholder-runner",
+  "workflow_contract_run": "echo \"workflow_contract_run: replace with the repository workflow contract validator\" >&2; exit 1",
+  "placeholder_sha256": "8a48b33b221317d2ffd3f438f20105847404a0e374533579c0ebf81ed1bd70ee",
+  "job_env": {},
+  "lanes": {
+    "ci-required": {"runs_on": "repo-ci-required-runner", "timeout_minutes": 30, "setup": "unix"}
+  },
+  "merge_queue": {"merge_method": "SQUASH", "grouping_strategy": "ALLGREEN", "max_entries_to_build": 1, "min_entries_to_merge": 1, "max_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0, "check_response_timeout_minutes": 180},
+  "queue_mode": {"strict_required_status_checks_policy": false},
+  "direct_mode": {"strict_required_status_checks_policy": true},
+  "pull_request": {"allowed_merge_methods": ["squash"]},
+  "protections": ["deletion", "non_fast_forward", "pull_request"],
+  "bypass_actors": [],
+  "repository": {"allow_auto_merge": false, "allow_forking": false},
+  "dormant_baseline": {
+    "required_checks": [{"context": "ci-required", "integration_id": 15368}],
+    "strict_required_status_checks_policy": true,
+    "protections": ["deletion", "non_fast_forward", "pull_request"],
+    "bypass_actors": [],
+    "repository": {"allow_auto_merge": false, "allow_forking": false}
+  }
+}

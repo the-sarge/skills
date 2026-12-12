@@ -16,7 +16,7 @@ Produce, per repository: the mapping from old jobs to `ci-required` / `ci-<lane>
 
 ## 3. Apply (on a feature branch, after approval)
 
-1. Copy `assets/ci.yml` to `.github/workflows/ci.yml`; set `runs-on`; swap the toolchain setup step (`actions/setup-go` in the asset) for the repository's own SHA-pinned toolchain setup, or delete it when the repository has no toolchain to install; add `ci-<lane>` jobs by duplicating `ci-required` and changing only the job name, `runs-on`, `timeout-minutes`, the `task ci-<lane>` step, and any job-level `env:`/`services:` the lane needs. For a cross-runner exchange, add `needs:` on the destination `ci-<lane>` jobs only, listing origin `ci-*` jobs by name, and move artifacts with SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps; never read `needs.<job>.result` or `toJSON(needs)`.
+1. Copy the workflow asset `scripts/select-ci-asset.sh <repo>` names to `.github/workflows/ci.yml`; for the merge-queue variant (`ci.merge-queue.yml`) follow §9 instead of the rest of this step. For `assets/ci.yml`, set `runs-on`; swap the toolchain setup step (`actions/setup-go` in the asset) for the repository's own SHA-pinned toolchain setup, or delete it when the repository has no toolchain to install; add `ci-<lane>` jobs by duplicating `ci-required` and changing only the job name, `runs-on`, `timeout-minutes`, the `task ci-<lane>` step, and any job-level `env:`/`services:` the lane needs. For a cross-runner exchange, add `needs:` on the destination `ci-<lane>` jobs only, listing origin `ci-*` jobs by name, and move artifacts with SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps; never read `needs.<job>.result` or `toJSON(needs)`.
 2. Copy `assets/ci-classify.sh` to `scripts/ci-classify.sh` unchanged and make it executable.
 3. Merge `assets/Taskfile.ci.yml` into `Taskfile.yml`: add `ci`, `docs-check`, `check`, and one `ci-<lane>` per extra job; point `check` and `docs-check` at the repository's existing commands; for each path-gated lane, declare its glob variable under `vars:` and pass it as `CI_MATCH_GLOBS` in that `ci-<lane>` target exactly as the `ci-platform` example does.
 4. Remove `pull_request` and `pull_request_target` from every other workflow; delete workflows that only existed to certify PRs (dispatch/label/status-bridge workflows). Keep deep, security, fuzz, cross-platform, and release workflows on their non-PR triggers, pinned and with timeouts.
@@ -61,6 +61,74 @@ Record head SHAs, run ids, and check names for each observation in the PR descri
 ## 8. Merge
 
 `gh pr merge --squash --match-head-commit <live-head-sha>`. Then run the repository's usual post-merge steps (journal, tracking).
+
+## 9. Merge-queue variant
+
+[ci-policy.md](ci-policy.md#merge-queue-variant) defines the variant. Here the **owner** is the person who alone writes the target's rulesets, variables and repository settings, and the **merge-token holder** is the agent that grants merge turns on the target. A readback is `mq mode` on the target unless the step names another read. These procedures are authoritative; the skill's reviewed wizard `scripts/queue-switch-wizard.sh`, added before the first production switch, implements them.
+
+### Adopt the variant
+
+Adoption lands in direct mode and changes no setting. On the migration branch, with §4–§8 as for the standard:
+
+1. Copy `assets/ci.merge-queue.yml` to `.github/workflows/ci.yml` and `assets/merge-queue.json` to `.github/merge-queue.pending.json`. Fill in the policy: one `required_checks` name and `lanes` entry per `ci-*` job, `job_env`, the two runner labels, and `dormant_baseline` from today's live rules and bypass actors. Change the workflow only where the policy says.
+2. Vendor `_shared/ci-queue/policy.sh` as `scripts/ci-queue-policy.sh`, unchanged and executable.
+3. Add the in-repository workflow contract validator, and set `workflow_contract_run` and the `Workflow contract` step to its exact invocation. Qualify it: run it on every file `_shared/scripts/testdata/mq/shape/materialize.sh <dir>` writes and record each row's specific failure. A row it accepts blocks adoption.
+4. Expect `scripts/audit-ci.sh .` to report no deviations and, after the merge, `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` to report `direct variant`.
+
+### Forward: first activation
+
+1. Prerequisites. On the production target: the qualification report is merged and every participant has confirmed. On a scratch target, the owner's approved run matrix replaces both.
+2. The merge-token holder stops granting turns, confirms that the last turn, its post-ready CI run and its merge have drained, and records the **hold-start SHA**: the default branch's tip.
+3. Merge the policy activation PR, which renames `.github/merge-queue.pending.json` to `.github/merge-queue.json`.
+4. The owner applies the queue ruleset (`assets/ruleset.merge-queue.json` with the target's checks). Readback: `hold: transition`.
+5. Cancel every armed "Merge when ready" request: Disable auto-merge on the PR (GraphQL `disablePullRequestAutoMerge`), then read back `autoMergeRequest: null`.
+6. The owner sets the repository variable `MERGE_QUEUE` to `on`. Readback: `queue`.
+7. Immediately before admitting the canary, re-read the armed requests, the queue entries and their history, the `merge_group` runs, and the default branch since the hold-start SHA. Route anything unexpected to the owner and keep the hold.
+8. Admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.
+
+### Reactivation after a rollback
+
+The active policy file is already present. Run Forward without step 3, with a new hold-start SHA; nothing but the canary reaches the default branch until it merges.
+
+### Abort before the forward ruleset write
+
+When the activation PR has merged and the queue rule is not applied, the owner chooses: continue Forward from step 4, or revert the activation with a direct-mode PR that renames `.github/merge-queue.json` back to `.github/merge-queue.pending.json`. Readback: `direct variant` (dormant).
+
+### Rollback to direct mode
+
+1. The owner announces the direct-turn owner and the request channel: a message to that owner's session. An agent that cannot reach it asks the owner, who relays.
+2. The owner deletes the `MERGE_QUEUE` variable. Readback: `hold: transition`.
+3. While the queue rule stays:
+   - dequeue every entry;
+   - cancel every active `merge_group` run, found by run and by entry (`mq status`);
+   - cancel the PR runs started while the variable was on;
+   - cancel each armed "Merge when ready" request as in Forward step 5 and read it back;
+   - write the durable inventory to the wizard's inventory file: per PR, its head, base, author session, placeholder results and armed request;
+   - return each listed ready head to draft (`gh pr ready --undo`).
+4. Immediately before removing the rule, re-read the armed requests, queue entries, active `merge_group` runs, placeholder-capable PR runs and ready heads. On any incomplete or non-empty read, stop with the rule and the hold in place.
+5. The owner removes the queue rule with one ruleset write that restores strict checking, the required checks and no bypass (`assets/ruleset.direct-variant.json`). Readback: `direct variant`.
+6. The direct-turn owner grants turns one at a time. In its turn, each PR's own session reassesses its base, certifies and marks the PR ready again.
+
+### Unexpected rule loss
+
+`hold: unsafe` means `MERGE_QUEUE` is on without the queue rule.
+
+1. Hold admissions.
+2. The owner restores the approved queue rule.
+3. Inspect the default branch from the last known-good SHA for direct merges.
+4. Placeholders that started after the loss failed, but placeholder results that went green before it survive and can satisfy a direct merge. List every open ready head with green placeholder results and return it to draft as in Rollback step 3.
+
+### Policy change
+
+A rules-only or workflow-shape change to the active policy. A shape change updates `workflow_contract_run`, `placeholder_sha256` or `lanes` together with the workflow, in the same PR.
+
+1. Hold and drain as in Forward step 2.
+2. Land the change as the sole queue entry. It passes: the group's base policy and the live rules are still the old ones.
+3. The owner applies the matching ruleset.
+4. The entry's receipt verifies the shape against its own candidate policy and the checks against the old base policy, so `mq wait` reaches `merged`.
+5. Release the hold once `mq mode` reads `queue`.
+
+A change the old required checks cannot pass goes through Rollback to direct mode, then the change, then Forward.
 
 ## Rollback
 
