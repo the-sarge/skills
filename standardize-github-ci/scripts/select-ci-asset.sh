@@ -8,8 +8,8 @@
 #
 # Usage: select-ci-asset.sh <path>   (any path inside the repository's working tree)
 # Exit:  0 printed; 2 usage error, a path outside a git repository, or a workflow whose
-#        triggers cannot be read: .github or .github/workflows present but not a
-#        readable, searchable directory; a *.yml or *.yaml entry in .github/workflows
+#        triggers cannot be read: .github or .github/workflows a symlink, or present
+#        but not a readable, searchable directory; a *.yml or *.yaml entry in .github/workflows
 #        whose name starts with a dot (`.yml` and `.yaml` included, refused as `mq mode`
 #        refuses them) or that is not a regular readable file (a dangling symlink, a
 #        directory, a permission-denied file); or a workflow with a backslash that
@@ -39,6 +39,12 @@ fail() {
 [ -d "$1" ] || fail "not a directory: $1"
 root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || fail "not inside a git repository: $1"
 wf_dir="$root/.github/workflows"
+
+# GitHub does not read workflows through a linked directory: a symlinked .github or
+# .github/workflows is refused before anything below reads through it.
+for d in "$root/.github" "$wf_dir"; do
+  [ ! -L "$d" ] || fail "$d is a symlink; GitHub does not read workflows through a linked directory"
+done
 
 # A present .github or .github/workflows must be a readable, searchable directory.
 for d in "$root/.github" "$wf_dir"; do

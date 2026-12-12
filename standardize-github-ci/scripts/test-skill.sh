@@ -1078,6 +1078,38 @@ prep_entry() { printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$1/.yml"
 audit_refuses "$conf" 'workflows/.yml' 'an extension-only .yml workflow'
 prep_entry() { printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$1/.yaml"; }
 audit_refuses "$vconf" 'workflows/.yaml' 'an extension-only .yaml workflow'
+# GitHub does not read workflows through a linked directory: a symlinked .github or
+# .github/workflows is refused before any inventory, by the selector and the audit alike.
+linked_refuses() { # name linked-path label: $linked_repo prepared by the caller
+  select_in "$linked_repo"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: $3 must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq -- "$2 is a symlink" || fail "select-ci-asset.sh: $3 must name $2:
+$sel_out"
+  run_audit "$linked_repo"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: $3 must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$2 is a symlink" || fail "audit: $3 must name $2:
+$out"
+}
+linked_copy() { # name: a fresh copy of the variant repository (active policy) and an outside directory
+  linked_repo="$tmp/linked-$1"; linked_ext="$tmp/linked-ext-$1"
+  rm -rf "$linked_repo" "$linked_ext"; cp -R "$vconf" "$linked_repo"; mkdir -p "$linked_ext"
+}
+linked_copy wf-dangling
+mv "$linked_repo/.github/workflows" "$linked_ext/workflows"
+ln -s "$linked_ext/workflows" "$linked_repo/.github/workflows"
+ln -s "$linked_ext/no-such-target.yml" "$linked_ext/workflows/z.yml"
+linked_refuses wf-dangling .github/workflows 'a linked .github/workflows holding a dangling z.yml'
+linked_copy wf-spoof
+mv "$linked_repo/.github/workflows" "$linked_ext/workflows"
+ln -s "$linked_ext/workflows" "$linked_repo/.github/workflows"
+printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$linked_ext/workflows/.spoof.yml"
+linked_refuses wf-spoof .github/workflows 'a linked .github/workflows holding .spoof.yml'
+linked_copy github
+mv "$linked_repo/.github" "$linked_ext/github"
+ln -s "$linked_ext/github" "$linked_repo/.github"
+linked_refuses github .github 'a linked .github'
 
 # Each mutation of the variant repository produces its named deviation and exit 3.
 vmutate() { # code, yq-expression on ci.yml, [jq program on the policy]
@@ -1172,6 +1204,30 @@ $out"
   printf '%s\n' "$out" | rg -Fq '_shared/ci-queue/policy.sh' || fail "audit: must name the shared policy.sh:
 $out"
 fi
+# A linked scripts directory is no vendored copy either, even holding an identical
+# executable copy outside the repository.
+vlink_ext="$tmp/vendor-ext"
+rm -rf "$vlink_ext"; mv "$vvendor/scripts" "$vlink_ext"
+ln -s "$vlink_ext" "$vvendor/scripts"
+run_audit "$vvendor"; out="$audit_out"
+rm "$vvendor/scripts"; mv "$vlink_ext" "$vvendor/scripts"
+test "$audit_rc" -eq 3 || fail "audit: a linked scripts directory must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+# Only a confirmed absence is the missing-file MQ-VENDOR: an unsearchable scripts directory
+# holding a valid copy cannot be answered, so it is a tool error naming the path.
+if test "$(id -u)" -ne 0; then
+  chmod 600 "$vvendor/scripts"
+  run_audit "$vvendor"; out="$audit_out"
+  chmod 755 "$vvendor/scripts"
+  test "$audit_rc" -eq 2 || fail "audit: an unsearchable scripts directory must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq "$vvendor/scripts" || fail "audit: must name the unsearchable scripts directory:
+$out"
+fi
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the restored vendored copy must be conformant again; got $audit_rc:
+$out"
 
 # Policy files: active, else pending; both, or a merge_group workflow with neither, deviate.
 vfiles="$tmp/variant-files"
