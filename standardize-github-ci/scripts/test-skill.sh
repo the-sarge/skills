@@ -14,6 +14,11 @@ classify="$skill_root/assets/ci-classify.sh"
 taskfile_asset="$skill_root/assets/Taskfile.ci.yml"
 ruleset_asset="$skill_root/assets/ruleset.json"
 audit="$skill_root/scripts/audit-ci.sh"
+mq_workflow_asset="$skill_root/assets/ci.merge-queue.yml"
+mq_policy_asset="$skill_root/assets/merge-queue.json"
+mq_ruleset_asset="$skill_root/assets/ruleset.merge-queue.json"
+direct_variant_ruleset_asset="$skill_root/assets/ruleset.direct-variant.json"
+select_asset="$skill_root/scripts/select-ci-asset.sh"
 
 fail() {
   printf 'error: %s\n' "$1" >&2
@@ -192,6 +197,37 @@ git -C "$cls_repo" checkout -qb glob-branch
 mkdir -p "$cls_repo/docs/nested" && printf 'note\n' > "$cls_repo/docs/nested/only.txt"
 git -C "$cls_repo" add . && git -C "$cls_repo" commit -qm glob
 test "$(classify_in CI_DEFAULT_BRANCH=main)" = 'docs_only=true' || fail 'classifier: must not pathname-expand globs'
+
+# A non-main default branch. A merge_group run has no GITHUB_BASE_REF, so the merge-queue
+# variant passes the group's base as CI_BASE_SHA; without it the symbolic origin/HEAD names
+# the default branch, and without that the classifier fails closed rather than guess main.
+trunk_up="$tmp/trunk-upstream"
+mkdir -p "$trunk_up/pkg"
+git -C "$trunk_up" init -q -b trunk
+git -C "$trunk_up" config user.email ci-skill-test@example.invalid
+git -C "$trunk_up" config user.name ci-skill-test
+printf '# readme\n' > "$trunk_up/README.md"
+printf 'package pkg\n' > "$trunk_up/pkg/pkg.go"
+git -C "$trunk_up" add . && git -C "$trunk_up" commit -qm initial
+trunk_base="$(git -C "$trunk_up" rev-parse HEAD)"
+trunk_clone="$tmp/trunk-clone"
+git clone -q "$trunk_up" "$trunk_clone"
+git -C "$trunk_clone" config user.email ci-skill-test@example.invalid
+git -C "$trunk_clone" config user.name ci-skill-test
+git -C "$trunk_clone" checkout -qb docs-change
+printf 'more\n' >> "$trunk_clone/README.md"
+git -C "$trunk_clone" commit -qam docs
+classify_trunk() { (cd "$trunk_clone" && env "$@" "$classify" 2>/dev/null); }
+test "$(git -C "$trunk_clone" symbolic-ref -q --short refs/remotes/origin/HEAD)" = origin/trunk || fail 'classifier fixture: the clone must carry a symbolic origin/HEAD'
+test "$(classify_trunk)" = 'docs_only=true' || fail 'classifier: a symbolic origin/HEAD must supply a non-main default branch'
+test "$(classify_trunk CI_BASE_SHA="$trunk_base")" = 'docs_only=true' || fail 'classifier: CI_BASE_SHA must be the base on a non-main default branch'
+git -C "$trunk_clone" remote set-head origin -d
+test "$(classify_trunk)" = 'docs_only=false' || fail 'classifier: without a symbolic origin/HEAD or a base, a non-main default branch must fail closed'
+test "$(classify_trunk CI_BASE_SHA="$trunk_base")" = 'docs_only=true' || fail 'classifier: CI_BASE_SHA must be the base without a symbolic origin/HEAD'
+test "$(classify_trunk CI_BASE_SHA= GITHUB_BASE_REF=trunk)" = 'docs_only=true' || fail 'classifier: an empty CI_BASE_SHA (a pull_request run of the variant) must fall through to GITHUB_BASE_REF'
+printf 'var Changed = true\n' >> "$trunk_clone/pkg/pkg.go"
+git -C "$trunk_clone" commit -qam source
+test "$(classify_trunk CI_BASE_SHA="$trunk_base")" = 'docs_only=false' || fail 'classifier: CI_BASE_SHA must still see a source change'
 
 # --- audit
 
@@ -788,6 +824,947 @@ run_audit "$conf" PATH="$ghbin:$PATH" CI_AUDIT_RULESET=live GH_FAKE_RULES="$good
 test "$audit_rc" -eq 2 || fail "audit: live mode without an origin remote must exit 2; got $audit_rc:
 $out"
 
+# --- merge-queue variant: assets, asset selection, audit
+# The variant's definition is shared code: `mq shape` (_shared/scripts/mq) and the
+# version-1 policy library _shared/ci-queue/policy.sh. Live reads go to the sequenced fake
+# gh (_shared/scripts/testdata/mq/fake-gh) and the mq mode fixtures beside it; nothing here reads the network or waits on a clock.
+
+mq_bin="$repo_root/_shared/scripts/mq"
+ciq_lib="$repo_root/_shared/ci-queue/policy.sh"
+ciq_placeholder="$repo_root/_shared/ci-queue/placeholder.sh"
+mq_data="$repo_root/_shared/scripts/testdata/mq"
+canonical="$mq_data/shape/canonical.yml"
+example_policy="$mq_data/policy.example.json"
+fake_gh="$mq_data/fake-gh"
+contract_run='go -C scripts/ci-workflow-contract run . "$GITHUB_WORKSPACE"'
+queue_predicate="github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on'"
+
+ciq() { "$BASH" -c '. "$1"; shift; "$@"' ciq "$ciq_lib" "$@"; }
+# Sets shape_out and shape_rc.
+mq_shape() { # workflow policy
+  set +e
+  shape_out="$("$BASH" "$mq_bin" shape "$1" --policy "$2" 2>&1)"
+  shape_rc=$?
+  set -e
+}
+
+for f in "$mq_workflow_asset" "$mq_policy_asset" "$mq_ruleset_asset" "$direct_variant_ruleset_asset"; do
+  test -f "$f" || fail "missing $f"
+done
+test -x "$select_asset" || fail "missing or non-executable $select_asset"
+
+# The template policy: complete and valid but for the one sentinel the adopter replaces.
+test -z "$(ciq ciq_schema_errors "$mq_policy_asset")" || fail "merge-queue.json: must be a valid version-1 policy:
+$(ciq ciq_schema_errors "$mq_policy_asset")"
+test "$(jq -r .placeholder_sha256 "$mq_policy_asset")" = "$(ciq ciq_placeholder_digest "$ciq_placeholder")" || fail 'merge-queue.json: placeholder_sha256 must be the digest of _shared/ci-queue/placeholder.sh'
+jq -e '.required_checks == ["ci-required"] and (.lanes | keys) == ["ci-required"] and .lanes["ci-required"].setup == "unix" and .job_env == {}' "$mq_policy_asset" >/dev/null || fail 'merge-queue.json: one lane, ci-required, unix setup, no job_env'
+jq -e '.placeholder_label != .lanes["ci-required"].runs_on and ([.placeholder_label, .lanes["ci-required"].runs_on] | all(test("^(ubuntu|macos|windows)-"; "i") | not))' "$mq_policy_asset" >/dev/null || fail 'merge-queue.json: placeholder_label and the lane runs_on must be two distinct non-hosted labels'
+jq -e '.dormant_baseline.required_checks == [{"context":"ci-required","integration_id":15368}] and .dormant_baseline.bypass_actors == []' "$mq_policy_asset" >/dev/null || fail 'merge-queue.json: the dormant baseline is the direct standard'
+sentinel="$(jq -r .workflow_contract_run "$mq_policy_asset")"
+test "$(yq -r '.jobs["ci-required"].steps[] | select(.name == "Workflow contract") | .run' "$mq_workflow_asset")" = "$sentinel" || fail 'ci.merge-queue.yml: the Workflow contract step must run the template sentinel'
+
+# The workflow asset passes mq shape with the template policy, and with both filled in.
+mq_shape "$mq_workflow_asset" "$mq_policy_asset"
+test "$shape_rc" -eq 0 || fail "ci.merge-queue.yml: must pass mq shape with merge-queue.json; got $shape_rc:
+$shape_out"
+filled_policy="$tmp/mq-filled.json"
+jq --arg r "$contract_run" '.workflow_contract_run = $r' "$mq_policy_asset" > "$filled_policy"
+filled_wf="$tmp/mq-filled.yml"
+R="$contract_run" yq '(.jobs["ci-required"].steps[] | select(.name == "Workflow contract") | .run) = strenv(R)' "$mq_workflow_asset" > "$filled_wf"
+mq_shape "$filled_wf" "$filled_policy"
+test "$shape_rc" -eq 0 || fail "ci.merge-queue.yml: must pass mq shape with a filled-in policy; got $shape_rc:
+$shape_out"
+test "$(yq -r '.jobs["ci-required"]["runs-on"]' "$mq_workflow_asset")" = "\${{ ($queue_predicate) && '$(jq -r .placeholder_label "$mq_policy_asset")' || '$(jq -r '.lanes["ci-required"].runs_on' "$mq_policy_asset")' }}" || fail 'ci.merge-queue.yml: runs-on must be the canonical runner expression over the template labels'
+uses_step_count="$(yq -r '[.jobs[].steps[] | select(has("uses"))] | length' "$mq_workflow_asset")"
+pinned_with_version_count="$(rg -c 'uses: .*@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$' "$mq_workflow_asset" || true)"
+test "${pinned_with_version_count:-0}" = "$uses_step_count" || fail 'ci.merge-queue.yml: every pinned action must carry a trailing # vX.Y.Z comment'
+if rg -qi 'certify|expected_sha|statuses' "$mq_workflow_asset"; then
+  fail 'ci.merge-queue.yml: exposes review-tool or dispatch state'
+fi
+if command -v actionlint >/dev/null; then
+  actionlint "$mq_workflow_asset"
+fi
+
+# The rulesets are the policy's queue and direct modes, as policy.sh normalizes live rules.
+for rs in "$mq_ruleset_asset" "$direct_variant_ruleset_asset"; do
+  jq -e '.target == "branch" and .enforcement == "active" and .conditions.ref_name.include == ["~DEFAULT_BRANCH"] and .bypass_actors == []' "$rs" >/dev/null || fail "$(basename "$rs"): default branch, active, no bypass actors"
+done
+jq '[.rules[] | . + {ruleset_id: 1}]' "$mq_ruleset_asset" > "$tmp/mq-rules-queue.json"
+test -z "$(ciq ciq_rules_mismatches "$mq_policy_asset" "$tmp/mq-rules-queue.json" queue)" || fail "ruleset.merge-queue.json: must match merge-queue.json in queue mode:
+$(ciq ciq_rules_mismatches "$mq_policy_asset" "$tmp/mq-rules-queue.json" queue)"
+jq '[.rules[] | . + {ruleset_id: 1}]' "$direct_variant_ruleset_asset" > "$tmp/mq-rules-direct.json"
+test -z "$(ciq ciq_rules_mismatches "$mq_policy_asset" "$tmp/mq-rules-direct.json" direct)" || fail "ruleset.direct-variant.json: must match merge-queue.json in direct mode:
+$(ciq ciq_rules_mismatches "$mq_policy_asset" "$tmp/mq-rules-direct.json" direct)"
+
+# select-ci-asset.sh: the variant for an active policy, a pending policy or a merge_group
+# workflow (literal, or spelled with a YAML escape that only yq reads); ci.yml otherwise.
+# Sets sel_out and sel_rc.
+select_in() { # dir [env...]
+  sel_dir="$1"; shift
+  set +e
+  sel_out="$(env "$@" "$BASH" "$select_asset" "$sel_dir" 2>&1)"
+  sel_rc=$?
+  set -e
+}
+expect_selection() { # dir want label [env...]
+  sel_want="$2"; sel_label="$3"; sel_dir="$1"; shift 3
+  select_in "$sel_dir" "$@"
+  test "$sel_rc" -eq 0 && test "$sel_out" = "$sel_want" || fail "select-ci-asset.sh: $sel_label must print $sel_want; got $sel_rc:
+$sel_out"
+}
+seldir="$tmp/select"
+make_conformant_repo "$seldir"
+expect_selection "$seldir" ci.yml 'the direct standard'
+cp "$mq_policy_asset" "$seldir/.github/merge-queue.json"
+expect_selection "$seldir" ci.merge-queue.yml 'an active policy'
+mv "$seldir/.github/merge-queue.json" "$seldir/.github/merge-queue.pending.json"
+expect_selection "$seldir" ci.merge-queue.yml 'a pending policy'
+rm "$seldir/.github/merge-queue.pending.json"
+printf 'name: queue\non:\n  merge_group:\njobs: {}\n' > "$seldir/.github/workflows/queue.yml"
+expect_selection "$seldir" ci.merge-queue.yml 'a merge_group workflow'
+printf '%s\n' 'name: queue' 'on: [pull_request, "merge\x5fgroup"]' 'jobs: {}' > "$seldir/.github/workflows/queue.yml"
+expect_selection "$seldir" ci.merge-queue.yml 'an escaped merge_group trigger'
+mkdir -p "$tmp/path-no-yq"
+for tool in grep jq cat git find mktemp rm; do ln -s "$(command -v "$tool")" "$tmp/path-no-yq/$tool"; done
+select_in "$seldir" PATH="$tmp/path-no-yq"
+test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: an escape it cannot read without yq must exit 2; got $sel_rc:
+$sel_out"
+printf '%s\n' "$sel_out" | rg -Fq 'yq' || fail "select-ci-asset.sh: must name yq when it needs it:
+$sel_out"
+printf '%s\n' 'name: queue' 'on: [workflow_dispatch]  # C:\tools' 'jobs: {}' > "$seldir/.github/workflows/queue.yml"
+expect_selection "$seldir" ci.yml 'a backslash without a merge_group trigger'
+set +e
+"$BASH" "$select_asset" >/dev/null 2>&1; sel_rc=$?
+set -e
+test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: no argument must exit 2; got $sel_rc"
+select_in "$tmp/does-not-exist"
+test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: a missing directory must exit 2; got $sel_rc"
+# The selector answers for the repository that holds the path: a subdirectory reads the
+# repository's .github, and a path outside any git repository is exit 2.
+mkdir -p "$seldir/sub/dir" "$tmp/not-a-repo"
+cp "$mq_policy_asset" "$seldir/.github/merge-queue.pending.json"
+expect_selection "$seldir/sub/dir" ci.merge-queue.yml 'a subdirectory of a variant repository'
+rm "$seldir/.github/merge-queue.pending.json"
+select_in "$tmp/not-a-repo"
+test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: a path outside a git repository must exit 2; got $sel_rc:
+$sel_out"
+# A dot-prefixed workflow is refused, as mq mode refuses it: exit 2 naming the file.
+for spoof in .spoof.yml .spoof.yaml; do
+  printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$seldir/.github/workflows/$spoof"
+  select_in "$seldir"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: a dot-prefixed workflow $spoof must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq "$spoof" || fail "select-ci-asset.sh: must name the dot-prefixed workflow:
+$sel_out"
+  rm "$seldir/.github/workflows/$spoof"
+done
+# "No signal" needs a successful read: an unreadable workflow is exit 2 naming it.
+if test "$(id -u)" -ne 0; then
+  chmod 000 "$seldir/.github/workflows/queue.yml"
+  select_in "$seldir"
+  chmod 644 "$seldir/.github/workflows/queue.yml"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: an unreadable workflow must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq 'queue.yml' || fail "select-ci-asset.sh: must name the unreadable workflow:
+$sel_out"
+fi
+# Inventory first: every *.yml and *.yaml entry passes before any decision, so neither a
+# policy file nor an earlier trigger ends discovery before a later entry is checked.
+expect_refusal() { # dir name label
+  select_in "$1"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: $3 must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq -- "$2" || fail "select-ci-asset.sh: $3 must name $2:
+$sel_out"
+}
+cp "$mq_policy_asset" "$seldir/.github/merge-queue.json"
+ln -s "$seldir/no-such-target.yml" "$seldir/.github/workflows/z.yml"
+expect_refusal "$seldir" z.yml 'a dangling workflow after an active policy'
+rm "$seldir/.github/workflows/z.yml"
+mkdir "$seldir/.github/workflows/dir.yml"
+expect_refusal "$seldir" dir.yml 'a directory named like a workflow'
+rmdir "$seldir/.github/workflows/dir.yml"
+rm "$seldir/.github/merge-queue.json"
+printf 'name: a\non:\n  merge_group:\njobs: {}\n' > "$seldir/.github/workflows/a.yml"
+if test "$(id -u)" -ne 0; then
+  printf 'name: z\non: [workflow_dispatch]\njobs: {}\n' > "$seldir/.github/workflows/z.yml"
+  chmod 000 "$seldir/.github/workflows/z.yml"
+  expect_refusal "$seldir" z.yml 'a permission-denied workflow after a trigger'
+  rm -f "$seldir/.github/workflows/z.yml"
+fi
+rm "$seldir/.github/workflows/a.yml"
+for spoof in .yml .yaml; do
+  printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$seldir/.github/workflows/$spoof"
+  expect_refusal "$seldir" "workflows/$spoof" "an extension-only workflow name $spoof"
+  rm "$seldir/.github/workflows/$spoof"
+done
+if test "$(id -u)" -ne 0; then
+  chmod 000 "$seldir/.github/workflows"
+  select_in "$seldir"
+  chmod 755 "$seldir/.github/workflows"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: an unreadable .github/workflows must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq '.github/workflows' || fail "select-ci-asset.sh: must name the unreadable directory:
+$sel_out"
+fi
+expect_selection "$seldir" ci.yml 'the direct standard after the refusals are removed'
+
+# A repository on the variant, from the skill's assets with the sentinel filled in.
+make_variant_repo() { # dir workflow policy
+  dir="$1"
+  mkdir -p "$dir/.github/workflows" "$dir/scripts"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.email ci-skill-test@example.invalid
+  git -C "$dir" config user.name ci-skill-test
+  cp "$2" "$dir/.github/workflows/ci.yml"
+  cp "$3" "$dir/.github/merge-queue.json"
+  cp "$ciq_lib" "$dir/scripts/ci-queue-policy.sh"
+  chmod +x "$dir/scripts/ci-queue-policy.sh"
+  cp "$classify" "$dir/scripts/ci-classify.sh"
+  cp "$taskfile_asset" "$dir/Taskfile.yml"
+  for lane in $(yq -r '.jobs | keys | .[] | select(. != "ci-required")' "$2"); do
+    yq -i ".tasks[\"$lane\"] = {\"cmds\": [\"echo $lane\"]}" "$dir/Taskfile.yml"
+  done
+  printf 'module example.test\n\ngo 1.22\n' > "$dir/go.mod"
+  git -C "$dir" add . && git -C "$dir" commit -qm variant
+}
+
+vconf="$tmp/variant"
+make_variant_repo "$vconf" "$filled_wf" "$filled_policy"
+run_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: a variant repository from the assets must be conformant; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq -- '- None. Repository conforms to the standard.' || fail "audit: conformant variant must report no deviations:
+$out"
+printf '%s\n' "$out" | rg -Fq 'merge-queue variant' || fail "audit: must say it audited the merge-queue variant:
+$out"
+
+# A dot-prefixed workflow stops the audit of either standard: the selector refuses it, and
+# a selector failure is exit 2, not a fallback to the direct standard.
+for spoof_base in "$conf" "$vconf"; do
+  spoof_repo="$tmp/spoof-$(basename "$spoof_base")"
+  rm -rf "$spoof_repo"; cp -R "$spoof_base" "$spoof_repo"
+  printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$spoof_repo/.github/workflows/.spoof.yml"
+  run_audit "$spoof_repo"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: a dot-prefixed workflow in $(basename "$spoof_base") must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq '.spoof.yml' || fail "audit: must name the dot-prefixed workflow:
+$out"
+done
+# The same refusals reach the audit: a dangling workflow beside an active policy, a
+# permission-denied workflow after a trigger, and extension-only names.
+audit_refuses() { # base name label: run_audit on a copy prepared by the caller's prep_entry
+  refuse_repo="$tmp/refuse-$(basename "$1")"
+  rm -rf "$refuse_repo"; cp -R "$1" "$refuse_repo"
+  prep_entry "$refuse_repo/.github/workflows"
+  run_audit "$refuse_repo"; out="$audit_out"
+  chmod -R u+rwX "$refuse_repo" 2>/dev/null || true
+  test "$audit_rc" -eq 2 || fail "audit: $3 must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$2" || fail "audit: $3 must name $2:
+$out"
+}
+prep_entry() { ln -s "$1/no-such-target.yml" "$1/z.yml"; }
+audit_refuses "$vconf" z.yml 'a dangling workflow beside an active policy'
+if test "$(id -u)" -ne 0; then
+  prep_entry() {
+    printf 'name: a\non:\n  merge_group:\njobs: {}\n' > "$1/a.yml"
+    printf 'name: z\non: [workflow_dispatch]\njobs: {}\n' > "$1/z.yml"
+    chmod 000 "$1/z.yml"
+  }
+  audit_refuses "$conf" z.yml 'a permission-denied workflow after a trigger'
+fi
+prep_entry() { printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$1/.yml"; }
+audit_refuses "$conf" 'workflows/.yml' 'an extension-only .yml workflow'
+prep_entry() { printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$1/.yaml"; }
+audit_refuses "$vconf" 'workflows/.yaml' 'an extension-only .yaml workflow'
+# GitHub does not read workflows through a linked directory: a symlinked .github or
+# .github/workflows is refused before any inventory, by the selector and the audit alike.
+linked_refuses() { # name linked-path label: $linked_repo prepared by the caller
+  select_in "$linked_repo"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: $3 must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq -- "$2 is a symlink" || fail "select-ci-asset.sh: $3 must name $2:
+$sel_out"
+  run_audit "$linked_repo"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: $3 must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$2 is a symlink" || fail "audit: $3 must name $2:
+$out"
+}
+linked_copy() { # name: a fresh copy of the variant repository (active policy) and an outside directory
+  linked_repo="$tmp/linked-$1"; linked_ext="$tmp/linked-ext-$1"
+  rm -rf "$linked_repo" "$linked_ext"; cp -R "$vconf" "$linked_repo"; mkdir -p "$linked_ext"
+}
+linked_copy wf-dangling
+mv "$linked_repo/.github/workflows" "$linked_ext/workflows"
+ln -s "$linked_ext/workflows" "$linked_repo/.github/workflows"
+ln -s "$linked_ext/no-such-target.yml" "$linked_ext/workflows/z.yml"
+linked_refuses wf-dangling .github/workflows 'a linked .github/workflows holding a dangling z.yml'
+linked_copy wf-spoof
+mv "$linked_repo/.github/workflows" "$linked_ext/workflows"
+ln -s "$linked_ext/workflows" "$linked_repo/.github/workflows"
+printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$linked_ext/workflows/.spoof.yml"
+linked_refuses wf-spoof .github/workflows 'a linked .github/workflows holding .spoof.yml'
+linked_copy github
+mv "$linked_repo/.github" "$linked_ext/github"
+ln -s "$linked_ext/github" "$linked_repo/.github"
+linked_refuses github .github 'a linked .github'
+
+# One entry-type rule for every checkout input: a regular in-tree file (or a real
+# directory for .github, .github/workflows and scripts), with no symlink on any component.
+# Anything else is refused by the selector and the audit alike (exit 2), naming the path.
+entry_refuses() { # name text label: $linked_repo prepared by the caller
+  select_in "$linked_repo"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: $3 must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq -- "$2" || fail "select-ci-asset.sh: $3 must name $2:
+$sel_out"
+  run_audit "$linked_repo"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: $3 must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$2" || fail "audit: $3 must name $2:
+$out"
+}
+linked_copy wf-file-link
+cp "$linked_repo/.github/workflows/ci.yml" "$linked_ext/extra.yml"
+ln -s "$linked_ext/extra.yml" "$linked_repo/.github/workflows/extra.yml"
+entry_refuses wf-file-link 'workflows/extra.yml is a symlink' 'a resolvable symlinked workflow beside an active policy'
+linked_copy policy-link
+mv "$linked_repo/.github/merge-queue.json" "$linked_ext/merge-queue.json"
+ln -s "$linked_ext/merge-queue.json" "$linked_repo/.github/merge-queue.json"
+entry_refuses policy-link 'merge-queue.json is a symlink' 'a symlinked active policy'
+linked_copy policy-dangling
+mv "$linked_repo/.github/merge-queue.json" "$linked_repo/.github/merge-queue.pending.json"
+ln -s "$linked_ext/no-such-policy.json" "$linked_repo/.github/merge-queue.json"
+entry_refuses policy-dangling 'merge-queue.json is a symlink' 'a dangling active-policy link beside a valid pending policy'
+linked_copy pending-dir
+mkdir "$linked_repo/.github/merge-queue.pending.json"
+entry_refuses pending-dir 'merge-queue.pending.json' 'a pending policy that is a directory beside a valid active policy'
+linked_copy workflows-file
+rm -rf "$linked_repo/.github/workflows"
+printf 'not a directory\n' > "$linked_repo/.github/workflows"
+entry_refuses workflows-file '.github/workflows' 'a regular file at .github/workflows'
+# The control: a regular conformant checkout passes both.
+expect_selection "$vconf" ci.merge-queue.yml 'a regular conformant variant checkout'
+run_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: a regular conformant variant checkout must exit 0; got $audit_rc:
+$out"
+
+# Each mutation of the variant repository produces its named deviation and exit 3.
+vmutate() { # code, yq-expression on ci.yml, [jq program on the policy]
+  d="$tmp/vmut-$1"
+  rm -rf "$d"; make_variant_repo "$d" "$filled_wf" "$filled_policy"
+  yq -i "$2" "$d/.github/workflows/ci.yml"
+  if test -n "${3:-}"; then
+    jq "$3" "$d/.github/merge-queue.json" > "$d/policy.tmp" && mv "$d/policy.tmp" "$d/.github/merge-queue.json"
+  fi
+  run_audit "$d"; out="$audit_out"
+  test "$audit_rc" -eq 3 || fail "audit: variant $1 fixture must exit 3; got $audit_rc:
+$out"
+  expect_deviation "$out" "$1"
+}
+# cache: removing only cache: false, and separately adding a cache action
+vmutate CI-CACHE 'del(.jobs["ci-required"].steps[] | select(.uses | (. // "") | test("^actions/setup-go@")) | .with.cache)'
+vmutate CI-CACHE '.jobs["ci-required"].steps |= (.[0:4] + [{"uses":"actions/cache@0123456789abcdef0123456789abcdef01234567","if":.[1].if,"with":{"path":"~/go/pkg/mod","key":"go"}}] + .[4:])'
+expect_deviation "$out" CI-SHAPE
+# Both literal alternatives of the runner expression are classified: either one on a
+# self-hosted label brings the job under the cache rule.
+runner_pair() { # placeholder-label lane-label: a variant repository using them, cache enabled
+  d="$tmp/vrunner"
+  rm -rf "$d"; make_variant_repo "$d" "$filled_wf" "$filled_policy"
+  E="\${{ ($queue_predicate) && '$1' || '$2' }}" yq -i '.jobs["ci-required"]["runs-on"] = strenv(E) | del(.jobs["ci-required"].steps[] | select(.uses | (. // "") | test("^actions/setup-go@")) | .with.cache)' "$d/.github/workflows/ci.yml"
+  jq --arg a "$1" --arg b "$2" '.placeholder_label = $a | .lanes["ci-required"].runs_on = $b' "$d/.github/merge-queue.json" > "$d/policy.tmp" && mv "$d/policy.tmp" "$d/.github/merge-queue.json"
+  run_audit "$d"; out="$audit_out"
+}
+runner_pair ubuntu-latest repo-ci-runner
+expect_deviation "$out" CI-CACHE
+runner_pair repo-placeholder-runner ubuntu-latest
+expect_deviation "$out" CI-CACHE
+runner_pair ubuntu-latest ubuntu-24.04
+if printf '%s\n' "$out" | rg -Fq '`CI-CACHE`'; then
+  fail "audit: a runner expression with two hosted labels must not be classified as self-hosted:
+$out"
+fi
+# drift from the shared template
+vmutate MQ-PLACEHOLDER-DIGEST '.' '.placeholder_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"'
+vmutate CI-SHAPE '.jobs["ci-required"]["timeout-minutes"] = 5'
+
+# The template's sentinel workflow_contract_run is not an adoption, even though the
+# workflow and the policy agree on it.
+vtemplate="$tmp/variant-template"
+make_variant_repo "$vtemplate" "$mq_workflow_asset" "$mq_policy_asset"
+run_audit "$vtemplate"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: the template workflow_contract_run must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-CONTRACT-RUN
+if printf '%s\n' "$out" | rg -Fq '`CI-SHAPE`'; then
+  fail "audit: the template pair agrees on its shape:
+$out"
+fi
+
+# The vendored scripts/ci-queue-policy.sh is the shared policy.sh, byte for byte.
+vvendor="$tmp/variant-vendor"
+make_variant_repo "$vvendor" "$filled_wf" "$filled_policy"
+printf '# local edit\n' >> "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: an edited vendored ci-queue-policy.sh must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+cp "$ciq_lib" "$vvendor/scripts/ci-queue-policy.sh"
+chmod -x "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+expect_deviation "$out" MQ-VENDOR
+rm "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: a missing vendored ci-queue-policy.sh must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+# A symlink to the shared script is not a vendored copy, even with identical bytes.
+ln -s "$ciq_lib" "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: a symlinked ci-queue-policy.sh must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+rm "$vvendor/scripts/ci-queue-policy.sh"
+cp "$ciq_lib" "$vvendor/scripts/ci-queue-policy.sh"
+chmod 755 "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: a restored regular executable copy must be conformant; got $audit_rc:
+$out"
+# A comparison that cannot read its input is a tool error naming both inputs, not drift.
+if test "$(id -u)" -ne 0; then
+  chmod 000 "$vvendor/scripts/ci-queue-policy.sh"
+  run_audit "$vvendor"; out="$audit_out"
+  chmod 755 "$vvendor/scripts/ci-queue-policy.sh"
+  test "$audit_rc" -eq 2 || fail "audit: an unreadable vendored copy must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq 'scripts/ci-queue-policy.sh' || fail "audit: must name the vendored copy:
+$out"
+  printf '%s\n' "$out" | rg -Fq '_shared/ci-queue/policy.sh' || fail "audit: must name the shared policy.sh:
+$out"
+fi
+# A linked scripts directory is no vendored copy either, even holding an identical
+# executable copy outside the repository.
+vlink_ext="$tmp/vendor-ext"
+rm -rf "$vlink_ext"; mv "$vvendor/scripts" "$vlink_ext"
+ln -s "$vlink_ext" "$vvendor/scripts"
+run_audit "$vvendor"; out="$audit_out"
+rm "$vvendor/scripts"; mv "$vlink_ext" "$vvendor/scripts"
+test "$audit_rc" -eq 3 || fail "audit: a linked scripts directory must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+# Only a confirmed absence is the missing-file MQ-VENDOR: an unsearchable scripts directory
+# holding a valid copy cannot be answered, so it is a tool error naming the path.
+if test "$(id -u)" -ne 0; then
+  chmod 600 "$vvendor/scripts"
+  run_audit "$vvendor"; out="$audit_out"
+  chmod 755 "$vvendor/scripts"
+  test "$audit_rc" -eq 2 || fail "audit: an unsearchable scripts directory must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq "$vvendor/scripts" || fail "audit: must name the unsearchable scripts directory:
+$out"
+fi
+# A regular file at scripts is a confirmed absence of the vendored copy: MQ-VENDOR, exit 3.
+mv "$vvendor/scripts" "$tmp/vendor-scripts-aside"
+printf 'not a directory\n' > "$vvendor/scripts"
+run_audit "$vvendor"; out="$audit_out"
+rm "$vvendor/scripts"; mv "$tmp/vendor-scripts-aside" "$vvendor/scripts"
+test "$audit_rc" -eq 3 || fail "audit: a regular file at scripts must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+printf '%s\n' "$out" | rg -Fq 'scripts is not a directory' || fail "audit: must say scripts is not a directory:
+$out"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the restored vendored copy must be conformant again; got $audit_rc:
+$out"
+
+# Policy files: active, else pending; both, or a merge_group workflow with neither, deviate.
+vfiles="$tmp/variant-files"
+make_variant_repo "$vfiles" "$filled_wf" "$filled_policy"
+cp "$filled_policy" "$vfiles/.github/merge-queue.pending.json"
+run_audit "$vfiles"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: both policy files must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-POLICY-FILE
+rm "$vfiles/.github/merge-queue.json"
+run_audit "$vfiles"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: a pending policy alone (dormant adoption) must be conformant; got $audit_rc:
+$out"
+rm "$vfiles/.github/merge-queue.pending.json"
+run_audit "$vfiles"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: a merge_group workflow without a policy must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-POLICY-FILE
+
+# An invalid policy is a tool error (exit 2) quoting the schema error, never a shape finding.
+vinvalid="$tmp/variant-invalid"
+make_variant_repo "$vinvalid" "$filled_wf" "$filled_policy"
+jq '.version = 2' "$filled_policy" > "$vinvalid/.github/merge-queue.json"
+run_audit "$vinvalid"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: an invalid policy must exit 2; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq 'version: got 2, want 1' || fail "audit: an invalid policy must quote the schema error:
+$out"
+
+# mq and the shared library resolve beside the installed skill (<skill>/../_shared); a
+# tree without them fails closed on the variant and leaves the direct standard alone.
+skcopy="$tmp/skill-copy"
+mkdir -p "$skcopy/_shared/ci-queue" "$skcopy/_shared/scripts"
+cp -R "$skill_root" "$skcopy/standardize-github-ci"
+cp "$ciq_lib" "$ciq_placeholder" "$skcopy/_shared/ci-queue/"
+copy_audit() { # dir [env...]: sets audit_out and audit_rc
+  dir="$1"; shift
+  set +e
+  audit_out="$(env "$@" "$BASH" "$skcopy/standardize-github-ci/scripts/audit-ci.sh" "$dir" 2>&1)"
+  audit_rc=$?
+  set -e
+}
+copy_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: a missing mq on the variant path must exit 2; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq '_shared/scripts/mq' || fail "audit: a missing mq must be named:
+$out"
+copy_audit "$conf"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the direct standard needs no mq; got $audit_rc:
+$out"
+cp "$mq_bin" "$skcopy/_shared/scripts/mq"
+rm "$skcopy/_shared/ci-queue/policy.sh"
+copy_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: a missing policy.sh on the variant path must exit 2; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq '_shared/ci-queue/policy.sh' || fail "audit: a missing policy.sh must be named:
+$out"
+cp "$ciq_lib" "$skcopy/_shared/ci-queue/policy.sh"
+rm "$skcopy/_shared/ci-queue/placeholder.sh"
+copy_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: a missing placeholder.sh on the variant path must exit 2; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq '_shared/ci-queue/placeholder.sh' || fail "audit: a missing placeholder.sh must be named:
+$out"
+cp "$ciq_placeholder" "$skcopy/_shared/ci-queue/placeholder.sh"
+# The audit's global tool check (require_command) stops every audit without yq.
+mkdir -p "$tmp/path-audit-no-yq"
+for tool in git jq; do ln -s "$(command -v "$tool")" "$tmp/path-audit-no-yq/$tool"; done
+copy_audit "$vconf" PATH="$tmp/path-audit-no-yq"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: the require_command check must stop an audit without yq; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq 'required command not found: yq' || fail "audit: the require_command check must name yq:
+$out"
+
+# A failing mq is a tool error, never a conformant audit: a stub mq beside the copied skill
+# exits 2 for one command and runs the real mq for the others.
+stub_mq() { # command
+  printf '#!/usr/bin/env bash\nif [ "$1" = %s ]; then printf "stub mq: %%s failed\\n" "$1" >&2; exit 2; fi\nexec bash %q "$@"\n' "$1" "$mq_bin" > "$skcopy/_shared/scripts/mq"
+  chmod +x "$skcopy/_shared/scripts/mq"
+}
+stub_mq shape
+copy_audit "$vconf"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: a failing mq shape must exit 2; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq 'stub mq: shape failed' || fail "audit: must report the mq shape failure:
+$out"
+
+# Reading, sourcing or hashing a shared dependency is a tool error (exit 2) naming the file
+# or the tool, never exit 1 and never placeholder drift. A fresh copied installation.
+skdeps="$tmp/skill-copy-deps"
+mkdir -p "$skdeps/_shared/ci-queue" "$skdeps/_shared/scripts"
+cp -R "$skill_root" "$skdeps/standardize-github-ci"
+cp "$ciq_lib" "$ciq_placeholder" "$skdeps/_shared/ci-queue/"
+cp "$mq_bin" "$skdeps/_shared/scripts/mq"
+deps_audit() { # [env...]: sets audit_out and audit_rc
+  set +e
+  audit_out="$(env "$@" "$BASH" "$skdeps/standardize-github-ci/scripts/audit-ci.sh" "$vconf" 2>&1)"
+  audit_rc=$?
+  set -e
+}
+deps_audit; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the copied installation control must exit 0; got $audit_rc:
+$out"
+if test "$(id -u)" -ne 0; then
+  for dep in ci-queue/policy.sh ci-queue/placeholder.sh scripts/mq; do
+    chmod 000 "$skdeps/_shared/$dep"
+    deps_audit; out="$audit_out"
+    chmod 755 "$skdeps/_shared/$dep"
+    test "$audit_rc" -eq 2 || fail "audit: an unreadable _shared/$dep must exit 2; got $audit_rc:
+$out"
+    printf '%s\n' "$out" | rg -Fq "_shared/$dep" || fail "audit: must name the unreadable _shared/$dep:
+$out"
+    if printf '%s\n' "$out" | rg -Fq 'MQ-PLACEHOLDER-DIGEST'; then
+      fail "audit: an unreadable _shared/$dep is not placeholder drift:
+$out"
+    fi
+  done
+fi
+# A failing checksum tool: stubs for both tools ciq_sha256 may use.
+mkdir -p "$tmp/path-bad-sha"
+for tool in sha256sum shasum; do
+  printf '#!/bin/sh\necho "%s: simulated failure" >&2\nexit 1\n' "$tool" > "$tmp/path-bad-sha/$tool"
+  chmod +x "$tmp/path-bad-sha/$tool"
+done
+deps_audit PATH="$tmp/path-bad-sha:$PATH"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: a failing checksum tool must exit 2; got $audit_rc:
+$out"
+if printf '%s\n' "$out" | rg -Fq 'MQ-PLACEHOLDER-DIGEST'; then
+  fail "audit: a failing checksum tool is not placeholder drift:
+$out"
+fi
+printf '%s\n' "$out" | rg -Fq 'placeholder.sh' || fail "audit: a failed digest must name the placeholder:
+$out"
+deps_audit; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the restored copied installation must exit 0; got $audit_rc:
+$out"
+
+# Every rejection in the shared mutation corpus (_shared/scripts/testdata/mq/shape/mutations)
+# reaches the audit: a GridCast-shaped
+# repository (the canonical workflow and the example policy) is conformant, and each row
+# yields its expected line (exit 3), or for an invalid policy its schema error (exit 2).
+corpus="$tmp/mq-corpus"
+"$BASH" "$mq_data/shape/materialize.sh" "$corpus" >/dev/null
+gc="$tmp/gridcast-shape"
+make_variant_repo "$gc" "$canonical" "$example_policy"
+gc_restore() {
+  cp "$canonical" "$gc/.github/workflows/ci.yml"
+  cp "$example_policy" "$gc/.github/merge-queue.json"
+  rm -f "$gc"/.github/workflows/*.others.yml
+}
+run_audit "$gc"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the canonical workflow with the example policy must be conformant; got $audit_rc:
+$out"
+corpus_rows=0
+while IFS=$'\t' read -r row_file row_prefix; do
+  test -n "$row_file" || continue
+  corpus_rows=$((corpus_rows + 1))
+  gc_restore
+  case "$row_file" in
+    *.invalid.policy.json)
+      cp "$corpus/$row_file" "$gc/.github/merge-queue.json"
+      row_name="${row_file%.invalid.policy.json}"
+      if test -f "$corpus/$row_name.yml"; then cp "$corpus/$row_name.yml" "$gc/.github/workflows/ci.yml"; fi
+      row_rc=2 ;;
+    *.policy.json) cp "$corpus/$row_file" "$gc/.github/merge-queue.json"; row_rc=3 ;;
+    *.others.yml) cp "$corpus/$row_file" "$gc/.github/workflows/$row_file"; row_rc=3 ;;
+    *.yml) cp "$corpus/$row_file" "$gc/.github/workflows/ci.yml"; row_rc=3 ;;
+    *) fail "mutation corpus: unknown file $row_file" ;;
+  esac
+  run_audit "$gc"; out="$audit_out"
+  test "$audit_rc" -eq "$row_rc" || fail "audit: mutation $row_file must exit $row_rc; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$row_prefix" || fail "audit: mutation $row_file must report: $row_prefix
+got:
+$out"
+done < "$corpus/expect.tsv"
+gc_restore
+test "$corpus_rows" -ge 50 || fail "audit: the mutation corpus has only $corpus_rows rows"
+
+# Default-branch rules from a fixture: the mode follows from the rules (a merge_queue rule
+# is queue; otherwise an active policy is direct and a pending one dormant), and policy.sh
+# compares them; strictness is off in queue mode and on in direct mode.
+mode_rules="$mq_data/mode/rules.json"
+vrules() { # name jq-program-on-rules: writes $tmp/vrules-<name>.json
+  jq "$2" "$mode_rules" > "$tmp/vrules-$1.json"
+}
+no_queue_rule='map(select(.type != "merge_queue"))'
+strict_on='map(if .type == "required_status_checks" then .parameters.strict_required_status_checks_policy = true else . end)'
+vrules queue-strict-off '.'
+vrules queue-strict-on "$strict_on"
+vrules direct-strict-on "$no_queue_rule | $strict_on"
+vrules direct-strict-off "$no_queue_rule"
+vrules dormant "$no_queue_rule | $strict_on | map(if .type == \"required_status_checks\" then .parameters.required_status_checks |= .[0:4] else . end)"
+vrules missing-strict 'map(if .type == "required_status_checks" then del(.parameters.strict_required_status_checks_policy) else . end)'
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-queue-strict-off.json"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: queue rules with strict off must be conformant; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq 'Merge mode (from the rules): `queue`' || fail "audit: must report the queue mode:
+$out"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-queue-strict-on.json"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: queue rules with strict on must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" RULES-POLICY
+printf '%s\n' "$out" | rg -Fq 'strict_required_status_checks_policy is true, want false' || fail "audit: must quote the strictness mismatch:
+$out"
+# A source that reads only once (a pipe) is compared as read, never read a second time empty.
+run_audit "$gc" CI_AUDIT_RULESET_JSON=<(cat "$tmp/vrules-queue-strict-on.json"); out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: a one-shot rules source must still be compared; got $audit_rc:
+$out"
+# The rules text is exactly one top-level JSON array: a stream of arrays, empty text or
+# malformed text is a tool error, never compared value by value.
+for stream in queue-strict-off direct-strict-on; do
+  cat "$tmp/vrules-$stream.json" "$tmp/vrules-$stream.json" > "$tmp/vrules-$stream-twice.json"
+  run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-$stream-twice.json"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: two concatenated $stream rules arrays must exit 2; got $audit_rc:
+$out"
+done
+: > "$tmp/vrules-empty.json"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-empty.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: empty rules text must exit 2; got $audit_rc:
+$out"
+printf '[{"type":' > "$tmp/vrules-malformed.json"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-malformed.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: malformed rules text must exit 2; got $audit_rc:
+$out"
+# The direct standard's fixture path holds the same boundary.
+cat "$good_rules" "$good_rules" > "$tmp/direct-rules-twice.json"
+run_audit "$conf" CI_AUDIT_RULESET_JSON="$tmp/direct-rules-twice.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: two concatenated direct-standard rules arrays must exit 2; got $audit_rc:
+$out"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-direct-strict-on.json"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: direct rules with strict on must be conformant; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq 'Merge mode (from the rules): `direct`' || fail "audit: must report the direct mode:
+$out"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-direct-strict-off.json"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: direct rules with strict off must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" RULES-POLICY
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-missing-strict.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: rules missing a field the comparison needs must exit 2; got $audit_rc:
+$out"
+printf '%s\n' "$out" | rg -Fq 'is missing from the rules response' || fail "audit: must quote the missing field:
+$out"
+mv "$gc/.github/merge-queue.json" "$gc/.github/merge-queue.pending.json"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-dormant.json"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: the dormant baseline with a pending policy must be conformant; got $audit_rc:
+$out"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-queue-strict-off.json"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: a merge_queue rule with only a pending policy must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" RULES-POLICY
+mv "$gc/.github/merge-queue.pending.json" "$gc/.github/merge-queue.json"
+
+# Live rules: mq mode against _shared/scripts/testdata/mq/fake-gh and the mode fixtures in
+# _shared/scripts/testdata/mq/mode (o/r at main).
+# Every read the audit and mq mode make is one line of the scenario's calls file; an
+# unexpected call is recorded by the fake and fails the case.
+git -C "$gc" remote add origin https://github.com/o/r.git
+mq_ghbin="$tmp/mq-ghbin"
+mkdir -p "$mq_ghbin"
+printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$fake_gh" > "$mq_ghbin/gh"
+chmod +x "$mq_ghbin/gh"
+raw_read='api -H Accept: application/vnd.github.raw+json'
+live_scenario() { # name: a fresh scenario in the queue state
+  live_dir="$tmp/mq-live/$1"
+  mkdir -p "$live_dir/state"
+  cp "$mq_data"/mode/* "$live_dir/"
+  cp "$canonical" "$live_dir/ci.yml"
+  cp "$example_policy" "$live_dir/policy.json"
+  printf 'main\n' > "$live_dir/default-branch.txt"
+  {
+    printf '%s\t%s\n' 'api repos/o/r --jq .default_branch' default-branch.txt
+    printf '%s\t%s\n' 'api repos/o/r' repo.json
+    printf '%s\t%s\n' 'api repos/o/r/branches/main' branch.json
+    printf '%s\t%s\n' 'api repos/o/r/git/trees/2222222222222222222222222222222222222222' tree-root.json
+    printf '%s\t%s\n' 'api repos/o/r/git/trees/3333333333333333333333333333333333333333' tree-github.json
+    printf '%s\t%s\n' 'api repos/o/r/git/trees/4444444444444444444444444444444444444444' tree-workflows.json
+    printf '%s\t%s\n' "$raw_read repos/o/r/git/blobs/5555555555555555555555555555555555555555" ci.yml
+    printf '%s\t%s\n' "$raw_read repos/o/r/git/blobs/6666666666666666666666666666666666666666" nightly.yml
+    printf '%s\t%s\n' 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+    printf '%s\t%s\n' "$raw_read repos/o/r/git/blobs/7777777777777777777777777777777777777777" policy.json
+    printf '%s\t%s\n' 'api repos/o/r/rulesets/100?includes_parents=true' ruleset.json
+    printf '%s\t%s\n' 'api repos/o/r/actions/variables?per_page=100&page=1' variables.json
+    printf '%s\t%s\n' 'api repos/o/r/actions/organization-variables?per_page=100&page=1' org-variables.json
+    printf '%s\t%s\n' 'api --silent repos/o/r/branches/main/protection' 404
+  } > "$live_dir/calls"
+}
+live_jq() { # name file jq-program: edits a scenario fixture in place
+  jq "$3" "$tmp/mq-live/$1/$2" > "$tmp/mq-live/$1/$2.tmp" && mv "$tmp/mq-live/$1/$2.tmp" "$tmp/mq-live/$1/$2"
+}
+# Sets audit_out and audit_rc; fails on any call the scenario did not expect.
+live_audit() { # name [cwd]
+  live_dir="$tmp/mq-live/$1"
+  set +e
+  audit_out="$(cd "${2:-$live_dir}" && env PATH="$mq_ghbin:$PATH" CI_AUDIT_RULESET=live \
+    MQ_TEST_SCENARIO="$live_dir" MQ_TEST_STATE="$live_dir/state" MQ_TEST_CALLS="$live_dir/calls.log" \
+    "$audit" "$gc" 2>&1)"
+  audit_rc=$?
+  set -e
+  if test -s "$live_dir/state/errors"; then
+    fail "audit: live $1 made a call the scenario does not answer:
+$(cat "$live_dir/state/errors")
+$audit_out"
+  fi
+}
+live_consumed() { # name: every read of the scenario was made
+  live_left="$(MQ_TEST_SCENARIO="$tmp/mq-live/$1" MQ_TEST_STATE="$tmp/mq-live/$1/state" MQ_TEST_CALLS=/dev/null bash "$fake_gh" __mq_unconsumed)"
+  test -z "$live_left" || fail "audit: live $1 left reads unmade:
+$live_left"
+}
+
+live_scenario queue
+live_audit queue
+test "$audit_rc" -eq 0 || fail "audit: live queue mode with strict off must be conformant; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'Merge mode (`mq mode`): `queue`' || fail "audit: must report mq mode's answer:
+$audit_out"
+live_consumed queue
+
+live_scenario direct
+live_jq direct rules.json "$no_queue_rule | $strict_on"
+live_jq direct variables.json '.total_count = 0 | .variables = []'
+live_audit direct
+test "$audit_rc" -eq 0 || fail "audit: live direct variant with strict on must be conformant; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'Merge mode (`mq mode`): `direct variant`' || fail "audit: must report the direct variant:
+$audit_out"
+live_consumed direct
+
+live_scenario disagree
+live_jq disagree rules.json "$strict_on"
+live_audit disagree
+test "$audit_rc" -eq 3 || fail "audit: live rules that disagree with the policy must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-MODE
+printf '%s\n' "$audit_out" | rg -Fq 'hold: policy rules: strict_required_status_checks_policy is true, want false' || fail "audit: must quote the mq mode line:
+$audit_out"
+
+live_scenario transition
+live_jq transition variables.json '.total_count = 0 | .variables = []'
+live_audit transition
+test "$audit_rc" -eq 3 || fail "audit: live hold: transition must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-MODE
+printf '%s\n' "$audit_out" | rg -Fq 'hold: transition' || fail "audit: must quote the transition hold:
+$audit_out"
+
+live_scenario indeterminate
+sed 's#rules\.json$#500#' "$tmp/mq-live/indeterminate/calls" > "$tmp/mq-live/indeterminate/calls.tmp"
+mv "$tmp/mq-live/indeterminate/calls.tmp" "$tmp/mq-live/indeterminate/calls"
+live_audit indeterminate
+test "$audit_rc" -eq 2 || fail "audit: an indeterminate live read must exit 2; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'hold: indeterminate rules-500' || fail "audit: must quote the indeterminate hold:
+$audit_out"
+
+# Every other hold is a RULES-MODE deviation quoting the line.
+live_scenario unsafe
+live_jq unsafe rules.json "$no_queue_rule | $strict_on"
+live_audit unsafe
+test "$audit_rc" -eq 3 || fail "audit: live hold: unsafe must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-MODE
+printf '%s\n' "$audit_out" | rg -Fq 'hold: unsafe variable-on-without-rule' || fail "audit: must quote the unsafe hold:
+$audit_out"
+live_scenario value
+live_jq value variables.json '.variables[0].value = "ON"'
+live_audit value
+test "$audit_rc" -eq 3 || fail "audit: live hold: value must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-MODE
+printf '%s\n' "$audit_out" | rg -Fq 'hold: value variable-not-on' || fail "audit: must quote the value hold:
+$audit_out"
+
+# The variant path: an unknown legacy-protection probe (anything but 200 or 404) is a tool
+# error with the probe's diagnostic, not a RULES-LEGACY removal hint; 200 is a deviation.
+protection_response() { # name status
+  sed "s#/protection$(printf '\t')404\$#/protection$(printf '\t')$2#" "$tmp/mq-live/$1/calls" > "$tmp/mq-live/$1/calls.tmp"
+  mv "$tmp/mq-live/$1/calls.tmp" "$tmp/mq-live/$1/calls"
+}
+live_scenario protection-403
+protection_response protection-403 403
+live_audit protection-403
+test "$audit_rc" -eq 2 || fail "audit: a variant protection probe 403 must exit 2; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'protection' || fail "audit: must give the protection probe diagnostic:
+$audit_out"
+if printf '%s\n' "$audit_out" | rg -Fq 'RULES-LEGACY'; then
+  fail "audit: an unreadable protection probe is not a removal hint:
+$audit_out"
+fi
+live_scenario protection-200
+protection_response protection-200 200
+live_audit protection-200
+test "$audit_rc" -eq 3 || fail "audit: variant legacy protection present must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-LEGACY
+
+# mq mode failing (any exit but 0 and 3) is a tool error: the stub mq beside the copied
+# skill exits 2 for mode.
+stub_mq mode
+live_scenario stub-mode
+set +e
+audit_out="$(cd "$tmp/mq-live/stub-mode" && env PATH="$mq_ghbin:$PATH" CI_AUDIT_RULESET=live \
+  MQ_TEST_SCENARIO="$tmp/mq-live/stub-mode" MQ_TEST_STATE="$tmp/mq-live/stub-mode/state" MQ_TEST_CALLS="$tmp/mq-live/stub-mode/calls.log" \
+  "$BASH" "$skcopy/standardize-github-ci/scripts/audit-ci.sh" "$gc" 2>&1)"
+audit_rc=$?
+set -e
+test "$audit_rc" -eq 2 || fail "audit: a failing live mq mode must exit 2; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'stub mq: mode failed' || fail "audit: must report the mq mode failure:
+$audit_out"
+
+# A variant checkout against a plain remote (before the adoption PR merges): mq mode reads
+# only step 1 and answers `direct`, which is a RULES-MODE deviation, not a tool failure (P2-15).
+live_scenario plain
+cp "$tmp/mq-live/plain/nightly.yml" "$tmp/mq-live/plain/ci.yml"
+live_jq plain tree-github.json 'del(.tree[] | select(.path == "merge-queue.json"))'
+live_jq plain rules.json "$no_queue_rule | $strict_on"
+grep -Ev 'blobs/7777|rulesets/100|actions/(organization-)?variables' "$tmp/mq-live/plain/calls" > "$tmp/mq-live/plain/calls.tmp"
+mv "$tmp/mq-live/plain/calls.tmp" "$tmp/mq-live/plain/calls"
+live_audit plain
+test "$audit_rc" -eq 3 || fail "audit: a variant checkout against a plain remote must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-MODE
+printf '%s\n' "$audit_out" | rg -Fq 'mq mode reports `direct`; the target is still on the direct standard' || fail "audit: must quote mq mode's direct answer:
+$audit_out"
+live_consumed plain
+
+# Checkout B audited from inside checkout A: the repository and default branch are B's.
+other_checkout="$tmp/other-checkout"
+make_conformant_repo "$other_checkout"
+git -C "$other_checkout" remote add origin https://github.com/other/a.git
+live_scenario from-other
+live_audit from-other "$other_checkout"
+test "$audit_rc" -eq 0 || fail "audit: checkout B audited from checkout A must read B's repository; got $audit_rc:
+$audit_out"
+live_consumed from-other
+# The fixture mode and the local checks read B too: A's direct standard and files never leak in.
+set +e
+audit_out="$(cd "$other_checkout" && env CI_AUDIT_RULESET_JSON="$tmp/vrules-queue-strict-on.json" "$audit" "$gc" 2>&1)"
+audit_rc=$?
+set -e
+test "$audit_rc" -eq 3 || fail "audit: checkout B's fixture comparison from checkout A must exit 3; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'Standard: merge-queue variant' || fail "audit: checkout B is the variant, not checkout A's standard:
+$audit_out"
+expect_deviation "$audit_out" RULES-POLICY
+
+# The audit's own gh reads (default branch, legacy protection) go to github.com, the host
+# mq uses, whatever GH_HOST the caller has. A wrapper records each call's host; another host
+# answers the default-branch read with `trunk` and refuses everything else.
+mq_hostbin="$tmp/mq-hostbin"
+mkdir -p "$mq_hostbin"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf "%%s\\t%%s\\n" "${GH_HOST-unset}" "$*" >> "$MQ_TEST_STATE/hosts"\n'
+  printf 'if [ "${GH_HOST-}" != github.com ]; then\n'
+  printf '  case "$*" in *"--jq .default_branch"*) printf "trunk\\n"; exit 0 ;; esac\n'
+  printf '  printf "wrong host %%s: %%s\\n" "${GH_HOST-unset}" "$*" >> "$MQ_TEST_STATE/errors"; exit 1\n'
+  printf 'fi\n'
+  printf 'exec bash %q "$@"\n' "$fake_gh"
+} > "$mq_hostbin/gh"
+chmod +x "$mq_hostbin/gh"
+live_scenario host
+set +e
+audit_out="$(cd "$other_checkout" && env PATH="$mq_hostbin:$PATH" GH_HOST=ghe.example.invalid CI_AUDIT_RULESET=live \
+  MQ_TEST_SCENARIO="$tmp/mq-live/host" MQ_TEST_STATE="$tmp/mq-live/host/state" MQ_TEST_CALLS="$tmp/mq-live/host/calls.log" \
+  "$audit" "$gc" 2>&1)"
+audit_rc=$?
+set -e
+if test -s "$tmp/mq-live/host/state/errors"; then
+  fail "audit: a gh call left github.com or was not answered:
+$(cat "$tmp/mq-live/host/state/errors")
+$audit_out"
+fi
+test "$audit_rc" -eq 0 || fail "audit: the auxiliary reads must use github.com; got $audit_rc:
+$audit_out"
+for aux in 'api repos/o/r --jq .default_branch' 'api --silent repos/o/r/branches/main/protection'; do
+  rg -Fxq "github.com	$aux" "$tmp/mq-live/host/state/hosts" || fail "audit: $aux must go to github.com:
+$(cat "$tmp/mq-live/host/state/hosts")"
+done
+rg -Fq 'actions/variables' "$tmp/mq-live/host/calls.log" || fail "audit: mq mode must read the variables of the real default branch:
+$(cat "$tmp/mq-live/host/calls.log")"
+live_consumed host
+
 # --- task ci end to end (only when `task` is installed)
 
 # Proves the Taskfile branch, not just the classifier: the asset's docs-check and
@@ -905,7 +1882,84 @@ for doc in "$policy" "$migration" "$skill_md" "$repo_root/_shared/REVIEW-LOOP.md
   fi
 done
 rg -Fq 'gh pr ready' "$skill_md" || fail 'SKILL.md: must describe marking the PR ready'
-rg -Fq 'short_description: "Audit and apply the draft-gated pull_request CI standard"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
+rg -Fq 'short_description: "Audit and apply the draft-gated CI standard and its merge-queue variant"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
+rg -Fq 'merge-queue variant' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: default_prompt must name the merge-queue variant'
+
+# Merge-queue variant: the policy defines it, the skill chooses it, migration owns the switches.
+rg -Fq '## Merge-queue variant' "$policy" || fail 'ci-policy.md: must define the merge-queue variant'
+for phrase in 'assets/ci.merge-queue.yml' 'assets/merge-queue.json' 'assets/ruleset.merge-queue.json' 'assets/ruleset.direct-variant.json' \
+  'scripts/ci-queue-policy.sh' 'workflow_contract_run' 'mq shape' 'mq mode' 'direct variant' 'merge_group' 'MERGE_QUEUE'; do
+  rg -Fq -- "$phrase" "$policy" || fail "ci-policy.md: the merge-queue variant must cover $phrase"
+done
+rg -Fq 'both literal labels' "$policy" || fail 'ci-policy.md: the cache rule must classify both literal labels of the runner expression'
+rg -Fq 'pull_request_target`, or `merge_group`' "$policy" || fail 'ci-policy.md: non-required workflows must not use merge_group'
+rg -Fq '`mq enqueue`' "$policy" || fail 'ci-policy.md: the agent convention must give the queue-mode path'
+rg -Fq 'never `gh pr merge`' "$policy" || fail 'ci-policy.md: queue mode never merges with gh pr merge'
+rg -Fq 'scripts/select-ci-asset.sh' "$skill_md" || fail 'SKILL.md: apply must choose the asset with select-ci-asset.sh'
+rg -Fq 'assets/ci.merge-queue.yml' "$skill_md" || fail 'SKILL.md: apply must name the variant asset'
+rg -Fq 'references/ci-policy.md#agent-convention' "$skill_md" || fail 'SKILL.md: the trust boundary must point at the queue-mode path'
+if rg -Fq 'mq enqueue' "$skill_md"; then
+  fail 'SKILL.md: the queue-mode path lives in ci-policy.md Agent convention, not restated here'
+fi
+rg -Fq 'until the shared review loop carries it' "$policy" || fail 'ci-policy.md: the agent convention holds the queue path until the review loop carries it'
+rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$skill_md" || fail 'SKILL.md: must name the runnable mq path'
+rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$policy" || fail 'ci-policy.md: must name the runnable mq path'
+rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$migration" || fail 'migration.md: must name the runnable mq path'
+for doc in "$skill_md" "$policy" "$migration"; do
+  for phrase in 'organization-owned' 'allow_forking' 'private-fork policy' 'repository owner'; do
+    rg -Fq -- "$phrase" "$doc" || fail "$doc: the merge-queue variant's eligibility must cover $phrase"
+  done
+done
+rg -Fq 'direct variant' "$skill_md" || fail 'SKILL.md: validation must name the live variant modes'
+rg -Fq 'scripts/select-ci-asset.sh' "$migration" || fail 'migration.md: must choose the asset with select-ci-asset.sh'
+if rg -Fq 'wizard' "$migration"; then
+  fail 'migration.md: must not point at a wizard that does not exist yet'
+fi
+# The cutover releases only after the allowed history is confirmed (Forward and Reactivation).
+for phrase in 'exactly the activation commit and then the canary commit' 'only the canary commit' 'appeared and left' 'cutover exception'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the release step must cover: $phrase"
+done
+# Rule-loss diagnosis reads every rules page before any recovery.
+rg -Fq 'gh api --paginate repos/<o>/<r>/rules/branches/<default>' "$migration" || fail 'migration.md: rule-loss diagnosis must read every rules page'
+rg -Fq 'leave the ruleset untouched' "$migration" || fail 'migration.md: an incomplete rules read must leave the ruleset untouched'
+# Adoption prechecks the live rules and the check producers, read-only.
+for phrase in 'legacy-only or unconfigured' 'dormant kind' 'every check context the live rules require'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the Adopt precheck must cover: $phrase"
+done
+rg -Fq '§9 Adopt step 0' "$migration" || fail 'migration.md §2: planning must reference the Adopt precheck'
+rg -Fq '§3–§5, §7 and §8' "$migration" || fail 'migration.md: re-standardize must not run §6'
+rg -Fq 'queue admission follows the [Agent convention]' "$policy" || fail 'ci-policy.md: the responsibility row must split the direct sequence from queue admission'
+rg -Fq 'any mq failure is exit 2' "$audit" || fail 'audit-ci.sh: the header must give the mq failure mapping'
+# Policy change drains the queue itself; Adopt refuses a MERGE_QUEUE variable at either scope.
+for phrase in 'native admissions' 'no entries' 'no `merge_group` run is active' 'An incomplete read keeps the hold'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the policy-change drain must cover: $phrase"
+done
+if rg -Fq 'Hold and drain as in Forward step 2' "$migration"; then
+  fail 'migration.md: a policy change drains the queue, not the direct-mode merge turns'
+fi
+# The policy-change hold covers every enqueuing session, and the ruleset write waits for the
+# policy PR to land.
+policy_change="$(awk '/^### Policy change/{on=1; print; next} on && /^##/{exit} on' "$migration")"
+for phrase in 'announces the admission hold to every session that enqueues' 'names one coordinating session' \
+  'confirms in its own thread that it has stopped `mq enqueue`' 'keeps the confirmations, as at cutover' \
+  'a session that has not confirmed does not enqueue' 'The coordinator admits the policy PR as the sole entry with `mq enqueue`' \
+  'Only after `mq wait` ends `merged` for that PR, the owner applies the matching ruleset' \
+  'Any other outcome keeps the hold, skips the ruleset write and goes to the owner' 'The owner announces the release once `mq mode` reads `queue`'; do
+  printf '%s\n' "$policy_change" | rg -Fq -- "$phrase" || fail "migration.md Policy change: must say: $phrase"
+done
+if printf '%s\n' "$policy_change" | rg -Fq 'merge-token holder'; then
+  fail 'migration.md Policy change: the hold is announced to every enqueuing session, not left to the merge-token holder'
+fi
+for phrase in 'gh api --paginate repos/<o>/<r>/actions/variables' 'gh api --paginate repos/<o>/<r>/actions/organization-variables' 'case-insensitively' 'hold: policy pending-with-variable'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the Adopt precheck must check MERGE_QUEUE: $phrase"
+done
+for heading in '### Adopt the variant' '### Re-standardize a variant repository' '### Forward: first activation' '### Reactivation after a rollback' '### Abort before the forward ruleset write' \
+  '### Rollback to direct mode' '### Unexpected rule loss' '### Policy change'; do
+  rg -Fq -- "$heading" "$migration" || fail "migration.md: missing owner procedure: $heading"
+done
+for phrase in 'hold-start SHA' 'hold: transition' 'hold: unsafe' 'workflow_contract_run' 'placeholder_sha256' 'autoMergeRequest' 'sole queue entry' 'inventory'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the owner procedures must cover $phrase"
+done
 
 # --- shared review-loop protocol: one protocol, replacement decision, base updates
 # Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or

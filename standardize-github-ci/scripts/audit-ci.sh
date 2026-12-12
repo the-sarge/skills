@@ -1,12 +1,34 @@
 #!/usr/bin/env bash
 # Read-only conformance audit of one repository against the portfolio CI standard
-# (standardize-github-ci/references/ci-policy.md).
+# (standardize-github-ci/references/ci-policy.md), or against its merge-queue variant
+# when scripts/select-ci-asset.sh chooses ci.merge-queue.yml for the repository.
 #
 # Usage: audit-ci.sh [repository-path]
 # Env:   CI_AUDIT_RULESET_JSON=<file>  audit default-branch rules from this JSON (array from
 #                                      GET /repos/{o}/{r}/rules/branches/{branch}) instead of GitHub
 #        CI_AUDIT_RULESET=live         query GitHub with gh for the default-branch rules
-# Exit:  0 conformant, 3 deviations found, 2 usage or tool error.
+# Exit:  0 conformant, 3 deviations found, 2 usage or tool error. Every audit, direct or
+#        variant, first asks scripts/select-ci-asset.sh which standard applies, so its
+#        refusals are exit 2 here too: a dot-prefixed *.yml or *.yaml workflow, an
+#        unreadable workflow, or a workflow with a backslash that mikefarah yq v4 is
+#        unavailable to read or cannot parse.
+#
+# The merge-queue variant needs the skills repository's shared files beside the skill
+# (<skill>/../_shared, the installed layout): scripts/mq and ci-queue/policy.sh and
+# placeholder.sh; a missing one is exit 2. For a variant, `mq shape` replaces the
+# structural checks of ci.yml (one deviation per line it prints); the pin, cache,
+# Taskfile, classifier and other-workflow checks still run. Rules: a fixture is compared
+# with the policy by policy.sh's normalization in the mode the fixture shows (a
+# merge_queue rule is queue; otherwise an active policy is direct, a pending one
+# dormant); live, `mq mode` reads the audited repository's default branch: queue or
+# direct variant conform, direct (a plain target) and any other hold are deviations,
+# hold: indeterminate is exit 2, and any mq failure is exit 2. Live, the audit's own gh
+# reads (default branch, legacy protection) go to github.com, the host mq pins; on the
+# variant path a legacy-protection probe that is neither 200 nor 404 is exit 2. Rules
+# from a fixture must be exactly one top-level JSON array. Checkout inputs (.github,
+# its workflows and policy files, scripts and the vendored copy) follow one entry-type
+# rule, scripts/checkout-entry.sh, shared with select-ci-asset.sh. A _shared file the
+# audit cannot read, source or hash is exit 2.
 #
 # shellcheck disable=SC2016
 # SC2016: single quotes are intentional throughout; they hold jq programs and
@@ -30,6 +52,58 @@ repo_root="$(git -C "$repo_input" rev-parse --show-toplevel 2>/dev/null)" || {
   exit 2
 }
 
+case "${BASH_SOURCE[0]}" in */*) script_dir="${BASH_SOURCE[0]%/*}" ;; *) script_dir=. ;; esac
+script_dir="$(cd "$script_dir" && pwd -P)"
+skill_dir="${script_dir%/*}"
+shared_dir="${skill_dir%/*}/_shared"
+
+# --- direct standard or merge-queue variant: select-ci-asset.sh decides, for the audit
+# and for apply alike
+ci_asset="$("$BASH" "$script_dir/select-ci-asset.sh" "$repo_root")" || {
+  printf 'error: cannot tell whether %s uses the merge-queue variant (select-ci-asset.sh failed)\n' "$repo_root" >&2
+  exit 2
+}
+case "$ci_asset" in
+  ci.yml) variant=0 ;;
+  ci.merge-queue.yml) variant=1 ;;
+  *) printf 'error: select-ci-asset.sh printed %s\n' "$ci_asset" >&2; exit 2 ;;
+esac
+if test "$variant" -eq 1; then
+  # The entry-type rule for checkout inputs, shared with select-ci-asset.sh.
+  checkout_kind='' checkout_problem='' checkout_reason=''
+  # shellcheck source=SCRIPTDIR/checkout-entry.sh disable=SC1091
+  . "$script_dir/checkout-entry.sh" || {
+    printf 'error: cannot load %s\n' "$script_dir/checkout-entry.sh" >&2
+    exit 2
+  }
+  mq="$shared_dir/scripts/mq"
+  ciq_lib="$shared_dir/ci-queue/policy.sh"
+  ciq_placeholder="$shared_dir/ci-queue/placeholder.sh"
+  # Present, readable (and for mq executable): a file the audit cannot read is a tool
+  # error naming it, never exit 1 or a drift finding.
+  for shared_file in "$mq" "$ciq_lib" "$ciq_placeholder"; do
+    test -f "$shared_file" || {
+      printf 'error: the merge-queue variant needs %s (the skills repository'"'"'s _shared, installed beside this skill)\n' "$shared_file" >&2
+      exit 2
+    }
+    test -r "$shared_file" || {
+      printf 'error: cannot read %s\n' "$shared_file" >&2
+      exit 2
+    }
+  done
+  test -x "$mq" || {
+    printf 'error: %s is not executable\n' "$mq" >&2
+    exit 2
+  }
+  # Sourced, not run: ciq_schema_errors, ciq_rules_mismatches and ciq_placeholder_digest,
+  # the one copy of the version-1 schema, the rules normalization and the placeholder digest.
+  # shellcheck source=SCRIPTDIR/../../_shared/ci-queue/policy.sh disable=SC1091
+  . "$ciq_lib" || {
+    printf 'error: cannot source %s\n' "$ciq_lib" >&2
+    exit 2
+  }
+fi
+
 deviations=""
 deviate() { # code, message
   if test -z "$deviations"; then
@@ -51,9 +125,13 @@ deviate() { # code, message
 # not a hosted one (ubuntu-*, macos-*, windows-*), even beside expression
 # labels; a job whose only runner evidence is an expression cannot be
 # classified at audit time and is skipped, so the guarantee is that
-# canonical subset.
+# canonical subset. The merge-queue variant's canonical runner expression,
+# ${{ (<placeholder predicate>) && '<label>' || '<label>' }}, contributes both
+# of its literal labels: the job runs on either, so either one self-hosted
+# brings it under the rule.
+mq_runner_re="^[\$][{][{] [(]github[.]event_name == 'pull_request' && github[.]event[.]pull_request[.]base[.]ref == github[.]event[.]repository[.]default_branch && vars[.]MERGE_QUEUE == 'on'[)] && '(?<a>[^']+)' [|][|] '(?<b>[^']+)' [}][}]\$"
 cache_violations() { # jobs-map-json
-  printf '%s' "$1" | jq -r '
+  printf '%s' "$1" | jq -r --arg re "$mq_runner_re" '
     to_entries[]
     | select(.value | type=="object")
     | .key as $name
@@ -61,7 +139,8 @@ cache_violations() { # jobs-map-json
        | if type=="string" then [.]
          elif type=="array" then [.[] | select(type=="string")]
          elif type=="object" then ((.labels // []) | if type=="string" then [.] elif type=="array" then [.[] | select(type=="string")] else [] end)
-         else [] end) as $labels
+         else [] end
+       | map(if test($re) then (capture($re) | .a, .b) else . end)) as $labels
     | select($labels
              | map(select(contains("${{") | not))
              | any(test("^(ubuntu|macos|windows)-"; "i") | not))
@@ -82,7 +161,135 @@ printf '# CI conformance audit: %s\n\n' "$(basename "$repo_root")"
 printf -- '- Repository: `%s`\n' "$repo_root"
 printf -- '- Branch: `%s`\n' "$(git -C "$repo_root" branch --show-current 2>/dev/null || true)"
 printf -- '- HEAD: `%s`\n' "$(git -C "$repo_root" rev-parse --short HEAD)"
-printf -- '- Origin: `%s`\n\n' "$(git -C "$repo_root" remote get-url origin 2>/dev/null || printf 'none')"
+printf -- '- Origin: `%s`\n' "$(git -C "$repo_root" remote get-url origin 2>/dev/null || printf 'none')"
+if test "$variant" -eq 1; then
+  printf -- '- Standard: merge-queue variant (`assets/ci.merge-queue.yml`)\n\n'
+else
+  printf -- '- Standard: direct (`assets/ci.yml`)\n\n'
+fi
+
+# --- merge-queue variant: policy file, vendored policy.sh, template drift
+policy_file=""
+policy_rel=""
+if test "$variant" -eq 1; then
+  printf '## Merge-queue variant\n\n'
+  active_policy="$repo_root/.github/merge-queue.json"
+  pending_policy="$repo_root/.github/merge-queue.pending.json"
+  # The same entry-type answers the selector used: absent or a regular in-tree file.
+  checkout_require "$repo_root" .github/merge-queue.json absent file || {
+    printf 'error: %s\n' "$checkout_reason" >&2
+    exit 2
+  }
+  active_kind=$checkout_kind
+  checkout_require "$repo_root" .github/merge-queue.pending.json absent file || {
+    printf 'error: %s\n' "$checkout_reason" >&2
+    exit 2
+  }
+  pending_kind=$checkout_kind
+  if test "$active_kind" = file; then
+    policy_file="$active_policy"
+  elif test "$pending_kind" = file; then
+    policy_file="$pending_policy"
+  fi
+  if test "$active_kind" = file && test "$pending_kind" = file; then
+    deviate MQ-POLICY-FILE '.github/merge-queue.json and .github/merge-queue.pending.json both exist; keep exactly one: the pending file until activation, the active file after it'
+  fi
+  if test -z "$policy_file"; then
+    printf -- '- Policy: none\n\n'
+    deviate MQ-POLICY-FILE 'a workflow mentions merge_group (literal text counts, comments included) but neither .github/merge-queue.json nor .github/merge-queue.pending.json exists; adopt the variant (references/migration.md §9), or remove the text: the trigger or the mention'
+  else
+    policy_rel="${policy_file#"$repo_root"/}"
+    # An invalid policy is a tool error, never a shape finding: nothing can be compared with it.
+    policy_errors="$(ciq_schema_errors "$policy_file")" || {
+      printf 'error: cannot check %s\n' "$policy_rel" >&2
+      exit 2
+    }
+    if test -n "$policy_errors"; then
+      printf 'error: %s is not a valid version-1 policy:\n' "$policy_rel" >&2
+      printf '%s\n' "$policy_errors" | sed 's/^/  /' >&2
+      exit 2
+    fi
+    if test "$policy_file" = "$active_policy"; then
+      printf -- '- Policy: `%s` (active)\n' "$policy_rel"
+    else
+      printf -- '- Policy: `%s` (pending: dormant until activation)\n' "$policy_rel"
+    fi
+    vendored="$repo_root/scripts/ci-queue-policy.sh"
+    # The entry-type rule (checkout_require) answers for scripts, then for the file, before
+    # bytes and mode are checked. A symlink on either, a non-directory scripts and a
+    # non-file copy are MQ-VENDOR (a runner cannot follow a link out of the repository);
+    # a confirmed absence is the missing MQ-VENDOR; an entry the audit cannot read or
+    # search is a tool error naming it.
+    vendor_state=''
+    if ! checkout_require "$repo_root" scripts absent dir; then
+      case "$checkout_problem" in
+        symlink) vendor_state=symlink ;;
+        type) vendor_state=scripts-not-dir ;;
+        *)
+          printf 'error: cannot check %s: %s\n' "$vendored" "$checkout_reason" >&2
+          exit 2
+          ;;
+      esac
+    elif test "$checkout_kind" = absent; then
+      vendor_state=missing
+    elif ! checkout_require "$repo_root" scripts/ci-queue-policy.sh absent file; then
+      case "$checkout_problem" in
+        symlink) vendor_state=symlink ;;
+        type) vendor_state=not-file ;;
+        *)
+          printf 'error: cannot compare %s with %s: %s\n' "$vendored" "$ciq_lib" "$checkout_reason" >&2
+          exit 2
+          ;;
+      esac
+    elif test "$checkout_kind" = absent; then
+      vendor_state=missing
+    fi
+    case "$vendor_state" in
+      symlink) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: a symlink on its path (scripts or the file); replace it with a regular, unchanged, executable copy of _shared/ci-queue/policy.sh in a regular scripts directory' ;;
+      scripts-not-dir) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing, because scripts is not a directory; replace scripts with a regular directory holding an unchanged, executable copy of _shared/ci-queue/policy.sh' ;;
+      missing) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing; vendor the skills repository'"'"'s _shared/ci-queue/policy.sh there unchanged and make it executable' ;;
+      not-file) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not a regular file; replace it with an unchanged, executable copy of _shared/ci-queue/policy.sh' ;;
+    esac
+    if test -z "$vendor_state"; then
+      # cmp: 0 identical, 1 a confirmed difference; anything else is a failed comparison.
+      vendor_rc=0
+      cmp -s "$vendored" "$ciq_lib" || vendor_rc=$?
+      case "$vendor_rc" in
+        0)
+          test -x "$vendored" || deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not executable; the Queue policy step runs it directly'
+          ;;
+        1) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: differs from the shared _shared/ci-queue/policy.sh; replace it with an unchanged copy' ;;
+        *)
+          printf 'error: cannot compare %s with %s (cmp exit %s)\n' "$vendored" "$ciq_lib" "$vendor_rc" >&2
+          exit 2
+          ;;
+      esac
+    fi
+    sentinel="$(jq -r .workflow_contract_run "$skill_dir/assets/merge-queue.json")" || {
+      printf 'error: cannot read the template policy %s\n' "$skill_dir/assets/merge-queue.json" >&2
+      exit 2
+    }
+    if test "$(jq -r .workflow_contract_run "$policy_file")" = "$sentinel"; then
+      deviate MQ-CONTRACT-RUN "$policy_rel: workflow_contract_run is still the template's placeholder; set it, and the Workflow contract step with it, to the exact invocation of the repository's workflow contract validator"
+    fi
+    # The shared digest, run where its own failures stop it (errexit inside the
+    # substitution) and its status is kept; anything but 64 lowercase hex digits is a
+    # failed digest, a tool error, never drift.
+    hex64_re='^[0-9a-f]{64}$'
+    set +e
+    placeholder_digest="$(set -e; ciq_placeholder_digest "$ciq_placeholder" 2>/dev/null)"
+    digest_rc=$?
+    set -e
+    if test "$digest_rc" -ne 0 || ! [[ $placeholder_digest =~ $hex64_re ]]; then
+      printf 'error: cannot compute the digest of %s with ciq_placeholder_digest (exit %s)\n' "$ciq_placeholder" "$digest_rc" >&2
+      exit 2
+    fi
+    if test "$(jq -r .placeholder_sha256 "$policy_file")" != "$placeholder_digest"; then
+      deviate MQ-PLACEHOLDER-DIGEST "$policy_rel: placeholder_sha256 differs from the shared _shared/ci-queue/placeholder.sh ($placeholder_digest); update it together with every Placeholder step body"
+    fi
+    printf '\n'
+  fi
+fi
 
 # --- required workflow
 # Every check below tolerates a malformed workflow: `.jobs`, each job body, and
@@ -104,14 +311,41 @@ elif ! wf="$(yq -o=json -I=0 '.' "$ci_yml" 2>/dev/null)"; then
 else
   j() { printf '%s' "$wf" | jq -e "$1" >/dev/null 2>&1; }
 
-  j '(.on|type=="object") and (.on|keys)==["pull_request"] and (.on.pull_request|type=="object") and (.on.pull_request|keys)==["types"] and ((.on.pull_request.types|sort)==["opened","ready_for_review","reopened","synchronize"])' \
-    || deviate CI-TRIGGER 'ci.yml: trigger must be exactly pull_request with types [opened, synchronize, reopened, ready_for_review] and no paths or branches filters'
-  j '(.concurrency.group|type=="string") and (.concurrency.group|contains("github.event.pull_request.number")) and .concurrency["cancel-in-progress"]==true' \
-    || deviate CI-CONCURRENCY 'ci.yml: concurrency must group by github.event.pull_request.number with cancel-in-progress: true'
-  j '.permissions == {"contents":"read"}' \
-    || deviate CI-PERMISSIONS 'ci.yml: workflow permissions must be exactly contents: read'
-  j '(.jobs|type=="object") and (.jobs|has("ci-required"))' \
-    || deviate CI-JOBS 'ci.yml: job ci-required is required'
+  if test "$variant" -eq 1; then
+    # mq shape is the variant's definition: each line it prints is one deviation. It
+    # also checks every other workflow (--others) for merge_group and required check names.
+    if test -n "$policy_file"; then
+      set +e
+      shape_out="$("$BASH" "$mq" shape "$ci_yml" --policy "$policy_file" --others "$workflow_dir" 2>&1)"
+      shape_rc=$?
+      set -e
+      case "$shape_rc" in
+        0) printf -- '- Shape (`mq shape`): conforms to `%s`\n' "$policy_rel" ;;
+        15)
+          printf -- '- Shape (`mq shape`): deviates from `%s`\n' "$policy_rel"
+          while IFS= read -r shape_line; do
+            test -n "$shape_line" || continue
+            deviate CI-SHAPE "mq shape: $shape_line"
+          done <<< "$shape_out"
+          ;;
+        *)
+          printf 'error: mq shape failed (exit %s):\n%s\n' "$shape_rc" "$shape_out" >&2
+          exit 2
+          ;;
+      esac
+    else
+      printf -- '- Shape (`mq shape`): not checked, no policy\n'
+    fi
+  else
+    j '(.on|type=="object") and (.on|keys)==["pull_request"] and (.on.pull_request|type=="object") and (.on.pull_request|keys)==["types"] and ((.on.pull_request.types|sort)==["opened","ready_for_review","reopened","synchronize"])' \
+      || deviate CI-TRIGGER 'ci.yml: trigger must be exactly pull_request with types [opened, synchronize, reopened, ready_for_review] and no paths or branches filters'
+    j '(.concurrency.group|type=="string") and (.concurrency.group|contains("github.event.pull_request.number")) and .concurrency["cancel-in-progress"]==true' \
+      || deviate CI-CONCURRENCY 'ci.yml: concurrency must group by github.event.pull_request.number with cancel-in-progress: true'
+    j '.permissions == {"contents":"read"}' \
+      || deviate CI-PERMISSIONS 'ci.yml: workflow permissions must be exactly contents: read'
+    j '(.jobs|type=="object") and (.jobs|has("ci-required"))' \
+      || deviate CI-JOBS 'ci.yml: job ci-required is required'
+  fi
 
   job_names="$(printf '%s' "$wf" | jq -r '(.jobs? // {} | if type=="object" then . else {} end) | keys_unsorted[]' 2>/dev/null || true)"
   while IFS= read -r job; do
@@ -119,7 +353,8 @@ else
     case "$job" in
       ci-required) target='task ci' ;;
       ci-*) target="task $job" ;;
-      *) deviate CI-JOB-NAME "ci.yml: job $job is not part of the standard; delete it, or fold its check into task check (ci-required) or into a new task ci-<lane> with its own ci-<lane> job if it must block merging; non-blocking work moves to a non-required workflow"; continue ;;
+      # mq shape reports a job the policy does not list.
+      *) test "$variant" -eq 1 && continue; deviate CI-JOB-NAME "ci.yml: job $job is not part of the standard; delete it, or fold its check into task check (ci-required) or into a new task ci-<lane> with its own ci-<lane> job if it must block merging; non-blocking work moves to a non-required workflow"; continue ;;
     esac
     required_jobs="${required_jobs:+$required_jobs, }\`$job\`"
     jobjson="$(printf '%s' "$wf" | jq -c --arg job "$job" '.jobs[$job] | if type=="object" then . else {} end' 2>/dev/null)" || jobjson=''
@@ -128,6 +363,17 @@ else
     test -n "$stepsjson" || stepsjson='[]'
     jj() { printf '%s' "$jobjson" | jq -e "$1" >/dev/null 2>&1; }
     js() { printf '%s' "$stepsjson" | jq -e "$1" >/dev/null 2>&1; }
+    jj '(.steps? // []) | (type=="array") and all(type=="object")' \
+      || deviate CI-PIN "ci.yml: job $job has a step that is not a mapping; every step must be a run step or a SHA-pinned uses step"
+    while IFS= read -r uses; do
+      test -n "$uses" || continue
+      # Local composite actions and docker:// images carry no ref to pin.
+      case "$uses" in ./*|docker://*) continue ;; esac
+      printf '%s' "$uses" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$' \
+        || deviate CI-PIN "ci.yml: job $job uses unpinned action $uses"
+    done <<< "$(printf '%s' "$stepsjson" | jq -r '.[] | select(type=="object" and has("uses")) | .uses' 2>/dev/null || true)"
+    # The variant's remaining job checks are mq shape's.
+    test "$variant" -eq 0 || continue
     jj '(.if|type=="string") and (.if|contains("!github.event.pull_request.draft")) and (.if|contains("github.event.pull_request.head.repo.full_name == github.repository"))' \
       || deviate CI-GUARD "ci.yml: job $job must guard with !github.event.pull_request.draft && head.repo.full_name == github.repository"
     jj '.["timeout-minutes"]|type=="number"' \
@@ -172,15 +418,6 @@ else
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
     printf '%s' "$stepsjson" | jq -e --arg t "$target" '[.[] | select(type=="object" and has("run")) | .run] == [$t]' >/dev/null 2>&1 \
       || deviate CI-TARGET "ci.yml: job $job must run exactly one step: $target"
-    jj '(.steps? // []) | (type=="array") and all(type=="object")' \
-      || deviate CI-PIN "ci.yml: job $job has a step that is not a mapping; every step must be a run step or a SHA-pinned uses step"
-    while IFS= read -r uses; do
-      test -n "$uses" || continue
-      # Local composite actions and docker:// images carry no ref to pin.
-      case "$uses" in ./*|docker://*) continue ;; esac
-      printf '%s' "$uses" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$' \
-        || deviate CI-PIN "ci.yml: job $job uses unpinned action $uses"
-    done <<< "$(printf '%s' "$stepsjson" | jq -r '.[] | select(type=="object" and has("uses")) | .uses' 2>/dev/null || true)"
     js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@"))) | ((.with? // {}) | if type=="object" then .["fetch-depth"] else null end)] | length > 0 and all(. == 0)' \
       || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out with fetch-depth: 0"
   done <<< "$job_names"
@@ -313,6 +550,12 @@ rules_configured=0
 rules_source='not checked (set CI_AUDIT_RULESET=live or CI_AUDIT_RULESET_JSON=<file>)'
 legacy_protection='not checked'
 legacy_reason=""
+mode_line=""
+# Exactly one top-level JSON array: never empty text, malformed text or a stream of values.
+rules_single_array() {
+  printf '%s' "$rules_json" | jq -s -e 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 \
+    || { printf 'error: default-branch rules source is not exactly one JSON array: %s\n' "$rules_origin" >&2; exit 2; }
+}
 gh_failed() { # what, detail
   printf 'error: cannot read %s via gh: %s\n' "$1" "$(printf '%s' "$2" | tr '\n' ' ')" >&2
   exit 2
@@ -328,18 +571,55 @@ if test -n "${CI_AUDIT_RULESET_JSON:-}"; then
 elif test "${CI_AUDIT_RULESET:-}" = live; then
   rules_configured=1
   require_command gh
+  # Every gh read goes to github.com, the host mq pins: never an ambient GH_HOST or GH_REPO.
+  unset GH_REPO
+  export GH_HOST=github.com
   origin_url="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"
-  slug="$(printf '%s' "$origin_url" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')"
-  if test -z "$slug"; then
+  if test -z "$origin_url"; then
     printf 'error: cannot read default-branch rules: no origin remote to derive a GitHub slug from\n' >&2
     exit 2
   fi
+  case "$origin_url" in
+    https://github.com/?*/?* | git@github.com:?*/?*) ;;
+    *)
+      printf 'error: cannot read default-branch rules: origin %s is not a github.com repository URL\n' "$origin_url" >&2
+      exit 2
+      ;;
+  esac
+  slug="$(printf '%s' "$origin_url" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')"
   rules_origin="live $slug"
   default_branch="$(gh api "repos/$slug" --jq .default_branch 2>&1)" \
     || gh_failed "the default branch of $slug" "$default_branch"
   test -n "$default_branch" || gh_failed "the default branch of $slug" 'empty response'
-  rules_json="$(gh api "repos/$slug/rules/branches/$default_branch" 2>&1)" \
-    || gh_failed "default-branch rules for $slug" "$rules_json"
+  if test "$variant" -eq 1; then
+    # mq mode reads the rules, rulesets, variables and settings and compares them with the
+    # policy at the branch tip, with the mode-dependent strictness.
+    set +e
+    mode_out="$("$BASH" "$mq" mode --repo "$slug" --base "$default_branch" 2>&1)"
+    mode_rc=$?
+    set -e
+    mode_line="${mode_out%%$'\n'*}"
+    case "$mode_rc:$mode_line" in
+      '0:queue' | '0:direct variant') ;;
+      '0:direct')
+        deviate RULES-MODE "default branch: mq mode reports \`$mode_line\`; the target is still on the direct standard, which is expected until the adoption PR merges (references/migration.md §9)"
+        ;;
+      '3:hold: indeterminate'*)
+        printf 'error: cannot read the merge mode of %s %s: mq mode reports %s\n' "$slug" "$default_branch" "$mode_line" >&2
+        exit 2
+        ;;
+      '3:hold: '*)
+        deviate RULES-MODE "default branch: mq mode reports \`$mode_line\`; the live rules, variables or settings disagree with the policy or are between modes; a hold: policy while MERGE_QUEUE is on and no merge_queue rule is present is a rule loss (references/migration.md §9 owner procedures)"
+        ;;
+      *)
+        printf 'error: mq mode failed for %s %s (exit %s): %s\n' "$slug" "$default_branch" "$mode_rc" "$(printf '%s' "$mode_out" | tr '\n' ' ')" >&2
+        exit 2
+        ;;
+    esac
+  else
+    rules_json="$(gh api "repos/$slug/rules/branches/$default_branch" 2>&1)" \
+      || gh_failed "default-branch rules for $slug" "$rules_json"
+  fi
   rules_source="live \`$slug\` \`$default_branch\`"
   rules_origin="live $slug $default_branch"
   # A 404 means "not protected"; anything else (403, 401, network) is unknown,
@@ -348,6 +628,9 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
     legacy_protection=present
   elif printf '%s' "$protection_err" | grep -q 'HTTP 404'; then
     legacy_protection=absent
+  elif test "$variant" -eq 1; then
+    # The variant path: an unread protection state is a failed read, not a removal hint.
+    gh_failed "the legacy branch protection of $slug $default_branch" "$protection_err"
   else
     legacy_protection=unknown
     legacy_reason="$(printf '%s' "$protection_err" | tr '\n' ' ')"
@@ -355,9 +638,46 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
 fi
 printf -- '- Source: %s\n' "$rules_source"
 printf -- '- Legacy branch protection: %s\n' "$legacy_protection"
-if test "$rules_configured" -eq 1; then
-  printf '%s' "$rules_json" | jq -e 'type=="array"' >/dev/null 2>&1 \
-    || { printf 'error: default-branch rules source is empty or not a JSON array: %s\n' "$rules_origin" >&2; exit 2; }
+if test "$rules_configured" -eq 1 && test "$variant" -eq 1 && test -n "$mode_line"; then
+  printf -- '- Merge mode (`mq mode`): `%s`\n' "$mode_line"
+elif test "$rules_configured" -eq 1 && test "$variant" -eq 1; then
+  rules_single_array
+  if test -z "$policy_file"; then
+    printf -- '- Merge mode (from the rules): not compared, no policy\n'
+  else
+    # The mode the fixture shows: a merge_queue rule is queue; otherwise an active policy
+    # is direct and a pending one dormant. A queue rule with only a pending policy is
+    # compared as dormant, as mq mode does.
+    if printf '%s' "$rules_json" | jq -e 'any(.[]; type=="object" and .type=="merge_queue")' >/dev/null 2>&1; then
+      rules_mode=queue
+    elif test "$policy_file" = "$active_policy"; then
+      rules_mode=direct
+    else
+      rules_mode=dormant
+    fi
+    if test "$rules_mode" = queue && test "$policy_file" != "$active_policy"; then
+      deviate RULES-POLICY 'default branch: a merge_queue rule is live while the policy is only pending; remove the rule, or activate the policy (references/migration.md)'
+      rules_mode=dormant
+    fi
+    printf -- '- Merge mode (from the rules): `%s`\n' "$rules_mode"
+    # The text already read and checked above, never a second read of the source.
+    rules_mismatches="$(ciq_rules_mismatches "$policy_file" <(printf '%s\n' "$rules_json") "$rules_mode")" || {
+      printf 'error: cannot compare %s with %s\n' "$rules_origin" "$policy_rel" >&2
+      exit 2
+    }
+    while IFS= read -r rules_line; do
+      test -n "$rules_line" || continue
+      case "$rules_line" in
+        *' is missing from the rules response' | 'the rules response is not a list of rules')
+          printf 'error: default-branch rules from %s: %s\n' "$rules_origin" "$rules_line" >&2
+          exit 2
+          ;;
+      esac
+      deviate RULES-POLICY "default branch ($rules_mode mode): $rules_line"
+    done <<< "$rules_mismatches"
+  fi
+elif test "$rules_configured" -eq 1; then
+  rules_single_array
   r() { printf '%s' "$rules_json" | jq -e "$1" >/dev/null 2>&1; }
   r 'any(.[]; .type=="pull_request")' || deviate RULES-PR 'default branch: a pull_request rule is required (no direct pushes)'
   r 'any(.[]; .type=="pull_request" and (.parameters.allowed_merge_methods // []) == ["squash"])' || deviate RULES-SQUASH 'default branch: allowed merge methods must be exactly [squash]'
@@ -374,6 +694,8 @@ if test "$rules_configured" -eq 1; then
     printf -- '- Required contexts (from rulesets only): expected `%s`, actual `%s`\n' "$expected_contexts" "$actual_contexts"
     test "$expected_contexts" = "$actual_contexts" || deviate RULES-CHECKS "default branch: required status checks must be exactly the ci-* jobs $expected_contexts (actual $actual_contexts)"
   fi
+fi
+if test "$rules_configured" -eq 1; then
   case "$legacy_protection" in
     present) deviate RULES-LEGACY 'default branch: legacy branch protection is present; the rule checks above read rulesets only, so any protection it enforces (required checks, strict, reviews) is not reflected above. Delete the legacy protection, then apply the ruleset' ;;
     unknown) deviate RULES-LEGACY "default branch: legacy branch protection state unknown (gh returned $legacy_reason); verify and remove it manually" ;;
