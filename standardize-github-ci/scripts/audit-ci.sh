@@ -22,7 +22,10 @@
 # merge_queue rule is queue; otherwise an active policy is direct, a pending one
 # dormant); live, `mq mode` reads the audited repository's default branch: queue or
 # direct variant conform, direct (a plain target) and any other hold are deviations,
-# hold: indeterminate is exit 2.
+# hold: indeterminate is exit 2, and any mq failure is exit 2. Live, the audit's own gh
+# reads (default branch, legacy protection) go to github.com, the host mq pins; on the
+# variant path a legacy-protection probe that is neither 200 nor 404 is exit 2. Rules
+# from a fixture must be exactly one top-level JSON array.
 #
 # shellcheck disable=SC2016
 # SC2016: single quotes are intentional throughout; they hold jq programs and
@@ -178,12 +181,28 @@ if test "$variant" -eq 1; then
       printf -- '- Policy: `%s` (pending: dormant until activation)\n' "$policy_rel"
     fi
     vendored="$repo_root/scripts/ci-queue-policy.sh"
-    if ! test -f "$vendored"; then
+    # A regular file, not a symlink, before its bytes and mode are checked: a symlink can
+    # point outside the repository, where a runner cannot follow it.
+    if test -L "$vendored"; then
+      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: a symlink; replace it with a regular, unchanged, executable copy of _shared/ci-queue/policy.sh'
+    elif ! test -e "$vendored"; then
       deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: missing; vendor the skills repository'"'"'s _shared/ci-queue/policy.sh there unchanged and make it executable'
-    elif ! cmp -s "$vendored" "$ciq_lib"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: differs from the shared _shared/ci-queue/policy.sh; replace it with an unchanged copy'
-    elif ! test -x "$vendored"; then
-      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not executable; the Queue policy step runs it directly'
+    elif ! test -f "$vendored"; then
+      deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not a regular file; replace it with an unchanged, executable copy of _shared/ci-queue/policy.sh'
+    else
+      # cmp: 0 identical, 1 a confirmed difference; anything else is a failed comparison.
+      vendor_rc=0
+      cmp -s "$vendored" "$ciq_lib" || vendor_rc=$?
+      case "$vendor_rc" in
+        0)
+          test -x "$vendored" || deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: not executable; the Queue policy step runs it directly'
+          ;;
+        1) deviate MQ-VENDOR 'scripts/ci-queue-policy.sh: differs from the shared _shared/ci-queue/policy.sh; replace it with an unchanged copy' ;;
+        *)
+          printf 'error: cannot compare %s with %s (cmp exit %s)\n' "$vendored" "$ciq_lib" "$vendor_rc" >&2
+          exit 2
+          ;;
+      esac
     fi
     sentinel="$(jq -r .workflow_contract_run "$skill_dir/assets/merge-queue.json")" || {
       printf 'error: cannot read the template policy %s\n' "$skill_dir/assets/merge-queue.json" >&2
@@ -460,6 +479,11 @@ rules_source='not checked (set CI_AUDIT_RULESET=live or CI_AUDIT_RULESET_JSON=<f
 legacy_protection='not checked'
 legacy_reason=""
 mode_line=""
+# Exactly one top-level JSON array: never empty text, malformed text or a stream of values.
+rules_single_array() {
+  printf '%s' "$rules_json" | jq -s -e 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 \
+    || { printf 'error: default-branch rules source is not exactly one JSON array: %s\n' "$rules_origin" >&2; exit 2; }
+}
 gh_failed() { # what, detail
   printf 'error: cannot read %s via gh: %s\n' "$1" "$(printf '%s' "$2" | tr '\n' ' ')" >&2
   exit 2
@@ -475,12 +499,22 @@ if test -n "${CI_AUDIT_RULESET_JSON:-}"; then
 elif test "${CI_AUDIT_RULESET:-}" = live; then
   rules_configured=1
   require_command gh
+  # Every gh read goes to github.com, the host mq pins: never an ambient GH_HOST or GH_REPO.
+  unset GH_REPO
+  export GH_HOST=github.com
   origin_url="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"
-  slug="$(printf '%s' "$origin_url" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')"
-  if test -z "$slug"; then
+  if test -z "$origin_url"; then
     printf 'error: cannot read default-branch rules: no origin remote to derive a GitHub slug from\n' >&2
     exit 2
   fi
+  case "$origin_url" in
+    https://github.com/?*/?* | git@github.com:?*/?*) ;;
+    *)
+      printf 'error: cannot read default-branch rules: origin %s is not a github.com repository URL\n' "$origin_url" >&2
+      exit 2
+      ;;
+  esac
+  slug="$(printf '%s' "$origin_url" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')"
   rules_origin="live $slug"
   default_branch="$(gh api "repos/$slug" --jq .default_branch 2>&1)" \
     || gh_failed "the default branch of $slug" "$default_branch"
@@ -522,6 +556,9 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
     legacy_protection=present
   elif printf '%s' "$protection_err" | grep -q 'HTTP 404'; then
     legacy_protection=absent
+  elif test "$variant" -eq 1; then
+    # The variant path: an unread protection state is a failed read, not a removal hint.
+    gh_failed "the legacy branch protection of $slug $default_branch" "$protection_err"
   else
     legacy_protection=unknown
     legacy_reason="$(printf '%s' "$protection_err" | tr '\n' ' ')"
@@ -532,8 +569,7 @@ printf -- '- Legacy branch protection: %s\n' "$legacy_protection"
 if test "$rules_configured" -eq 1 && test "$variant" -eq 1 && test -n "$mode_line"; then
   printf -- '- Merge mode (`mq mode`): `%s`\n' "$mode_line"
 elif test "$rules_configured" -eq 1 && test "$variant" -eq 1; then
-  printf '%s' "$rules_json" | jq -e 'type=="array"' >/dev/null 2>&1 \
-    || { printf 'error: default-branch rules source is empty or not a JSON array: %s\n' "$rules_origin" >&2; exit 2; }
+  rules_single_array
   if test -z "$policy_file"; then
     printf -- '- Merge mode (from the rules): not compared, no policy\n'
   else
@@ -569,8 +605,7 @@ elif test "$rules_configured" -eq 1 && test "$variant" -eq 1; then
     done <<< "$rules_mismatches"
   fi
 elif test "$rules_configured" -eq 1; then
-  printf '%s' "$rules_json" | jq -e 'type=="array"' >/dev/null 2>&1 \
-    || { printf 'error: default-branch rules source is empty or not a JSON array: %s\n' "$rules_origin" >&2; exit 2; }
+  rules_single_array
   r() { printf '%s' "$rules_json" | jq -e "$1" >/dev/null 2>&1; }
   r 'any(.[]; .type=="pull_request")' || deviate RULES-PR 'default branch: a pull_request rule is required (no direct pushes)'
   r 'any(.[]; .type=="pull_request" and (.parameters.allowed_merge_methods // []) == ["squash"])' || deviate RULES-SQUASH 'default branch: allowed merge methods must be exactly [squash]'

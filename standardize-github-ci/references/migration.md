@@ -14,7 +14,7 @@ Migrate one repository at a time to the [portfolio CI standard](ci-policy.md). E
 
 Produce, per repository: the mapping from old jobs to `ci-required` / `ci-<lane>` / non-required workflows; the `runs-on` per job; the `task check` and `task docs-check` bodies (existing lanes renamed, not rewritten); any `CI_DOCS_GLOBS` extension; the ruleset diff including any `ci-<lane>` contexts to add; and the bootstrap note below; and, for every caller found in §1.5, the purpose-named target it will call (`release-gate` for tag-push workflows — `check` plus the repository's deep checks; `nightly` or a descriptive name for scheduled ones); and, for every path-gated `ci-<lane>`, the glob variable name and value it will use (for example `CI_CODEC_GLOBS: 'codec/* internal/codec/*'`) and the body of that target.
 
-Adopting the [merge-queue variant](ci-policy.md#merge-queue-variant) is the repository owner's decision for an eligible repository. When the owner has authorized it, the plan records that decision and follows §9 Adopt, with no ruleset diff.
+Adopting the [merge-queue variant](ci-policy.md#merge-queue-variant) is the repository owner's decision for an eligible repository. When the owner has authorized it, the plan records that decision, the result of the read-only §9 Adopt step 0 precheck, and follows §9 Adopt, with no ruleset diff.
 
 ## 3. Apply (on a feature branch, after approval)
 
@@ -75,6 +75,8 @@ When `mq mode` (§9) reads `direct` or `direct variant`: `gh pr merge --squash -
 Adoption lands in direct mode. It skips §6: the live rules stay as they are and are recorded in `dormant_baseline`, so there is no ruleset write and no legacy-protection delete. These steps replace §3.1; §3.2–§3.7, §4, §5, §7 and §8 apply as for the standard.
 
 0. Precheck, read-only. The repository is organization-owned (`gh api repos/<o>/<r> --jq .owner.type` reads `Organization`); its origin is trusted: `allow_forking` is false and the organization's private-fork policy has been checked; its merge traffic is heavy enough for reruns to matter; and the repository owner has authorized adoption. Read the merge-button settings `mq mode` compares in every mode: `allow_squash_merge` true and `allow_merge_commit`, `allow_rebase_merge`, `allow_auto_merge` and `allow_forking` false. Any of these that is not already so is an owner settings change, made before adoption.
+   - The target's effective rules must already be a ruleset that `dormant_baseline` can record and that the shared comparator (`_shared/ci-queue/policy.sh`) accepts in dormant kind: required checks with their source pins (`integration_id`), strict up-to-date checking, and the `deletion`, `non_fast_forward` and `pull_request` protections. Read them with `gh api --paginate repos/<o>/<r>/rules/branches/<default>`. A legacy-only or unconfigured target first needs separately authorized direct-standard remediation (§6) and stops here until then. Supported dormant differences stay allowed, including ruleset bypass actors that `dormant_baseline` records.
+   - Map every check context the live rules require to a job in the proposed variant workflow that still produces it, from a source that matches its pin. Additional lanes may still run. A required context with no producer needs a check rename, which is separate direct-standard work before adoption.
 1. Record `dormant_baseline` before any ruleset change: today's live rules, bypass actors, and in `repository` the live `allow_auto_merge` and `allow_forking`. Copy `assets/ci.merge-queue.yml` to `.github/workflows/ci.yml` and `assets/merge-queue.json` to `.github/merge-queue.pending.json`, and fill in the policy: one `required_checks` name and `lanes` entry per `ci-*` job, `job_env`, the two runner labels, and that `dormant_baseline`. Change the workflow only where the policy says.
 2. Vendor `_shared/ci-queue/policy.sh` as `scripts/ci-queue-policy.sh`, unchanged and executable.
 3. Add the in-repository workflow contract validator, and set `workflow_contract_run` and the `Workflow contract` step to its exact invocation. Qualify it: run it on every file `_shared/scripts/testdata/mq/shape/materialize.sh <dir>` writes and record each row's specific failure. A row it accepts blocks adoption.
@@ -84,7 +86,7 @@ Adoption lands in direct mode. It skips §6: the live rules stay as they are and
 
 Re-standardizing brings an adopted repository back to the current shared definition: the current `assets/ci.merge-queue.yml` where the policy allows, a fresh copy of `_shared/ci-queue/policy.sh` as `scripts/ci-queue-policy.sh`, the `Placeholder` step body and `placeholder_sha256` from the current `_shared/ci-queue/placeholder.sh`, and current action pins. `scripts/select-ci-asset.sh` picks `ci.merge-queue.yml` for it, and the audit lists the work (`MQ-VENDOR`, `MQ-PLACEHOLDER-DIGEST`, `CI-SHAPE`, `CI-PIN`). The merge path follows the target's mode:
 
-- `direct variant`, dormant included: an ordinary direct-mode PR through §3–§8, with the variant asset.
+- `direct variant`, dormant included: an ordinary direct-mode PR through §3–§5, §7 and §8, with the variant asset; §6 does not apply, as in Adopt.
 - `queue`: the [Policy change](#policy-change) procedure (hold and drain, the change as the sole queue entry), because a placeholder, vendored-script or pin change alters the shape or the policy.
 - a `hold:` line: nothing merges; report the line to the owner.
 
@@ -98,10 +100,11 @@ Re-standardizing brings an adopted repository back to the current shared definit
 6. The owner sets the repository variable `MERGE_QUEUE` to `on`. Readback: `queue`.
 7. Immediately before admitting the canary, re-read the armed requests, the queue entries and their history, the `merge_group` runs, and the default branch since the hold-start SHA. Route anything unexpected to the owner and keep the hold.
 8. Admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.
+9. Release, only when every read is complete and all of these hold: `mq wait` exited 0 for the canary, with every lane's `Task` step on the landed SHA; the default branch since the hold-start SHA contains exactly the activation commit and then the canary commit; and the queue-entry history and the `merge_group` runs since the hold-start SHA show no entry or group run other than the canary's, including one that appeared and left. An incomplete read or anything else keeps the hold and goes to the owner as a cutover exception. Then the merge-token holder ends merge turns.
 
 ### Reactivation after a rollback
 
-The active policy file is already present. Run Forward without step 3, with a new hold-start SHA; nothing but the canary reaches the default branch until it merges.
+The active policy file is already present. Run Forward without step 3, with a new hold-start SHA; nothing but the canary reaches the default branch until it merges. In step 9 the default branch since the hold-start SHA contains only the canary commit.
 
 ### Abort before the forward ruleset write
 
@@ -116,7 +119,7 @@ When the activation PR has merged and the queue rule is not applied, the owner c
    - cancel every active `merge_group` run, found by run and by entry (`mq status`);
    - cancel the PR runs started while the variable was on;
    - cancel each armed "Merge when ready" request as in Forward step 5 and read it back;
-   - write the durable inventory to the wizard's inventory file: per PR, its head, base, author session, placeholder results and armed request;
+   - write the owner's durable inventory: per PR, its head, base, author session, placeholder results and armed request;
    - return each listed ready head to draft (`gh pr ready --undo`).
 4. Immediately before removing the rule, re-read the armed requests, queue entries, active `merge_group` runs, placeholder-capable PR runs and ready heads. On any incomplete or non-empty read, stop with the rule and the hold in place.
 5. The owner removes the queue rule with one ruleset write that restores strict checking, the required checks and no bypass (`assets/ruleset.direct-variant.json`). Readback: `direct variant`.
@@ -129,7 +132,7 @@ The procedure starts when a target that was in `queue` reads either line:
 - `hold: unsafe`: `MERGE_QUEUE` is on without the queue rule, and the remaining rules match the direct policy.
 - `hold: policy` while `MERGE_QUEUE` is on and the default-branch rules have no `merge_queue` rule. `policy` outranks `unsafe`, because the remaining rules also differ from the direct policy.
 
-To tell a rule loss from another `hold: policy`, the owner reads the rules (`gh api repos/<o>/<r>/rules/branches/<default>`: no rule of type `merge_queue`) and the variable (`gh api repos/<o>/<r>/actions/variables/MERGE_QUEUE`: value `on`).
+To tell a rule loss from another `hold: policy`, the owner reads every page of the rules (`gh api --paginate repos/<o>/<r>/rules/branches/<default>`: no rule of type `merge_queue` on any page) and the variable (`gh api repos/<o>/<r>/actions/variables/MERGE_QUEUE`: value `on`). Recovery starts only after both reads complete and succeed. If any page or the variable cannot be read, keep admissions held, leave the ruleset untouched, and go to the owner.
 
 1. Hold admissions.
 2. The owner restores the approved queue rule.

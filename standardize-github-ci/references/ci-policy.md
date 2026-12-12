@@ -26,7 +26,7 @@ One CI shape for every repository: a `pull_request`-triggered workflow that skip
 | `.github/workflows/ci.yml` | Trigger, draft and same-repo guards, concurrency, permissions, timeouts, runner per job, pinned setup steps, one `task` call per job |
 | Taskfile and `scripts/ci-classify.sh` | What CI checks: `ci` decides docs-only vs. full, `docs-check` and `check` hold the repository's real commands, `ci-<lane>` holds any additional required lane |
 | Default-branch ruleset | Require PR, required `ci-*` checks, strict up-to-date (the variant: per merge mode, see [Merge-queue variant](#merge-queue-variant)), no force-push or deletion, squash-only |
-| Agent and review loop | Open PRs as drafts, review out of band, mark ready when locally certified, merge the exact green head (or, in queue mode, admit it to the merge queue) |
+| Agent and review loop | Open PRs as drafts, review out of band, mark ready when locally certified; the review loop owns the direct sequence, which merges the exact green head, and queue admission follows the [Agent convention](#agent-convention) |
 
 ## Required workflow
 

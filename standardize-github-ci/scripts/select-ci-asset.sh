@@ -8,10 +8,16 @@
 #
 # Usage: select-ci-asset.sh <path>   (any path inside the repository's working tree)
 # Exit:  0 printed; 2 usage error, a path outside a git repository, or a workflow whose
-#        triggers cannot be read: a dot-prefixed *.yml or *.yaml file in
-#        .github/workflows (refused, as `mq mode` refuses it), an unreadable workflow,
-#        or a workflow with a backslash that mikefarah yq v4 is unavailable to read or
-#        cannot parse.
+#        triggers cannot be read: .github or .github/workflows present but not a
+#        readable, searchable directory; a *.yml or *.yaml entry in .github/workflows
+#        whose name starts with a dot (`.yml` and `.yaml` included, refused as `mq mode`
+#        refuses them) or that is not a regular readable file (a dangling symlink, a
+#        directory, a permission-denied file); or a workflow with a backslash that
+#        mikefarah yq v4 is unavailable to read or cannot parse.
+#
+# Inventory first: every entry of .github/workflows is listed (find, dot names included)
+# and every *.yml and *.yaml entry checked before any decision, so neither a policy file
+# nor an earlier trigger ends discovery with a later entry unchecked.
 #
 # The variant signal:
 #   - .github/merge-queue.json (active policy) or .github/merge-queue.pending.json
@@ -32,11 +38,43 @@ fail() {
 [ $# -eq 1 ] || fail 'usage: select-ci-asset.sh <path>'
 [ -d "$1" ] || fail "not a directory: $1"
 root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || fail "not inside a git repository: $1"
+wf_dir="$root/.github/workflows"
 
-for f in "$root"/.github/workflows/.*.yml "$root"/.github/workflows/.*.yaml; do
-  [ -e "$f" ] || [ -L "$f" ] || continue
-  fail "$f is a dot-prefixed workflow, which mq mode refuses; rename or remove it"
+# A present .github or .github/workflows must be a readable, searchable directory.
+for d in "$root/.github" "$wf_dir"; do
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    { [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ]; } || fail "$d is not a readable directory"
+  fi
 done
+
+# has <fixed-text> <file>: 0 found, 1 not found. A read error is exit 2, so "no signal"
+# comes only from a successful read.
+has() {
+  local rc=0
+  grep -qF -e "$1" "$2" 2>/dev/null || rc=$?
+  case $rc in
+    0 | 1) return "$rc" ;;
+    *) fail "cannot read $2" ;;
+  esac
+}
+
+if [ -d "$wf_dir" ]; then
+  inventory=$(mktemp "${TMPDIR:-/tmp}/select-ci-asset.XXXXXX") || fail 'cannot create a temporary file'
+  trap 'rm -f "$inventory"' EXIT
+  find "$wf_dir" -mindepth 1 -maxdepth 1 -print0 >"$inventory" 2>/dev/null || fail "cannot list $wf_dir"
+  while IFS= read -r -d '' f; do
+    name=${f##*/}
+    case $name in
+      *.yml | *.yaml) ;;
+      *) continue ;;
+    esac
+    case $name in
+      .*) fail "$f is a dot-prefixed workflow, which mq mode refuses; rename or remove it" ;;
+    esac
+    { [ -f "$f" ] && [ -r "$f" ]; } || fail "cannot read $f: not a regular readable file"
+    has merge_group "$f" >/dev/null || true
+  done <"$inventory"
+fi
 
 if [ -f "$root/.github/merge-queue.json" ] || [ -f "$root/.github/merge-queue.pending.json" ]; then
   printf 'ci.merge-queue.yml\n'
@@ -54,21 +92,9 @@ have_yq() {
   [ "$yq_ok" = yes ]
 }
 
-# has <fixed-text> <file>: 0 found, 1 not found. A read error is exit 2, so "no signal"
-# comes only from a successful read.
-has() {
-  local rc=0
-  grep -qF -e "$1" "$2" 2>/dev/null || rc=$?
-  case $rc in
-    0 | 1) return "$rc" ;;
-    *) fail "cannot read $2" ;;
-  esac
-}
-
+# The decision, over the checked inventory in the same order as always.
 for f in "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml; do
   [ -e "$f" ] || [ -L "$f" ] || continue
-  [ ! -d "$f" ] || continue
-  { [ -f "$f" ] && [ -r "$f" ]; } || fail "cannot read $f"
   if has merge_group "$f"; then
     printf 'ci.merge-queue.yml\n'
     exit 0

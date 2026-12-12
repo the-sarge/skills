@@ -925,7 +925,7 @@ expect_selection "$seldir" ci.merge-queue.yml 'a merge_group workflow'
 printf '%s\n' 'name: queue' 'on: [pull_request, "merge\x5fgroup"]' 'jobs: {}' > "$seldir/.github/workflows/queue.yml"
 expect_selection "$seldir" ci.merge-queue.yml 'an escaped merge_group trigger'
 mkdir -p "$tmp/path-no-yq"
-for tool in grep jq cat git; do ln -s "$(command -v "$tool")" "$tmp/path-no-yq/$tool"; done
+for tool in grep jq cat git find mktemp rm; do ln -s "$(command -v "$tool")" "$tmp/path-no-yq/$tool"; done
 select_in "$seldir" PATH="$tmp/path-no-yq"
 test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: an escape it cannot read without yq must exit 2; got $sel_rc:
 $sel_out"
@@ -968,6 +968,46 @@ $sel_out"
   printf '%s\n' "$sel_out" | rg -Fq 'queue.yml' || fail "select-ci-asset.sh: must name the unreadable workflow:
 $sel_out"
 fi
+# Inventory first: every *.yml and *.yaml entry passes before any decision, so neither a
+# policy file nor an earlier trigger ends discovery before a later entry is checked.
+expect_refusal() { # dir name label
+  select_in "$1"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: $3 must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq -- "$2" || fail "select-ci-asset.sh: $3 must name $2:
+$sel_out"
+}
+cp "$mq_policy_asset" "$seldir/.github/merge-queue.json"
+ln -s "$seldir/no-such-target.yml" "$seldir/.github/workflows/z.yml"
+expect_refusal "$seldir" z.yml 'a dangling workflow after an active policy'
+rm "$seldir/.github/workflows/z.yml"
+mkdir "$seldir/.github/workflows/dir.yml"
+expect_refusal "$seldir" dir.yml 'a directory named like a workflow'
+rmdir "$seldir/.github/workflows/dir.yml"
+rm "$seldir/.github/merge-queue.json"
+printf 'name: a\non:\n  merge_group:\njobs: {}\n' > "$seldir/.github/workflows/a.yml"
+if test "$(id -u)" -ne 0; then
+  printf 'name: z\non: [workflow_dispatch]\njobs: {}\n' > "$seldir/.github/workflows/z.yml"
+  chmod 000 "$seldir/.github/workflows/z.yml"
+  expect_refusal "$seldir" z.yml 'a permission-denied workflow after a trigger'
+  rm -f "$seldir/.github/workflows/z.yml"
+fi
+rm "$seldir/.github/workflows/a.yml"
+for spoof in .yml .yaml; do
+  printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$seldir/.github/workflows/$spoof"
+  expect_refusal "$seldir" "workflows/$spoof" "an extension-only workflow name $spoof"
+  rm "$seldir/.github/workflows/$spoof"
+done
+if test "$(id -u)" -ne 0; then
+  chmod 000 "$seldir/.github/workflows"
+  select_in "$seldir"
+  chmod 755 "$seldir/.github/workflows"
+  test "$sel_rc" -eq 2 || fail "select-ci-asset.sh: an unreadable .github/workflows must exit 2; got $sel_rc:
+$sel_out"
+  printf '%s\n' "$sel_out" | rg -Fq '.github/workflows' || fail "select-ci-asset.sh: must name the unreadable directory:
+$sel_out"
+fi
+expect_selection "$seldir" ci.yml 'the direct standard after the refusals are removed'
 
 # A repository on the variant, from the skill's assets with the sentinel filled in.
 make_variant_repo() { # dir workflow policy
@@ -1011,6 +1051,33 @@ $out"
   printf '%s\n' "$out" | rg -Fq '.spoof.yml' || fail "audit: must name the dot-prefixed workflow:
 $out"
 done
+# The same refusals reach the audit: a dangling workflow beside an active policy, a
+# permission-denied workflow after a trigger, and extension-only names.
+audit_refuses() { # base name label: run_audit on a copy prepared by the caller's prep_entry
+  refuse_repo="$tmp/refuse-$(basename "$1")"
+  rm -rf "$refuse_repo"; cp -R "$1" "$refuse_repo"
+  prep_entry "$refuse_repo/.github/workflows"
+  run_audit "$refuse_repo"; out="$audit_out"
+  chmod -R u+rwX "$refuse_repo" 2>/dev/null || true
+  test "$audit_rc" -eq 2 || fail "audit: $3 must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq -- "$2" || fail "audit: $3 must name $2:
+$out"
+}
+prep_entry() { ln -s "$1/no-such-target.yml" "$1/z.yml"; }
+audit_refuses "$vconf" z.yml 'a dangling workflow beside an active policy'
+if test "$(id -u)" -ne 0; then
+  prep_entry() {
+    printf 'name: a\non:\n  merge_group:\njobs: {}\n' > "$1/a.yml"
+    printf 'name: z\non: [workflow_dispatch]\njobs: {}\n' > "$1/z.yml"
+    chmod 000 "$1/z.yml"
+  }
+  audit_refuses "$conf" z.yml 'a permission-denied workflow after a trigger'
+fi
+prep_entry() { printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$1/.yml"; }
+audit_refuses "$conf" 'workflows/.yml' 'an extension-only .yml workflow'
+prep_entry() { printf 'name: spoof\non:\n  merge_group:\njobs: {}\n' > "$1/.yaml"; }
+audit_refuses "$vconf" 'workflows/.yaml' 'an extension-only .yaml workflow'
 
 # Each mutation of the variant repository produces its named deviation and exit 3.
 vmutate() { # code, yq-expression on ci.yml, [jq program on the policy]
@@ -1081,6 +1148,30 @@ run_audit "$vvendor"; out="$audit_out"
 test "$audit_rc" -eq 3 || fail "audit: a missing vendored ci-queue-policy.sh must exit 3; got $audit_rc:
 $out"
 expect_deviation "$out" MQ-VENDOR
+# A symlink to the shared script is not a vendored copy, even with identical bytes.
+ln -s "$ciq_lib" "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 3 || fail "audit: a symlinked ci-queue-policy.sh must exit 3; got $audit_rc:
+$out"
+expect_deviation "$out" MQ-VENDOR
+rm "$vvendor/scripts/ci-queue-policy.sh"
+cp "$ciq_lib" "$vvendor/scripts/ci-queue-policy.sh"
+chmod 755 "$vvendor/scripts/ci-queue-policy.sh"
+run_audit "$vvendor"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: a restored regular executable copy must be conformant; got $audit_rc:
+$out"
+# A comparison that cannot read its input is a tool error naming both inputs, not drift.
+if test "$(id -u)" -ne 0; then
+  chmod 000 "$vvendor/scripts/ci-queue-policy.sh"
+  run_audit "$vvendor"; out="$audit_out"
+  chmod 755 "$vvendor/scripts/ci-queue-policy.sh"
+  test "$audit_rc" -eq 2 || fail "audit: an unreadable vendored copy must exit 2; got $audit_rc:
+$out"
+  printf '%s\n' "$out" | rg -Fq 'scripts/ci-queue-policy.sh' || fail "audit: must name the vendored copy:
+$out"
+  printf '%s\n' "$out" | rg -Fq '_shared/ci-queue/policy.sh' || fail "audit: must name the shared policy.sh:
+$out"
+fi
 
 # Policy files: active, else pending; both, or a merge_group workflow with neither, deviate.
 vfiles="$tmp/variant-files"
@@ -1239,6 +1330,27 @@ $out"
 run_audit "$gc" CI_AUDIT_RULESET_JSON=<(cat "$tmp/vrules-queue-strict-on.json"); out="$audit_out"
 test "$audit_rc" -eq 3 || fail "audit: a one-shot rules source must still be compared; got $audit_rc:
 $out"
+# The rules text is exactly one top-level JSON array: a stream of arrays, empty text or
+# malformed text is a tool error, never compared value by value.
+for stream in queue-strict-off direct-strict-on; do
+  cat "$tmp/vrules-$stream.json" "$tmp/vrules-$stream.json" > "$tmp/vrules-$stream-twice.json"
+  run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-$stream-twice.json"; out="$audit_out"
+  test "$audit_rc" -eq 2 || fail "audit: two concatenated $stream rules arrays must exit 2; got $audit_rc:
+$out"
+done
+: > "$tmp/vrules-empty.json"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-empty.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: empty rules text must exit 2; got $audit_rc:
+$out"
+printf '[{"type":' > "$tmp/vrules-malformed.json"
+run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-malformed.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: malformed rules text must exit 2; got $audit_rc:
+$out"
+# The direct standard's fixture path holds the same boundary.
+cat "$good_rules" "$good_rules" > "$tmp/direct-rules-twice.json"
+run_audit "$conf" CI_AUDIT_RULESET_JSON="$tmp/direct-rules-twice.json"; out="$audit_out"
+test "$audit_rc" -eq 2 || fail "audit: two concatenated direct-standard rules arrays must exit 2; got $audit_rc:
+$out"
 run_audit "$gc" CI_AUDIT_RULESET_JSON="$tmp/vrules-direct-strict-on.json"; out="$audit_out"
 test "$audit_rc" -eq 0 || fail "audit: direct rules with strict on must be conformant; got $audit_rc:
 $out"
@@ -1384,6 +1496,30 @@ expect_deviation "$audit_out" RULES-MODE
 printf '%s\n' "$audit_out" | rg -Fq 'hold: value variable-not-on' || fail "audit: must quote the value hold:
 $audit_out"
 
+# The variant path: an unknown legacy-protection probe (anything but 200 or 404) is a tool
+# error with the probe's diagnostic, not a RULES-LEGACY removal hint; 200 is a deviation.
+protection_response() { # name status
+  sed "s#/protection$(printf '\t')404\$#/protection$(printf '\t')$2#" "$tmp/mq-live/$1/calls" > "$tmp/mq-live/$1/calls.tmp"
+  mv "$tmp/mq-live/$1/calls.tmp" "$tmp/mq-live/$1/calls"
+}
+live_scenario protection-403
+protection_response protection-403 403
+live_audit protection-403
+test "$audit_rc" -eq 2 || fail "audit: a variant protection probe 403 must exit 2; got $audit_rc:
+$audit_out"
+printf '%s\n' "$audit_out" | rg -Fq 'protection' || fail "audit: must give the protection probe diagnostic:
+$audit_out"
+if printf '%s\n' "$audit_out" | rg -Fq 'RULES-LEGACY'; then
+  fail "audit: an unreadable protection probe is not a removal hint:
+$audit_out"
+fi
+live_scenario protection-200
+protection_response protection-200 200
+live_audit protection-200
+test "$audit_rc" -eq 3 || fail "audit: variant legacy protection present must exit 3; got $audit_rc:
+$audit_out"
+expect_deviation "$audit_out" RULES-LEGACY
+
 # mq mode failing (any exit but 0 and 3) is a tool error: the stub mq beside the copied
 # skill exits 2 for mode.
 stub_mq mode
@@ -1434,6 +1570,43 @@ $audit_out"
 printf '%s\n' "$audit_out" | rg -Fq 'Standard: merge-queue variant' || fail "audit: checkout B is the variant, not checkout A's standard:
 $audit_out"
 expect_deviation "$audit_out" RULES-POLICY
+
+# The audit's own gh reads (default branch, legacy protection) go to github.com, the host
+# mq uses, whatever GH_HOST the caller has. A wrapper records each call's host; another host
+# answers the default-branch read with `trunk` and refuses everything else.
+mq_hostbin="$tmp/mq-hostbin"
+mkdir -p "$mq_hostbin"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf "%%s\\t%%s\\n" "${GH_HOST-unset}" "$*" >> "$MQ_TEST_STATE/hosts"\n'
+  printf 'if [ "${GH_HOST-}" != github.com ]; then\n'
+  printf '  case "$*" in *"--jq .default_branch"*) printf "trunk\\n"; exit 0 ;; esac\n'
+  printf '  printf "wrong host %%s: %%s\\n" "${GH_HOST-unset}" "$*" >> "$MQ_TEST_STATE/errors"; exit 1\n'
+  printf 'fi\n'
+  printf 'exec bash %q "$@"\n' "$fake_gh"
+} > "$mq_hostbin/gh"
+chmod +x "$mq_hostbin/gh"
+live_scenario host
+set +e
+audit_out="$(cd "$other_checkout" && env PATH="$mq_hostbin:$PATH" GH_HOST=ghe.example.invalid CI_AUDIT_RULESET=live \
+  MQ_TEST_SCENARIO="$tmp/mq-live/host" MQ_TEST_STATE="$tmp/mq-live/host/state" MQ_TEST_CALLS="$tmp/mq-live/host/calls.log" \
+  "$audit" "$gc" 2>&1)"
+audit_rc=$?
+set -e
+if test -s "$tmp/mq-live/host/state/errors"; then
+  fail "audit: a gh call left github.com or was not answered:
+$(cat "$tmp/mq-live/host/state/errors")
+$audit_out"
+fi
+test "$audit_rc" -eq 0 || fail "audit: the auxiliary reads must use github.com; got $audit_rc:
+$audit_out"
+for aux in 'api repos/o/r --jq .default_branch' 'api --silent repos/o/r/branches/main/protection'; do
+  rg -Fxq "github.com	$aux" "$tmp/mq-live/host/state/hosts" || fail "audit: $aux must go to github.com:
+$(cat "$tmp/mq-live/host/state/hosts")"
+done
+rg -Fq 'actions/variables' "$tmp/mq-live/host/calls.log" || fail "audit: mq mode must read the variables of the real default branch:
+$(cat "$tmp/mq-live/host/calls.log")"
+live_consumed host
 
 # --- task ci end to end (only when `task` is installed)
 
@@ -1582,9 +1755,24 @@ for doc in "$skill_md" "$policy" "$migration"; do
 done
 rg -Fq 'direct variant' "$skill_md" || fail 'SKILL.md: validation must name the live variant modes'
 rg -Fq 'scripts/select-ci-asset.sh' "$migration" || fail 'migration.md: must choose the asset with select-ci-asset.sh'
-if rg -Fq 'queue-switch-wizard' "$migration"; then
+if rg -Fq 'wizard' "$migration"; then
   fail 'migration.md: must not point at a wizard that does not exist yet'
 fi
+# The cutover releases only after the allowed history is confirmed (Forward and Reactivation).
+for phrase in 'exactly the activation commit and then the canary commit' 'only the canary commit' 'appeared and left' 'cutover exception'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the release step must cover: $phrase"
+done
+# Rule-loss diagnosis reads every rules page before any recovery.
+rg -Fq 'gh api --paginate repos/<o>/<r>/rules/branches/<default>' "$migration" || fail 'migration.md: rule-loss diagnosis must read every rules page'
+rg -Fq 'leave the ruleset untouched' "$migration" || fail 'migration.md: an incomplete rules read must leave the ruleset untouched'
+# Adoption prechecks the live rules and the check producers, read-only.
+for phrase in 'legacy-only or unconfigured' 'dormant kind' 'every check context the live rules require'; do
+  rg -Fq -- "$phrase" "$migration" || fail "migration.md: the Adopt precheck must cover: $phrase"
+done
+rg -Fq '§9 Adopt step 0' "$migration" || fail 'migration.md §2: planning must reference the Adopt precheck'
+rg -Fq '§3–§5, §7 and §8' "$migration" || fail 'migration.md: re-standardize must not run §6'
+rg -Fq 'queue admission follows the [Agent convention]' "$policy" || fail 'ci-policy.md: the responsibility row must split the direct sequence from queue admission'
+rg -Fq 'any mq failure is exit 2' "$audit" || fail 'audit-ci.sh: the header must give the mq failure mapping'
 for heading in '### Adopt the variant' '### Re-standardize a variant repository' '### Forward: first activation' '### Reactivation after a rollback' '### Abort before the forward ruleset write' \
   '### Rollback to direct mode' '### Unexpected rule loss' '### Policy change'; do
   rg -Fq -- "$heading" "$migration" || fail "migration.md: missing owner procedure: $heading"
