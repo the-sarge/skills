@@ -2020,6 +2020,55 @@ reject_retired_wording \
   -e 'repeat every review, certification' -e 'repeat review, local certification' \
   -e 'repeat every gate required by the repository protocol'
 
+# --- post-merge CI health signal (opt-in)
+# A non-required default-branch push workflow calling purpose-named targets conforms.
+postmerge="$tmp/postmerge-main-ci"
+make_conformant_repo "$postmerge"
+cat > "$postmerge/.github/workflows/main-ci.yml" <<'YAML'
+name: main-ci
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+concurrency:
+  group: main-ci-authoritative
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  main-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: task main-race
+YAML
+git -C "$postmerge" add .github/workflows/main-ci.yml && git -C "$postmerge" commit -qm main-ci
+run_audit "$postmerge"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant:
+$out"
+
+require_loop_rule 'any declared post-merge CI health query and automated-incident OmniFocus exclusion'
+require_loop_rule '### Post-merge CI health (opt-in)'
+require_loop_rule 'this contract applies independently of merge mode. Repositories that declare no post-merge CI health query skip it with no behavior change.'
+require_loop_rule 'never introduce serialized local certification or recertification merely because another queued change landed first'
+require_loop_rule 'queue-mode integration owns enforcing red-trunk behavior and recovery for already-enqueued entries'
+rg -Fq 'strictly for repository-declared post-merge validation on the default branch' "$policy" \
+  || fail 'ci-policy.md: default-branch push exception must be narrowly scoped to post-merge validation'
+rg -Fq 'strictly for repository-declared post-merge validation on the default branch' "$migration" \
+  || fail 'migration.md: default-branch push exception must be narrowly scoped to post-merge validation'
+orchestrate_skill="$repo_root/orchestrate-architecture-program/SKILL.md"
+orchestrate_workers="$repo_root/orchestrate-architecture-program/WORKERS.md"
+rg -Fq 'apply [post-merge CI health](../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) independently of merge mode' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: must apply post-merge CI health independently of merge mode'
+rg -Fq 'scoped narrowly to automatically managed CI incident issues' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: OmniFocus exclusion must be narrowly scoped to automated CI incident issues'
+rg -Fq 'report post-merge verification as pending' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: completion must distinguish pending post-merge verification'
+rg -Fq 'any declared post-merge CI health query and verified base ref' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: assignment must carry declared post-merge CI health query'
+
 # New test sections belong above this line, under their own `# ---` marker;
 # nothing may follow `completed=1` but the success line.
 completed=1

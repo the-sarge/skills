@@ -19,7 +19,7 @@ Give each worker a self-contained, bounded assignment with:
 - Relevant shared exploration pointers and source revisions, when available.
 - Current blocker evidence, existing-work disposition, and the worker's exclusive assignment. Check ownership again before a replacement starts.
 - Original human orchestration request or trusted reference, delegation boundary, and coordinator identity. An in-scope follow-up worker receives `FOLLOW-UPS.md` and knows where to return a decision request.
-- Repository instructions and any `Review-loop exception:` entries, branch/worktree constraints, and current base revision. Writers establish their own worktree and feature branch before editing; no worker changes another worker's checkout.
+- Repository instructions and any `Review-loop exception:` entries, any declared post-merge CI health query and verified base ref, branch/worktree constraints, and current base revision. Writers establish their own worktree and feature branch before editing; no worker changes another worker's checkout.
 - Resolved canonical category/state role-to-label mapping, or an accessible authoritative pointer, including mappings discovered outside repository files. A triage worker returns an unresolved mapping to the coordinator rather than repeating setup already completed there.
 - Enabled OmniFocus mapping or explicit mirror-disabled state, plus the main skill's exception for failed mirror writes.
 - Coordinator ownership of parent/tracker updates and the requirement to obtain its turn for merge, journal, and shared status mutation. This is scheduling coordination, not another human approval gate. The shared [base-update rule](../_shared/REVIEW-LOOP.md#when-the-default-branch-advances) says what workers finish while queued.
@@ -34,7 +34,7 @@ If using separate chats explicitly requested by the human, propagate that human'
 Require links and concise evidence for the applicable fields:
 
 - Issue and PR numbers/URLs, accepted plan revision, and final disposition.
-- Reviewed and certified heads, any base-update record, observed base, required hosted check evidence, and merged commit reachable from the authoritative branch.
+- Reviewed and certified heads, any base-update record, observed base, required pre-merge hosted check evidence (plus post-merge health status when declared), and merged commit reachable from the authoritative branch.
 - Journal closure as the [`dev-journal`](../dev-journal/SKILL.md) skill defines it: the accepted entry ID with its readback, or its journal-pending report. A journal step completed under the earlier Markdown method before the hosted release stays complete.
 - Closed/resolved issue state and any committed completion/frontier transitions.
 - Durable links and reachable commit/merge evidence for triage-authored glossary, ADR, or rejection records, or the exact pending document-publication step.
