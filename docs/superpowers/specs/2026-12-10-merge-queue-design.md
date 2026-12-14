@@ -1,7 +1,7 @@
 # Merge queue design
 
 Date: 2026-12-10
-Status: draft for approval; Josh's decisions recorded 2026-12-10; revised after RAS consideration `20261210T154351-96689b3d954c6f9bf6f95912`; final consideration `20261210T221025-e0f52445d9baaf0750f9fd1a` findings (19, none critical) are carried into the implementation plan; amended 2026-12-14 in `docs/superpowers/plans/2026-12-10-merge-queue.md` with the clarified Phase 6 cross-harness architectural objective (Codex, Claude Code, Antigravity, and future harnesses), six cross-harness acceptance criteria, and integration with GridCast's Phase 4 fast pre-merge gate (`ci-required`) and post-merge `main-ci.yml`.
+Status: draft for approval; Josh's decisions recorded 2026-12-10; revised after RAS consideration `20261210T154351-96689b3d954c6f9bf6f95912`; final consideration `20261210T221025-e0f52445d9baaf0750f9fd1a` findings (19, none critical) are carried into the implementation plan; amended 2026-12-14 in `docs/superpowers/plans/2026-12-10-merge-queue.md` with the clarified GridCast program Phase 6 cross-harness architectural objective (Codex, Claude Code, Antigravity, and future harnesses), six cross-harness acceptance criteria, and integration with GridCast's Phase 4 fast pre-merge gate (`ci-required`) and post-merge `main-ci.yml`. Where this historical 2026-12-10 design body conflicts with the 2026-12-14 amended implementation plan on GridCast pre-merge receipt requirements (`ci-required` only, keeping asynchronous `main-ci.yml` evidence separate) or cross-harness acceptance criteria, the amended implementation plan governs.
 
 ## Summary for Josh
 
