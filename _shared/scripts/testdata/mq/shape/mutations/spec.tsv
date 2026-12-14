@@ -118,6 +118,16 @@ other_workflow_job_name_not_string	others	-	others other_workflow_job_name_not_s
 ci_required_mapped_away	invalid-policy	.task_map["ci-required"] = "task ci-required"	task_map.ci-required: got "task ci-required", want "task ci"
 # task_map_substituted_pair: policy and workflow agree on a lane running another lane's task
 task_map_substituted_pair	invalid-pair	with(select(has("jobs")); .jobs["ci-desktop-windows"].steps[6].run = "task ci-desktop-web") | with(select(has("task_map")); .task_map["ci-desktop-windows"] = "task ci-desktop-web")	task_map.ci-desktop-windows: got "task ci-desktop-web", want "task ci-desktop-windows"
+# health_perm_without_policy: workflow requests actions: read when policy omits post_merge_health
+health_perm_without_policy	yml	.permissions.actions = "read"	workflow: permissions.actions not allowed
+# post_merge_health_write_perm: policy requests write permission inside post_merge_health
+post_merge_health_write_perm	invalid-policy	.post_merge_health = {"command": "scripts/main-ci-health.sh", "gate_script": "scripts/ci-merge-group-health-gate.sh", "permissions": {"actions": "write"}, "override_actors": ["the-sarge"]}	post_merge_health.permissions.actions: got "write", want "read"
+# post_merge_health_forbidden_scope: policy requests an unlisted scope inside post_merge_health
+post_merge_health_forbidden_scope	invalid-policy	.post_merge_health = {"command": "scripts/main-ci-health.sh", "gate_script": "scripts/ci-merge-group-health-gate.sh", "permissions": {"pull-requests": "read"}, "override_actors": ["the-sarge"]}	post_merge_health.permissions: unexpected scope pull-requests
+# post_merge_health_unsafe_path: policy names a path-traversal command inside post_merge_health
+post_merge_health_unsafe_path	invalid-policy	.post_merge_health = {"command": "../evil.sh", "gate_script": "scripts/ci-merge-group-health-gate.sh", "permissions": {"actions": "read"}, "override_actors": ["the-sarge"]}	post_merge_health.command: want a safe repo-relative path
+# post_merge_health_dup_actors: policy lists case-insensitively duplicate override_actors
+post_merge_health_dup_actors	invalid-policy	.post_merge_health = {"command": "scripts/main-ci-health.sh", "gate_script": "scripts/ci-merge-group-health-gate.sh", "permissions": {"actions": "read"}, "override_actors": ["the-sarge", "The-Sarge"]}	post_merge_health.override_actors: want a non-empty list of distinct GitHub usernames
 # ci_required_mapping_missing: the checks declare ci-required, the task map omits it (a schema error)
 ci_required_mapping_missing	invalid-policy	del(.task_map["ci-required"])	task_map.ci-required: missing, want "task ci"
 # two_policy_objects: the policy file holds two distinct policy objects (a schema error)
