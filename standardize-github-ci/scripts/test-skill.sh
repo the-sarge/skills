@@ -98,6 +98,8 @@ jq -e '.rules[] | select(.type=="required_status_checks") | .parameters.required
 # --- measured cost and affected checks
 "$BASH" "$skill_root/scripts/test-validation.sh"
 python3 -B "$skill_root/scripts/test-pipeline.py"
+GOWORK=off go -C "$skill_root/assets/scripts/main-ci" test -count=1 .
+"$BASH" "$skill_root/assets/scripts/main-ci-health_test.sh"
 
 # --- classifier
 

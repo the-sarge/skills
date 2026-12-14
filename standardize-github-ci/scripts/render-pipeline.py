@@ -125,6 +125,8 @@ def setup(go):
 def post_merge(cfg, verify):
     branch, lanes = cfg["branch"], cfg["async"]
     check_lanes(lanes, "main")
+    require(len(lanes) <= 98, "leave room for classifier and reporter in qualification evidence")
+    helper_setup = setup(cfg.get("go") or "1.27.5")[:2]
     common = setup(cfg.get("go"))
     ref = "refs/heads/" + branch
     guard = "${{ github.ref == '" + ref + "' }}"
@@ -165,6 +167,23 @@ def post_merge(cfg, verify):
             ],
         }
     else:
+        wf["run-name"] = "main-ci / continuous / ${{ github.sha }}"
+        jobs["classify"] = {
+            "if": guard,
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": 5,
+            "permissions": {"contents": "read", "actions": "read", "issues": "read"},
+            "outputs": {"run_matrix": "${{ steps.plan.outputs.run_matrix }}"},
+            "steps": [
+                *helper_setup,
+                {
+                    "name": "Select validation",
+                    "id": "plan",
+                    "env": {"GH_TOKEN": "${{ github.token }}", "GOWORK": "off"},
+                    "run": "go -C scripts/main-ci run . classify",
+                },
+            ],
+        }
         wf["on"] = {"push": {"branches": [branch]}, "workflow_dispatch": None}
         wf["concurrency"] = {"group": "main-ci-${{ github.ref }}", "cancel-in-progress": False}
     for name, lane in lanes.items():
@@ -179,21 +198,50 @@ def post_merge(cfg, verify):
             job["needs"] = "resolve"
             job["if"] = "${{ inputs.lane == 'all' || inputs.lane == '" + name + "' }}"
             steps[0]["with"]["ref"] = "${{ inputs.revision }}"
+        else:
+            job["needs"] = "classify"
+            job["if"] = "${{ needs.classify.outputs.run_matrix == 'true' }}"
+        expected = "${{ inputs.revision }}" if verify else "${{ github.sha }}"
+        steps.insert(
+            1,
+            {
+                "name": "Checkout " + expected,
+                "shell": "bash",
+                "env": {"EXPECTED_SHA": expected},
+                "run": 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"',
+            },
+        )
         steps.append({"name": "Task", "run": "task " + name})
         jobs[name] = job
     if not verify:
-        jobs["report"] = {
+        jobs["report-status"] = {
             "if": "${{ always() && github.ref == '" + ref + "' }}",
-            "needs": list(lanes),
-            "permissions": {"contents": "write", "issues": "write", "actions": "read"},
+            "needs": ["classify", *lanes],
+            "permissions": {
+                "contents": "write",
+                "issues": "write",
+                "actions": "write" if cfg.get("redispatch") else "read",
+            },
             "runs-on": "ubuntu-latest",
             "timeout-minutes": 5,
             "steps": [
-                common[0],
+                *helper_setup,
                 {
                     "name": "Publish result",
-                    "env": {"GH_TOKEN": "${{ github.token }}", "CI_RESULTS": "${{ toJSON(needs) }}"},
-                    "run": "python3 scripts/ci-main.py report",
+                    "env": {
+                        "GH_TOKEN": "${{ github.token }}",
+                        "GOWORK": "off",
+                        "CI_RESULTS": "${{ toJSON(needs) }}",
+                        "CLASSIFY_RESULT": "${{ needs.classify.result }}",
+                        "RUN_MATRIX": "${{ needs.classify.outputs.run_matrix || 'true' }}",
+                    },
+                    "run": (
+                        "set -euo pipefail\n"
+                        "lanes=$(jq -ce 'del(.classify) | map_values(.result)' <<< \"$CI_RESULTS\")\n"
+                        'go -C scripts/main-ci run . status --classify-result="$CLASSIFY_RESULT" '
+                        '--run-matrix="$RUN_MATRIX" --lanes-json="$lanes" '
+                        '--run-url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"'
+                    ),
                 },
             ],
         }
@@ -213,11 +261,23 @@ def load(root, name):
 
 
 def files(root, cfg):
-    require(cfg.keys() <= {"branch", "go", "required", "async", "shadow"}, "unknown pipeline setting")
+    require(
+        cfg.keys() <= {"branch", "go", "required", "async", "shadow", "async_docs", "redispatch"},
+        "unknown pipeline setting",
+    )
     require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", cfg["branch"]), "use a literal default branch")
     require("required" in cfg or "async" in cfg, "no managed workflows")
     go = cfg.get("go")
     require(go is None or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", go), "pin Go to a patch version")
+    if "async_docs" in cfg or "redispatch" in cfg:
+        require("async" in cfg, "async settings require an async lane map")
+    docs = cfg.get("async_docs", [])
+    require(
+        isinstance(docs, list)
+        and all(isinstance(g, str) and re.fullmatch(r"[A-Za-z0-9_.*?/-]+", g) for g in docs),
+        "expected a list of reviewed async documentation patterns",
+    )
+    require(isinstance(cfg.get("redispatch", False), bool), "redispatch must be a boolean")
     result = {}
     candidates = [f".github/merge-queue{x}.json" for x in ("", ".pending")]
     policies = [f for f in candidates if paths(root, f).exists()]
@@ -258,13 +318,31 @@ def files(root, cfg):
         for verify in (False, True):
             wf = post_merge(cfg, verify)
             result[WF + wf["name"] + ".yml"] = yaml(wf)
-        result["scripts/ci-main.py"] = (ASSETS / "ci-main.py").read_text()
+        for name in (
+            "main-ci-health.sh",
+            "main-ci/go.mod",
+            "main-ci/main.go",
+            "main-ci/adapter.go",
+            "main-ci/model.go",
+            "main-ci/profile.go",
+            "main-ci/publication.go",
+        ):
+            result["scripts/" + name] = (ASSETS / "scripts" / name).read_text()
+        obsolete = paths(root, "scripts/ci-main.py")
+        require(not obsolete.exists(), "review and remove the old Python reporter before migration")
     for name in ("main-ci.yml", "verify-ci.yml"):
         existing = paths(root, WF + name)
         if WF + name not in result and existing.is_file():
             require(
                 not existing.read_text().startswith("# Generated by standardize-github-ci"),
                 f"review removal of obsolete generated {name}",
+            )
+    helper = paths(root, "scripts/main-ci")
+    if "async" in cfg and helper.is_dir():
+        for entry in helper.iterdir():
+            require(
+                entry.name.endswith("_test.go") or "scripts/main-ci/" + entry.name in result,
+                f"unexpected file in managed helper: {entry}",
             )
     return result
 

@@ -3,7 +3,7 @@
 def health($phase):
   {name: "Trunk health \($phase)", if:"${{ github.event_name == 'merge_group' }}",
    shell: "bash", env:{GH_TOKEN: "${{ github.token }}", CI_MAIN_RECOVERY: "${{ vars.CI_MAIN_RECOVERY }}",
-      CI_GROUP_BASE: "${{ github.event.merge_group.base_sha }}"}, run:"python3 scripts/ci-main.py guard"};
+      CI_GROUP_BASE: "${{ github.event.merge_group.base_sha }}"}, run:"bash scripts/main-ci-health.sh --guard"};
 def route_job($p; $id):
   ($p.lanes | with_entries(select(.value | has("independent")))) as $routes
   | ($p | has("placeholder_label")) as $queue

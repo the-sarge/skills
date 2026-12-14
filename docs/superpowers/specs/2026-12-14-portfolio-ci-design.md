@@ -33,7 +33,7 @@ First implement the prose and instruction cases only. Leave every other change o
 
 The [queue plan](../plans/2026-12-10-merge-queue.md) can retain its current workflow contract for this iteration. The direct path runs the real gate on the ready revision. In queue mode the placeholder remains an admission check. The real gate runs against the integrated group using its own base. Keep the single fast required lane, its workflow and policy checks, and the separate comprehensive default-branch workflow for the split deployment. Keep the planned health checks around admission and group execution. A conditional Task body must never bypass a required health check.
 
-The original queue shape remains available. The managed extension adds optional lane independence patterns and health steps around group execution. Before Task 10, choose the exact profile, review the new vendored policy and make the repository validator agree with the selected helper revision. Preserve the existing seven-lane implementation and incident semantics on GridCast unless a separately approved replacement proves equivalent. A new required check or change to a production queue needs the matching owner procedure.
+The original queue shape remains available. The managed extension adds optional lane independence patterns and health steps around group execution. Before Task 10, choose the exact profile, review the new vendored policy and make the repository validator agree with the selected helper revision. Preserve each repository’s existing validation lanes and incident handling unless a separately approved replacement proves equivalent. A new required check or change to a production queue needs the matching owner procedure.
 
 ## Qualifying scarce-runner routing
 

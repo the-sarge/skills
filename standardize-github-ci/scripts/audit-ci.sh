@@ -308,7 +308,7 @@ if [ -e "$pipeline" ] || [ -L "$pipeline" ]; then
   fi
 elif [ -n "$policy_file" ] && jq -e '.post_merge_health or any(.lanes[]; has("independent"))' "$policy_file" >/dev/null; then
   deviate CI-PIPELINE 'routing and health extensions require .github/ci-pipeline.json and matching generated helpers'
-elif [ -f "$repo_root/.github/workflows/main-ci.yml" ] && grep -Fq 'python3 scripts/ci-main.py report' "$repo_root/.github/workflows/main-ci.yml"; then
+elif [ -f "$repo_root/.github/workflows/main-ci.yml" ] && grep -Eq 'python3 scripts/ci-main[.]py report|go -C scripts/main-ci run [.] status' "$repo_root/.github/workflows/main-ci.yml"; then
   deviate CI-PIPELINE 'generated reporting requires .github/ci-pipeline.json'
 fi
 

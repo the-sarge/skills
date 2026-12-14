@@ -15,7 +15,7 @@ The [merge-queue variant](references/ci-policy.md#merge-queue-variant) has a fix
 2. Map changed inputs to affected checks. Where a scarce runner would do nothing on a proved subset, route its job to a lightweight runner before allocation. Require every check to report real success.
 3. Keep a complete fast gate by default. Recommend asynchronous coverage for expensive regression tests when failures can be recovered safely after merge. State why each suite must block, can move or needs further evidence.
 
-For a routed or split pipeline, use the [managed workflow contract and runbook](references/pipeline.md) from planning through verification. The renderer supplies the workflows and helpers. The repository owns test commands, applicability and release obligations.
+For a routed or split pipeline, use the [managed workflow contract and runbook](references/pipeline.md) from planning through verification. The renderer supplies the workflows and helpers. For a split, use its [Go health and reporting helper](assets/scripts/main-ci/) with the repository’s branch and lane profile. Check Go availability on every health-check host and preserve existing coverage through shadow validation. The repository owns test commands, applicability and release obligations.
 
 ## Trust and review boundary
 

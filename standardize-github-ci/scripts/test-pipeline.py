@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "assets"
@@ -21,7 +20,6 @@ def load(name, path):
     return module
 
 
-main = load("health", ASSETS / "ci-main.py")
 render = load("renderer", HERE / "render-pipeline.py")
 A, B, C = [c * 40 for c in "abc"]
 
@@ -276,6 +274,98 @@ class Profile(unittest.TestCase):
         self.call("bash", "scripts/ci-route.sh", "plan", env=env)
         self.assertTrue(out.read_text().splitlines()[-1].startswith("route=native-"))
 
+    def test_published_checkpoint(self):
+        self.cfg["branch"] = "trunk"
+        self.generate(split=True)
+        self.call("git", "remote", "add", "origin", "https://github.com/example/project.git")
+        self.call("git", "add", "-A")
+        self.call("git", "commit", "-qm", "generated pipeline")
+        sha = self.call("git", "rev-parse", "HEAD")
+        workflow = self.workflow.with_name("main-ci.yml")
+        jobs = json.loads(self.call("yq", "-o=json", ".jobs", workflow))
+        run = dict(
+            id=123,
+            run_attempt=1,
+            head_sha=sha,
+            head_branch="trunk",
+            event="push",
+            path=".github/workflows/main-ci.yml",
+            display_title="main-ci / continuous / " + sha,
+            status="in_progress",
+            created_at="2026-01-01T00:00:00Z",
+        )
+        records = [
+            dict(
+                name=name,
+                run_id=123,
+                run_attempt=1,
+                head_sha=sha,
+                status="completed",
+                conclusion="success",
+                steps=[dict(name=step, conclusion="success") for step in ("Checkout " + sha, "Task")],
+            )
+            for name in jobs
+            if name != "report-status"
+        ]
+        (self.root / "run.json").write_text(json.dumps(run))
+        (self.root / "jobs.json").write_text(json.dumps({"jobs": records}))
+        gh = self.root / "gh"
+        gh.write_text(r"""#!/usr/bin/env bash
+set -eu
+cd "$FIXTURE"
+if [[ $3 == repos/example/project/git/ref/heads/ci/green && ! -f published ]]; then
+  printf 'HTTP/2 404\r\n\r\n{}'
+  exit 1
+fi
+printf 'HTTP/2 200\r\n\r\n'
+case "$3" in
+  repos/example/project) echo '{"default_branch":"trunk"}' ;;
+  repos/example/project/git/ref/heads/*) printf '{"object":{"sha":"%s"}}' "$GITHUB_SHA" ;;
+  repos/example/project/contents/.github/ci-pipeline.json?ref="$GITHUB_SHA") cat .github/ci-pipeline.json ;;
+  repos/example/project/issues\?*) echo '[]' ;;
+  repos/example/project/actions/runs/123/attempts/1) cat run.json ;;
+  repos/example/project/actions/runs/123/attempts/1/jobs\?*) cat jobs.json ;;
+  repos/example/project/actions/workflows/main-ci.yml/runs\?*)
+    printf '{"workflow_runs":[%s]}' "$(cat run.json)" ;;
+  -X)
+    [[ "$*" == "api --include -X POST repos/example/project/git/refs -f ref=refs/heads/ci/green -f sha=$GITHUB_SHA" ]]
+    touch published
+    echo '{}' ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+""")
+        gh.chmod(0o755)
+        output = self.root / "output"
+        env = dict(
+            os.environ,
+            PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+            FIXTURE=str(self.root),
+            GOWORK="off",
+            GITHUB_REPOSITORY="example/project",
+            GITHUB_RUN_ID="123",
+            GITHUB_RUN_ATTEMPT="1",
+            GITHUB_SERVER_URL="https://github.com",
+            GITHUB_WORKFLOW_REF="example/project/.github/workflows/main-ci.yml@refs/heads/trunk",
+            GITHUB_OUTPUT=str(output),
+            GITHUB_EVENT_NAME="push",
+            GITHUB_SHA=sha,
+            GITHUB_REF="refs/heads/trunk",
+            CLASSIFY_RESULT="success",
+            CI_RESULTS=json.dumps({r["name"]: {"result": "success"} for r in records}),
+        )
+        self.call("bash", "-c", jobs["classify"]["steps"][-1]["run"], env=env)
+        self.assertIn("run_matrix=true", output.read_text().splitlines())
+        env["RUN_MATRIX"] = "true"
+        self.call("bash", "-c", jobs["report-status"]["steps"][-1]["run"], env=env)
+        self.assertTrue((self.root / "published").exists())
+        run.update(status="completed", conclusion="success")
+        records.append(dict(records[0], name="report-status"))
+        (self.root / "run.json").write_text(json.dumps(run))
+        (self.root / "jobs.json").write_text(json.dumps({"jobs": records}))
+        env.update(GITHUB_EVENT_NAME="merge_group", CI_GROUP_BASE=sha)
+        self.call("./scripts/main-ci-health.sh", "--guard", env=env)
+        self.call("./scripts/main-ci-health.sh", "--exact", sha, env=env)
+
     def test_eligibility(self):
         fake = self.root / "gh"
         fake.write_text(
@@ -306,134 +396,6 @@ class Profile(unittest.TestCase):
             self.assertEqual(lookup.exists(), visibility == "private")
             if decision == "retain current mode":
                 self.assertEqual(got["platform"], "eligible")
-
-
-class Health(unittest.TestCase):
-    def setUp(self):
-        main.repo, main.branch, main.lanes = "a/b", "main", {"main-test"}
-        self.run_data = dict(
-            id=3,
-            run_attempt=1,
-            head_sha=B,
-            status="completed",
-            conclusion="success",
-            event="push",
-            head_branch="main",
-            path=".github/workflows/main-ci.yml",
-            html_url="run",
-        )
-        self.jobs = [
-            dict(
-                name=n,
-                conclusion="success",
-                run_id=3,
-                run_attempt=1,
-                head_sha=B,
-                steps=[dict(name="Task", conclusion="success")],
-            )
-            for n in ["report", "main-test"]
-        ]
-        self.green, self.issues, self.writes = B, [], []
-
-        def api(path, method="GET", body=None):
-            if method != "GET":
-                self.writes.append((path, method, body))
-                if path.startswith("git/refs"):
-                    self.green = body["sha"]
-                elif body.get("state") == "closed":
-                    self.issues.clear()
-                else:
-                    self.issues = [dict(body, number=1, html_url="incident")]
-                return {}
-            if path.startswith("git/ref/"):
-                return {"object": {"sha": B}}
-            if path.startswith("git/matching"):
-                return [{"ref": "refs/" + main.GREEN, "object": {"sha": self.green}}]
-            if path.startswith("compare/"):
-                older, newer = path.split("/")[1].split("?")[0].split("...")
-                return {"status": "ahead" if older < newer else "behind"}
-            if path.startswith("issues?"):
-                return self.issues
-            if path.startswith("actions/workflows/"):
-                return {"workflow_runs": [self.run_data]}
-            if path.endswith("/3"):
-                return self.run_data
-            if "/jobs?" in path:
-                return dict(total_count=2, jobs=self.jobs)
-            raise AssertionError(path)
-
-        mock = patch.object(main, "api", api)
-        mock.start()
-        self.addCleanup(mock.stop)
-        env = patch.dict(
-            os.environ,
-            GITHUB_SHA=B,
-            GITHUB_EVENT_NAME="push",
-            GITHUB_REF="refs/heads/main",
-            GITHUB_WORKFLOW_REF="a/b/.github/workflows/main-ci.yml@refs/heads/main",
-            GITHUB_RUN_ID="3",
-            GITHUB_RUN_ATTEMPT="1",
-            CI_RESULTS='{"main-test":{"result":"success"}}',
-        )
-        env.start()
-        self.addCleanup(env.stop)
-
-    def test_verdicts(self):
-        self.assertEqual(main.health()["verdict"], "green")
-        self.jobs[1]["conclusion"] = "skipped"
-        self.assertEqual(main.health()["verdict"], "unknown")
-        self.run_data.update(conclusion="failure")
-        self.assertEqual(main.health()["verdict"], "red")
-        self.run_data.update(status="in_progress", conclusion=None)
-        self.green = A
-        self.assertEqual(main.health()["verdict"], "pending")
-        self.assertFalse(self.writes)
-
-    def test_failure_then_recovery(self):
-        self.green = A
-        with patch.dict(os.environ, CI_RESULTS='{"main-test":{"result":"failure"}}'):
-            with self.assertRaises(ValueError):
-                main.report()
-        self.assertEqual(self.green, A)
-        self.assertEqual(main.health()["verdict"], "red")
-        main.report()
-        self.assertFalse(self.issues)
-        self.assertEqual(self.green, B)
-        self.assertEqual(self.writes[1][2], {"sha": B, "force": False})
-
-    def test_exact(self):
-        self.assertTrue(main.exact(B, None)["qualified"])
-        with self.assertRaises(ValueError):
-            main.exact(A, None)
-        self.run_data.update(
-            event="workflow_dispatch",
-            path=".github/workflows/verify-ci.yml",
-            display_title="verify " + A + " main-test",
-        )
-        with self.assertRaises(ValueError):
-            main.exact(A, 3)
-        self.run_data.update(display_title="verify " + A + " all")
-        self.jobs[0]["name"] = "resolve"
-        self.assertTrue(main.exact(A, 3)["qualified"])
-        self.assertFalse(self.writes)
-
-    def test_stale(self):
-        self.green = C
-        self.assertEqual(main.report()["superseded"], B)
-        with patch.dict(os.environ, GITHUB_REF="refs/heads/topic"):
-            with self.assertRaises(ValueError):
-                main.report()
-        self.assertFalse(self.writes)
-
-    def test_guard(self):
-        with patch.dict(
-            os.environ, CI_GROUP_BASE=B, GITHUB_EVENT_NAME="merge_group", CI_MAIN_RECOVERY=f"{B}:{A}:{C}"
-        ):
-            with patch.object(subprocess, "check_output", return_value=C):
-                red = dict(verdict="red", incident={"failed_sha": A}, head=B)
-                self.assertTrue(main.guard(red))
-                red["incident"]["failed_sha"] = C
-                self.assertFalse(main.guard(red))
 
 
 if __name__ == "__main__":
