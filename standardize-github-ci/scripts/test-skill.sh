@@ -2264,7 +2264,7 @@ require_loop_rule 'use `Refs #N` rather than auto-closing keywords in `queue` an
 require_loop_rule 'Before launching `mq enqueue` (in `queue` mode) or `gh pr merge` (in `direct variant` mode), read the PR'\''s `closingIssuesReferences`'
 require_loop_rule '`escalate:` is a stable ambiguity — stop immediately and report to the owner without looping'
 require_loop_rule 'Retargeting a PR invalidates prior hosted CI evidence in every mode'
-require_loop_rule 'When `event=admitted` already published a `handle` for the current generation'
+require_loop_rule 'When `event=admitted` already published a `handle` for the operation (matched by `op` and `entry_id` across the verified generation chain)'
 require_loop_rule '- `refused`: definitive pre-admission `new-op` exit (`12`, `14`, or `15` — never `20` indeterminate)'
 require_loop_rule 'in `direct variant`, `mq evidence` requires a `ReadyForReviewEvent` strictly after the head became current'
 require_loop_rule '- `0` (`admitted`): read `handle` from `<file>`, read `.entry` from `mq status --attempt <handle>`'
