@@ -85,9 +85,10 @@ if type != "object" then "not a JSON object"
 else
   (.required_checks | if type == "array" then map(strings) else [] end) as $checks
   | (.job_env | if type == "object" then keys else [] end) as $job_env_keys
-  | keys_exactly(["version", "required_checks", "task_map", "check_integration_id", "placeholder_label",
+  | (del(.post_merge_health) | keys_exactly(["version", "required_checks", "task_map", "check_integration_id", "placeholder_label",
       "workflow_contract_run", "placeholder_sha256", "job_env", "lanes", "merge_queue", "queue_mode",
-      "direct_mode", "pull_request", "protections", "bypass_actors", "repository", "dormant_baseline"]; ""),
+      "direct_mode", "pull_request", "protections", "bypass_actors", "repository", "dormant_baseline"]; "")),
+  (if has("post_merge_health") then .post_merge_health | pinned("post_merge_health"; true) else empty end),
   (if .version == 1 then empty else "version: got \(.version | tojson), want 1" end),
   (.required_checks | names_list("required_checks")),
   (.task_map
@@ -123,16 +124,29 @@ else
         (to_entries[] | .key as $id | "lanes.\($id)" as $w | .value
           | if type != "object" then "\($w): want a mapping"
             else
-              (keys - ["runs_on", "timeout_minutes", "setup", "env"] | .[] | "\($w): unexpected key \(.)"),
+              (keys - ["runs_on", "timeout_minutes", "setup", "env", "independent"] | .[] | "\($w): unexpected key \(.)"),
               (["runs_on", "timeout_minutes", "setup"] - keys | .[] | "\($w): missing key \(.)"),
               (if has("runs_on") and (.runs_on | str | not) then "\($w).runs_on: want a runner label" else empty end),
               (if has("timeout_minutes") and (.timeout_minutes | posint | not)
                 then "\($w).timeout_minutes: want a positive integer" else empty end),
               (if has("setup") and ((.setup == "unix" or .setup == "windows") | not)
                 then "\($w).setup: got \(.setup | tojson), want \"unix\" or \"windows\"" else empty end),
+              (if has("independent") then
+                 if $id == "ci-required" or ($id | test("\\Aci-[a-z0-9-]+\\z") | not)
+                 then "\($w): route only additional ci- lanes"
+                 elif (.independent | type != "string" or (test("\\A[A-Za-z0-9_.*?/-]+( [A-Za-z0-9_.*?/-]+)*\\z") | not))
+                 then "\($w): want reviewed independent path patterns"
+                 elif (.env // {} | length) != 0 or ($job_env_keys | length) != 0
+                 then "\($w): no inherited or lane env on routed jobs" else empty end
+               else empty end),
               (if has("env") then .env | envmap("\($w).env"; $job_env_keys) else empty end)
             end)
       end),
+  (if (.lanes | type) == "object" and any(.lanes[]; type == "object" and has("independent"))
+    then if (.lanes["ci-required"].setup != "unix") then "routing needs a Unix ci-required runner"
+         elif ([.placeholder_label, (.lanes[] | .runs_on)] | any(type != "string" or (test("\\A[A-Za-z0-9._-]+\\z")|not)))
+         then "routing needs literal runner labels" else empty end
+    else empty end),
   (.merge_queue
     | if type != "object" then "merge_queue: want a mapping"
       else

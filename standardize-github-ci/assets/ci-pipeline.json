@@ -1,0 +1,7 @@
+{
+  "branch": "main",
+  "required": {
+    "ci-required": {"runs_on": "ubuntu-latest", "timeout_minutes": 15},
+    "ci-macos": {"runs_on": "macos-latest", "timeout_minutes": 30, "independent": "README.md docs/guides/*.md LICENSE"}
+  }
+}

@@ -459,20 +459,24 @@ def step_problems($id; $want; $got):
         | cmp($want[$m.w]; $got[$m.g]; ""; $d["\($id)#\($m.g)"]) | "step \($wl[$m.w]): \(.)")
   end;
 def job_problems($id; $lane; $job):
+  ({steps: want_steps($id; $lane),
+    "runs-on": "${{ (\(P)) && '\($p.placeholder_label)' || '\($lane.runs_on)' }}"}
+    | route_job($p; $id)) as $routed |
   (if ($job | type) != "object" then "got \($job | tojson), want a mapping"
    else
-     ($job | keys - ["if", "runs-on", "timeout-minutes", "env", "steps", "name"] | .[] | "\(.) not allowed"),
+     ($job | keys - ["if", "timeout-minutes", "env", "name"] - ($routed | keys) | .[] | "\(.) not allowed"),
      (["if", "runs-on", "timeout-minutes", "env", "steps"] - ($job | keys) | .[] | "missing \(.)"),
+     (["needs", "outputs"][] as $k | select($routed | has($k)) | cmp($routed[$k]; $job[$k]; $k; null)),
      (if ($job | has("name")) and $job.name != $id then "name: got \($job.name | tojson), want \($id | tojson)" else empty end),
      (if $job | has("if") then cmp(JOB_GUARD; $job.if; "if"; null) else empty end),
      (if $job | has("runs-on")
-      then cmp("${{ (\(P)) && '\($p.placeholder_label)' || '\($lane.runs_on)' }}"; $job["runs-on"]; "runs-on"; null)
+      then cmp($routed["runs-on"]; $job["runs-on"]; "runs-on"; null)
       else empty end),
      (if $job | has("timeout-minutes") then cmp($lane.timeout_minutes; $job["timeout-minutes"]; "timeout-minutes"; null) else empty end),
      (if $job | has("env")
       then cmp({CI_BASE_SHA: "${{ github.event.merge_group.base_sha }}"} + $p.job_env + ($lane.env // {}); $job.env; "env"; null)
       else empty end),
-     (if $job | has("steps") then step_problems($id; want_steps($id; $lane); $job.steps) else empty end)
+     (if $job | has("steps") then step_problems($id; $routed.steps; $job.steps) else empty end)
    end) | "job \($id): \(.)";
 # Lanes share one pinned checkout and toolchain setup: the first lane in policy order
 # that has a step sets it for the others.
@@ -482,7 +486,7 @@ def setup_consistency($jobs):
       | map(select(slabel == $l)) | .[0] | select(. != null) | {id: $id, step: .}] as $found
   | select(($found | length) > 1)
   | $found[0] as $first
-  | $found[1:][] | select(.step != $first.step) | "job \(.id): step \($l) differs from job \($first.id)";
+  | $found[1:][] | select((.step | del(.if)) != ($first.step | del(.if))) | "job \(.id): step \($l) differs from job \($first.id)";
 def policy_problems:
   (if ($p.required_checks | index("ci-required")) == null then "policy: required_checks lacks ci-required" else empty end),
   (if $p.task_map["ci-required"] != "task ci"
@@ -505,7 +509,7 @@ def workflow_problems:
    else empty end),
   (if has("concurrency") then cmp({group: CONCURRENCY, "cancel-in-progress": true}; .concurrency; "concurrency"; null) | "workflow: \(.)"
    else empty end),
-  (if has("permissions") then cmp({contents: "read"}; .permissions; "permissions"; null) | "workflow: \(.)" else empty end),
+  (if has("permissions") then cmp((if $p.post_merge_health then {contents:"read",actions:"read",issues:"read"} else {contents:"read"} end); .permissions; "permissions"; null) | "workflow: \(.)" else empty end),
   (if has("jobs") then
      .jobs as $jobs
      | if ($jobs | type) != "object" then "workflow: jobs: want a mapping"
@@ -611,7 +615,14 @@ cmd_shape() {
       | select((.value | type) == "object" and (.value.uses | type) != "string" and .value.name == "Placeholder"
         and (.value.run | type) == "string") | "\($j)\t\(.key)"' "$tmp/wf.json")
     jq -Rn '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' <"$tmp/digests" >"$tmp/digests.json"
-    jq -r --slurpfile p "$policy" --slurpfile d "$tmp/digests.json" "$MQ_SHAPE_JQ" "$tmp/wf.json" >>"$tmp/out" ||
+    # shellcheck disable=SC2016 # These variables belong to jq.
+    local routing='def route_job($p; $id): .;'
+    # Legacy workflows have no Task range. A managed workflow pins every Task.
+    if jq -e '.post_merge_health or any(.lanes[]; has("independent"))' "$policy" >/dev/null ||
+       jq -e 'any(.jobs[]? | objects | .steps[]? | objects | select(.name=="Task") | .env | objects; has("CI_HEAD_SHA"))' "$tmp/wf.json" >/dev/null; then
+      routing='include "routing";'
+    fi
+    jq -L "${MQ_CIQ_POLICY%/*}" -r --slurpfile p "$policy" --slurpfile d "$tmp/digests.json" "$routing $MQ_SHAPE_JQ" "$tmp/wf.json" >>"$tmp/out" ||
       { rm -rf "$tmp"; die 2 "shape: cannot check $wf"; }
   else
     printf 'workflow: cannot parse as YAML\n' >>"$tmp/out"
@@ -1559,13 +1570,15 @@ def step($j; $n; $want):
      elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
      else $m[0] as $j
        | step($j; "Task"; "success"), step($j; "Placeholder"; "skipped"),
+         (if $event == "merge_group" and $health
+          then step($j; "Trunk health before"; "success"), step($j; "Trunk health after"; "success") else empty end),
          (if $event == "merge_group" and $c == "ci-required"
           then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success") else empty end)
      end)]
 | (map(select(startswith("pending "))) + map(select(startswith("pending ") | not)))[]
 JQ
 
-# ev_jobs <checks-json or null>: step 4; with null only completeness is judged.
+# ev_jobs <checks-json or null> <executed-policy-path or empty>: step 4; with null only completeness is judged.
 ev_jobs() {
   local body line
   gh_paginate body .jobs "repos/$mq_repo/actions/runs/$ev_id/attempts/$ev_attempt/jobs"
@@ -1577,7 +1590,11 @@ ev_jobs() {
     "$ev_tmp/jobs.json" >/dev/null 2>&1 || ev_stop jobs-malformed
   [ "$(jq length "$ev_tmp/jobs.json")" != 0 ] || ev_pending "jobs not yet published"
   # Into a file first: a predicate that fails must never read as no findings.
-  jq -r --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
+  local health=false
+  if [ -n "$2" ]; then
+    health=$(jq -c '.post_merge_health == true' "$2") || die 2 "evidence: cannot read executed health policy"
+  fi
+  jq -r --argjson health "$health" --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
     >"$ev_tmp/jobs.findings" || die 2 "evidence: internal error: the jobs predicate failed"
   while IFS= read -r line; do
     case $line in
@@ -1683,7 +1700,7 @@ cmd_evidence() {
   if [ -n "$base_pol" ]; then
     checks=$(jq -c .required_checks "$base_pol") || die 2 "evidence: internal error: cannot read required_checks"
   fi
-  ev_jobs "$checks"
+  ev_jobs "$checks" "$head_pol"
 
   # Step 5: the workflow at the executed revision.
   if [ ! -f "$ev_tmp/head/wf/ci.yml" ]; then

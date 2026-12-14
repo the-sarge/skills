@@ -1,0 +1,10 @@
+{
+  "branch": "main",
+  "go": "1.27.5",
+  "required": "policy",
+  "async": {
+    "main-race": {"runs_on": "ubuntu-latest", "timeout_minutes": 45},
+    "main-macos": {"runs_on": "macos-latest", "timeout_minutes": 45},
+    "main-windows": {"runs_on": "windows-latest", "timeout_minutes": 45}
+  }
+}

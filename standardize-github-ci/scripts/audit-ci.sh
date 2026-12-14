@@ -291,6 +291,27 @@ if test "$variant" -eq 1; then
   fi
 fi
 
+# Compare only with the trusted renderer. Never invoke a target script or Taskfile.
+managed=0
+pipeline="$repo_root/.github/ci-pipeline.json"
+async_lanes=""
+if [ -e "$pipeline" ] || [ -L "$pipeline" ]; then
+  require_command python3
+  if [ -L "$pipeline" ] || [ ! -f "$pipeline" ]; then
+    deviate CI-PIPELINE 'expected a regular ci-pipeline.json'
+  elif plan_check="$(python3 "$skill_dir/scripts/render-pipeline.py" "$repo_root" 2>&1)"; then
+    printf '%s\n\n' 'Managed pipeline files match the selected profile.'
+    if jq -e 'has("required")' "$pipeline" >/dev/null; then managed=1; fi
+    async_lanes="$(jq -r '(.async // {}) | keys[]' "$pipeline")"
+  else
+    deviate CI-PIPELINE "$plan_check"
+  fi
+elif [ -n "$policy_file" ] && jq -e '.post_merge_health or any(.lanes[]; has("independent"))' "$policy_file" >/dev/null; then
+  deviate CI-PIPELINE 'routing and health extensions require .github/ci-pipeline.json and matching generated helpers'
+elif [ -f "$repo_root/.github/workflows/main-ci.yml" ] && grep -Eq 'python3 scripts/ci-main[.]py report|go -C scripts/main-ci run [.] status' "$repo_root/.github/workflows/main-ci.yml"; then
+  deviate CI-PIPELINE 'generated reporting requires .github/ci-pipeline.json'
+fi
+
 # --- required workflow
 # Every check below tolerates a malformed workflow: `.jobs`, each job body, and
 # each step list are normalized to the expected type before they are inspected,
@@ -396,7 +417,9 @@ else
         esac
       done <<< "$needs_list"
       if jj '(.if // "" | tostring) | test("(always|failure|cancelled|success)[[:space:]]*\\("; "i")'; then needs_ok=false; fi
-      if test "$needs_ok" = true; then
+      if test "$needs_ok" = true && test "$managed" -eq 1; then
+        : # Generated routing is inventoried separately below.
+      elif test "$needs_ok" = true; then
         needs_edges="${needs_edges:+$needs_edges; }\`$job\` needs $(printf '%s\n' "$needs_list" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')"
       else
         deviate CI-NEEDS "ci.yml: job $job may declare needs only as the destination ci-<lane> of a cross-runner artifact exchange: every target must be a different ci-* job in ci.yml, ci-required never depends on other jobs, and the job's if must not call any status function (always(), failure(), cancelled(), success())"
@@ -416,8 +439,11 @@ else
     fi
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
-    printf '%s' "$stepsjson" | jq -e --arg t "$target" '[.[] | select(type=="object" and has("run")) | .run] == [$t]' >/dev/null 2>&1 \
-      || deviate CI-TARGET "ci.yml: job $job must run exactly one step: $target"
+    # Managed steps were compared in full, including guards and routing.
+    if test "$managed" -eq 0; then
+      printf '%s' "$stepsjson" | jq -e --arg t "$target" '[.[] | select(type=="object" and has("run")) | .run] == [$t]' >/dev/null 2>&1 \
+        || deviate CI-TARGET "ci.yml: job $job must run exactly one step: $target"
+    fi
     js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@"))) | ((.with? // {}) | if type=="object" then .["fetch-depth"] else null end)] | length > 0 and all(. == 0)' \
       || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out with fetch-depth: 0"
   done <<< "$job_names"
@@ -431,6 +457,18 @@ else
 
   printf -- '- Required jobs: %s\n' "${required_jobs:-none}"
   printf -- '- Artifact-exchange edges: %s\n' "${needs_edges:-none}"
+  if [ "$managed" -eq 1 ]; then
+    if [ "$variant" -eq 1 ]; then
+      routing_profile="$policy_file"
+    else
+      routing_profile="$pipeline"
+    fi
+    jq -r '
+      (.lanes // .required) as $lanes | $lanes | to_entries[]
+      | select(.value.independent)
+      | "- Routed job `\(.key)` needs `ci-required`. Independent paths `\(.value.independent)` use `\($lanes["ci-required"].runs_on)`. Native runner `\(.value.runs_on)`."
+    ' "$routing_profile"
+  fi
   printf -- '- Runners:\n'
   printf '%s' "$wf" | jq -r '(.jobs? // {} | if type=="object" then . else {} end) | to_entries[] | "  - `\(.key)` = `\((.value | if type=="object" then .["runs-on"] else null end) | tostring)`"' 2>/dev/null || true
   printf '\n'
@@ -566,14 +604,33 @@ else
       ci-*) has_task "$job" || deviate TASK-LANE-MISSING "$(basename "$taskfile"): task $job is required by job $job" ;;
     esac
   done <<< "${job_names:-}"
+  while IFS= read -r job; do
+    test -n "$job" || continue
+    has_task "$job" || deviate TASK-LANE-MISSING "missing post-merge task $job"
+  done <<< "$async_lanes"
 fi
 if test -x "$repo_root/scripts/ci-classify.sh"; then
   printf -- '- `scripts/ci-classify.sh`: present\n'
+  if ! cmp -s "$repo_root/scripts/ci-classify.sh" "$skill_dir/assets/ci-classify.sh"; then
+    deviate CLASSIFY-DRIFT 'review and synchronize scripts/ci-classify.sh with the current skill asset before relying on routing'
+  fi
 else
   printf -- '- `scripts/ci-classify.sh`: missing\n'
   deviate CLASSIFY-MISSING 'scripts/ci-classify.sh: missing or not executable; copy the skill asset assets/ci-classify.sh to scripts/ci-classify.sh and chmod +x it'
 fi
 printf '\n'
+
+# Keep this read-only. Taskfile variables are inventory, never proof of which
+# commands run. Never execute an audited checkout to discover its routing.
+printf '## Validation cost (advisory)\n\n'
+printf '%s\n' '- Every applicable job above acquires its runner before Taskfile selection. Check waits and no-op lanes separately.'
+if test -n "$taskfile"; then
+  yq -o=json -I=0 '.vars // {}' "$taskfile" 2>/dev/null | jq -r '
+    objects | to_entries[] | select(.key | test("^CI_.*_GLOBS$"))
+    | "- Declared `\(.key)` = `\(.value | if type=="string" then tojson else "dynamic" end)`"
+  ' 2>/dev/null || printf '%s\n' '- Could not inventory Taskfile glob variables.'
+fi
+printf '%s\n\n' '- Timing unmeasured. Compare representative attempts with `scripts/ci-timing.sh OWNER/REPO RUN_ID ATTEMPT` in the skill.'
 
 # --- default-branch rules
 # Fails closed: a configured rules source that cannot be read, is empty, or is
@@ -756,6 +813,10 @@ if test -n "$other_single_branch_pushes"; then
       fi
     done <<< "$other_single_branch_pushes"
   fi
+fi
+
+if [ -n "$default_branch" ] && [ -f "$pipeline" ] && [ ! -L "$pipeline" ]; then
+  jq -e --arg b "$default_branch" '.branch == $b' "$pipeline" >/dev/null || deviate CI-PIPELINE 'pipeline branch must match the actual default branch'
 fi
 
 # --- deviations
