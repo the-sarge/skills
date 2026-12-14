@@ -2021,7 +2021,8 @@ reject_retired_wording \
   -e 'repeat every gate required by the repository protocol'
 
 # --- post-merge CI health signal (opt-in)
-# A non-required default-branch push workflow calling purpose-named targets conforms.
+# A non-required default-branch push workflow calling purpose-named targets conforms
+# under both the direct standard and the merge-queue variant.
 postmerge="$tmp/postmerge-main-ci"
 make_conformant_repo "$postmerge"
 cat > "$postmerge/.github/workflows/main-ci.yml" <<'YAML'
@@ -2046,28 +2047,45 @@ jobs:
 YAML
 git -C "$postmerge" add .github/workflows/main-ci.yml && git -C "$postmerge" commit -qm main-ci
 run_audit "$postmerge"; out="$audit_out"
-test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant:
+test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant (direct):
 $out"
 
-require_loop_rule 'any declared post-merge CI health query and automated-incident OmniFocus exclusion'
+postmerge_mq="$tmp/postmerge-main-ci-variant"
+make_variant_repo "$postmerge_mq" "$filled_wf" "$filled_policy"
+cp "$postmerge/.github/workflows/main-ci.yml" "$postmerge_mq/.github/workflows/main-ci.yml"
+git -C "$postmerge_mq" add .github/workflows/main-ci.yml && git -C "$postmerge_mq" commit -qm main-ci
+run_audit "$postmerge_mq"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant (merge-queue variant):
+$out"
+
+require_loop_rule 'any declared post-merge CI health query, verified base ref, and automated-incident OmniFocus exclusion'
+require_loop_rule 'check it per [post-merge CI health](#post-merge-ci-health-opt-in), then merge that exact head'
+require_loop_rule 'check any declared [post-merge CI health](#post-merge-ci-health-opt-in), and merge with `gh pr merge --squash --match-head-commit <head>`'
 require_loop_rule '### Post-merge CI health (opt-in)'
 require_loop_rule 'this contract applies independently of merge mode. Repositories that declare no post-merge CI health query skip it with no behavior change.'
+require_loop_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
+require_loop_rule 'run the health query immediately before merging, keeping existing serialized merge turns and exact-head recertification rules unchanged.'
 require_loop_rule 'never introduce serialized local certification or recertification merely because another queued change landed first'
 require_loop_rule 'queue-mode integration owns enforcing red-trunk behavior and recovery for already-enqueued entries'
-rg -Fq 'strictly for repository-declared post-merge validation on the default branch' "$policy" \
-  || fail 'ci-policy.md: default-branch push exception must be narrowly scoped to post-merge validation'
-rg -Fq 'strictly for repository-declared post-merge validation on the default branch' "$migration" \
-  || fail 'migration.md: default-branch push exception must be narrowly scoped to post-merge validation'
+require_loop_rule 'omit those automated incident issues from OmniFocus mirroring (both orchestrated and standalone); ordinary follow-up issues created from them retain normal OmniFocus updates.'
+rg -Fq 'They may use `schedule`, `push: tags`, `workflow_dispatch`, or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`.' "$policy" \
+  || fail 'ci-policy.md: must permit default-branch push strictly for repository-declared post-merge validation'
+rg -Fq 'check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) before admission; then admit the certified head with `mq enqueue`' "$policy" \
+  || fail 'ci-policy.md: authoritative queue path must check declared post-merge CI health before mq enqueue'
+rg -Fq 'or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`' "$migration" \
+  || fail 'migration.md: must permit default-branch push strictly for repository-declared post-merge validation'
 orchestrate_skill="$repo_root/orchestrate-architecture-program/SKILL.md"
 orchestrate_workers="$repo_root/orchestrate-architecture-program/WORKERS.md"
-rg -Fq 'apply [post-merge CI health](../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) independently of merge mode' "$orchestrate_skill" \
-  || fail 'orchestrate-architecture-program/SKILL.md: must apply post-merge CI health independently of merge mode'
+rg -Fq '[post-merge CI health](../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in)' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: must link post-merge CI health'
 rg -Fq 'scoped narrowly to automatically managed CI incident issues' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: OmniFocus exclusion must be narrowly scoped to automated CI incident issues'
-rg -Fq 'report post-merge verification as pending' "$orchestrate_skill" \
-  || fail 'orchestrate-architecture-program/SKILL.md: completion must distinguish pending post-merge verification'
+rg -Fq 'claim full post-merge verification complete only when the query returns `green` covering the program'\''s final merged commit' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: completion must require green covering final commit and separate red/unknown from pending'
 rg -Fq 'any declared post-merge CI health query and verified base ref' "$orchestrate_workers" \
-  || fail 'orchestrate-architecture-program/WORKERS.md: assignment must carry declared post-merge CI health query'
+  || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate health query and verified base ref'
+rg -Fq 'any declared automated-incident OmniFocus exclusion' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate narrow OmniFocus exclusion'
 
 # New test sections belong above this line, under their own `# ---` marker;
 # nothing may follow `completed=1` but the success line.

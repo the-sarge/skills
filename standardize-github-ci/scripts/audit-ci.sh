@@ -459,7 +459,7 @@ if test -d "$workflow_dir"; then
     triggers="$(printf '%s' "$owf" | jq -r '.on | if type=="string" then . elif type=="array" then join(", ") elif type=="object" then (keys|join(", ")) else "none" end' 2>/dev/null)" || triggers=''
     printf -- '- `%s`: triggers `%s`\n' "$base_name" "${triggers:-none}"
     if printf '%s' "$owf" | jq -e '.on | if type=="string" then (.=="pull_request" or .=="pull_request_target") elif type=="array" then (index("pull_request")!=null or index("pull_request_target")!=null) elif type=="object" then (has("pull_request") or has("pull_request_target")) else false end' >/dev/null 2>&1; then
-      deviate WF-PR-TRIGGER "$rel: only ci.yml may use pull_request or pull_request_target; move this workflow to schedule, push tags, or workflow_dispatch"
+      deviate WF-PR-TRIGGER "$rel: only ci.yml may use pull_request or pull_request_target; move this workflow to schedule, push tags, workflow_dispatch, or default-branch push for repository-declared post-merge validation"
     fi
     # `task ci` / `task ci-<lane>` are the PR merge gate: they classify against a PR merge base (absent on a tag or
     # schedule) and are deliberately the fast path. A non-required workflow must call a purpose-named target instead
