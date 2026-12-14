@@ -83,7 +83,7 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 ## Workflow skills
 
-`planit` plans standalone work and drives it to merge. `preflight-code-review` is the parallel read-only preparation pass (with conditional Test Reliability review) that `planit` and `implement-architecture-slice` run before the first RAS review.
+`planit` plans standalone work and drives it to merge. `preflight-code-review` is the preparation pass with parallel read-only reviewers (including conditional Test Reliability) that `planit` and `implement-architecture-slice` run before the first RAS review.
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.

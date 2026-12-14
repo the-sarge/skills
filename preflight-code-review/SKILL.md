@@ -1,6 +1,6 @@
 ---
 name: preflight-code-review
-description: Preflight a pinned diff with parallel read-only reviewers before RAS review, adding Test Reliability when test evidence can change. Use when planit or implement-architecture-slice runs its code-review preparation pass. For an ad hoc review of a branch or PR, use code-review.
+description: Preflight a pinned diff with parallel read-only reviewers before RAS review. Use when planit or implement-architecture-slice runs its code-review preparation pass. For an ad hoc review of a branch or PR, use code-review.
 ---
 
 # Preflight code review
