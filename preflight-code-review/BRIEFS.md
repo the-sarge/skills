@@ -72,9 +72,9 @@ For every affected test, fixture, helper, execution setting, and dependent untou
 - **Negative observations:** asserting that something did not happen (an absent event, unchanged counter, or uncalled hook) without establishing that the observation window covered the legal execution path, producing a misleading pass.
 - **Resource identity and dependent fixtures:** changes to IDs, paths, keys, ports, addresses, schemas, or defaults that break or silently decouple an untouched test or fixture.
 
-Preserve every product assertion when the product violates it: report only verdicts that misfire under legal product behaviour, never weakening a valid product assertion to hide a product bug.
+Preserve every product assertion when the product violates it: for test-verdict findings, report only verdicts that misfire under legal product behaviour, never weakening a valid product assertion to hide a product bug.
 
-The review is complete when every affected test surface and dependent untouched fixture has been traced for legal-ordering failures, hangs, misleading passes, and hidden first errors. Report each finding using the rules below with its specific premise, location, legal ordering, and consequence; drop any concern you cannot tie to a legal execution path.
+The review is complete when every affected test surface and dependent untouched fixture has been traced for legal-ordering failures, hangs, misleading passes, and hidden first errors. Report each test-verdict finding using the rules below with its specific premise, location, legal ordering, and consequence, dropping any test-verdict concern you cannot tie to a legal execution path. Preserve unresolved material authority conflicts between governing sources rather than dropping them: cite both governing sources and the unresolved premise in the same format so the implementer can route the conflict through the existing decision path.
 
 ## Rules for every reviewer
 
