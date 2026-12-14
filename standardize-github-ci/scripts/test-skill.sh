@@ -2247,23 +2247,39 @@ for heading in '## Validation timing' '### Validation ownership' '### Merge path
 done
 require_loop_rule '<!-- mq-op:v1 op=<uuid> -->'
 require_loop_rule 'never publish them in GitHub PR comments, and never publish review-tool or RAS state in GitHub'
-require_loop_rule 'designated successor'
+require_loop_rule 'opaque designation (`designation_id` or `successor_token_sha256`)'
 require_loop_rule 'fails closed (`escalate`) and starts zero watchers; lease expiry or silence alone is never proof of termination'
-require_loop_rule 'prerequisite for queue activation'
+require_loop_rule 'activating queue mode on a repository with a declared post-merge CI health query requires helper support'
 require_loop_rule 'If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands'
 require_loop_rule 'use `Refs #N` rather than auto-closing keywords in `queue` and `direct variant` modes'
-rg -Fq '../_shared/REVIEW-LOOP.md#merge-path' "$repo_root/planit/SKILL.md" \
-  || fail 'planit/SKILL.md: must link _shared/REVIEW-LOOP.md#merge-path'
+require_loop_rule 'Before launching `mq enqueue` (in `queue` mode) or `gh pr merge` (in `direct variant` mode), read the PR'\''s `closingIssuesReferences`'
+require_loop_rule '`escalate:` is a stable ambiguity — stop immediately and report to the owner without looping'
+require_loop_rule 'in `direct variant`, `mq evidence` requires a `ReadyForReviewEvent` strictly after the head became current'
+require_loop_rule '- `0` (`admitted`): read `handle` from `<file>`, read `.entry` from `mq status --attempt <handle>`'
+require_loop_rule 'if `detail` starts with `mode hold:`, stop immediately with zero mutations per [Merge path](#merge-path)'
+require_loop_rule 'if `detail` is `re-ready` or `not-ready`, convert to draft (`gh pr ready --undo`), mark ready (`gh pr ready`), and use a fresh `--op`'
+require_loop_rule 'If `<wait-file>` is missing or stale (for example, `mq wait` exited `20` refusing a duplicate lock without writing `--result`'
+require_loop_rule 'Only the watcher that actually held ownership and wrote its own result file may append a positive-release event'
+require_loop_rule 'read `group_base` and `run_url` from `mq status --attempt <handle>`'
+require_loop_rule 'Source `assessed_base` from `mq status --attempt <handle>` when locally present, or from the PR'\''s portable `<!-- mq-op:v1 op=<uuid> -->` comment'
+if rg -Fq 'pre-Task-10' "$review_loop"; then
+  fail '_shared/REVIEW-LOOP.md: runtime protocol must not embed rollout milestone names like pre-Task-10'
+fi
+for caller in "$repo_root/planit/SKILL.md" "$slice_skill" "$repo_root/loop-review-merge/SKILL.md"; do
+  rg -Fq '../_shared/REVIEW-LOOP.md#merge-path' "$caller" \
+    || fail "$caller: must link _shared/REVIEW-LOOP.md#merge-path"
+  rg -Fq '../_shared/REVIEW-LOOP.md#closure-receipt' "$caller" \
+    || fail "$caller: must link _shared/REVIEW-LOOP.md#closure-receipt"
+  if rg -Fq 'gh pr merge' "$caller"; then
+    fail "$caller: must delegate merge commands to _shared/REVIEW-LOOP.md#merge-path instead of restating gh pr merge"
+  fi
+done
 rg -Fq '../_shared/REVIEW-LOOP.md#validation-timing' "$repo_root/planit/SKILL.md" \
   || fail 'planit/SKILL.md: must preserve validation-timing link'
-rg -Fq '../_shared/REVIEW-LOOP.md#merge-path' "$slice_skill" \
-  || fail 'implement-architecture-slice/SKILL.md: must link _shared/REVIEW-LOOP.md#merge-path'
 rg -Fq '../_shared/REVIEW-LOOP.md#validation-timing' "$slice_skill" \
   || fail 'implement-architecture-slice/SKILL.md: must preserve validation-timing link'
-rg -Fq '../_shared/REVIEW-LOOP.md#closure-receipt' "$slice_skill" \
-  || fail 'implement-architecture-slice/SKILL.md: must link _shared/REVIEW-LOOP.md#closure-receipt'
-rg -Fq '../_shared/REVIEW-LOOP.md#merge-path' "$repo_root/loop-review-merge/SKILL.md" \
-  || fail 'loop-review-merge/SKILL.md: must link _shared/REVIEW-LOOP.md#merge-path'
+rg -Fq 'On `merged-unverified`, `indeterminate`, or a `hold:` line, stop with child issues and frontiers untouched' "$slice_skill" \
+  || fail 'implement-architecture-slice/SKILL.md: must stop with child issues and frontiers untouched on merged-unverified'
 rg -Fq "the review loop's merge path for the repository's mode" "$repo_root/architecture-handoff/SKILL.md" \
   || fail 'architecture-handoff/SKILL.md: Operating Discipline must name the mode-aware merge path'
 rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_skill" \
