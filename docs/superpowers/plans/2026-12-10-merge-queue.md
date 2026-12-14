@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Each PR below also follows `planit`'s review loop (`_shared/REVIEW-LOOP.md`) before it merges; this plan is its approved plan.
 
-**Goal:** Replace GridCast's merge-turn token with GitHub's merge queue, driven by a shared `mq` helper that any local agent can use, with a switch Josh controls and a qualified, canary-gated cutover.
+**Goal:** Replace GridCast's harness-specific merge-turn coordination (Marge) with GitHub's native merge queue as the authoritative repository-wide merge coordinator, driven by a shared `mq` helper that any local agent across Codex, Claude Code, Antigravity, and future harnesses can use without inter-session messaging or human message relay, with a switch Josh controls and a qualified, canary-gated cutover.
 
 **Architecture:** A bash helper (`_shared/scripts/mq`) owns workflow shape checking, mode discovery, admission, attempt tracking and run evidence; the canonical in-run CI scripts live beside it in `_shared/ci-queue/`. The review loop and the skills that restate it branch on `mq mode`. GridCast's `ci.yml` gains a `merge_group` path and placeholder PR checks; inside every queue run `ci-required` runs GridCast's Go workflow validator and a live-policy check as pinned steps. GridCast installs the variant dormant (policy stored as `.github/merge-queue.pending.json`) and activates it by renaming that file inside the cutover hold. Rollout: GitHub-behaviour probe, five PRs, GARM qualification, then Josh's cutover with one canary.
 
@@ -14,7 +14,7 @@
 
 - Repositories: `the-sarge/skills`, `the-sarge/dotfiles`, `GridCastIO/gridcast`. One feature branch and worktree per PR under `/Volumes/worktrees/<slug>/<repo>`; never commit to `main`.
 - This plan, the design and the dispositions merge first, as one docs PR (`claude/merge-queue-design`), after this plan's review loop. Phase 0 and Phase 6 results each land as their own docs PR before the first task that consumes them.
-- Required check names (exact): `ci-required`, `ci-native-linux-arm64`, `ci-native-macos-arm64`, `ci-native-windows`, `ci-desktop-web`, `ci-desktop-macos`, `ci-desktop-windows`. Task mapping: `ci-required` runs `task ci`; every other job runs `task <job-name>`.
+- Required check names (exact): originally the seven pre-merge jobs (`ci-required`, `ci-native-linux-arm64`, `ci-native-macos-arm64`, `ci-native-windows`, `ci-desktop-web`, `ci-desktop-macos`, `ci-desktop-windows`, with `ci-required` running `task ci` and every other job running `task <job-name>`); following GridCast's 2026-12-14 Phase 4 cutover (GridCast PR #2826), GridCast's required pre-merge check is `ci-required` (`task ci` → `task check-fast`) while comprehensive seven-lane validation runs asynchronously post-merge in `main-ci.yml` (see [Phase 6 Architectural Objective & Cross-Harness Acceptance Criteria](#phase-6-architectural-objective--cross-harness-acceptance-criteria-2026-12-14)).
 - Placeholder predicate (verbatim everywhere): `github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on'`.
 - Queue rule values: squash, `ALLGREEN`, `max_entries_to_build` 1, `min_entries_to_merge` 1, `max_entries_to_merge` 1, `min_entries_to_merge_wait_minutes` 0, `check_response_timeout_minutes` 180. Actions source: integration ID `15368`.
 - Watcher interval 120 seconds; error backoff capped at 600 seconds; 30 minutes without a successful read ends a wait as `indeterminate`.
@@ -23,6 +23,25 @@
 - Scripts run on macOS bash 3.2 and Linux; tests use the sequenced fake `gh` and fake clock (Task 1), no network, no wall-clock waits.
 - Markdown: one physical line per paragraph. Skill text follows the `writing-for-agents` skill.
 - No new approval gates; no verifier gate before the queue (Josh, 2026-12-10).
+
+## Phase 6 Architectural Objective & Cross-Harness Acceptance Criteria (2026-12-14)
+
+Clarified by Josh on 2026-12-14 after GridCast's Phase 4 fast-gate cutover (GridCast PR #2824, PR #2826, and `the-sarge/skills` PR #79): Marge's primary limitation is that its coordination channel is harness-specific. Independent agents operating in Codex, Claude Code, Antigravity, and future harnesses must be able to land changes in the same repository without communicating with each other or requiring Josh to relay merge requests.
+
+Native GitHub merge queue adoption and Marge retirement are therefore **architectural objectives independent of observed Phase 5 throughput**. Phase 5 observations (fast-gate duration, coalescing, `minimax` runner contention, red-trunk recovery, and merge turnaround/throughput) inform queue configuration, integration concurrency, runner capacity, and red-trunk recovery policy rather than whether to adopt the queue.
+
+**Interaction with GridCast's two-tier CI architecture:** Under GridCast's Phase 4 split, pre-merge `ci.yml` runs only the fast `ci-required` gate (~3 minutes) while `.github/workflows/main-ci.yml` runs the seven comprehensive lanes (`main-race`, three native platform lanes, and three desktop lanes) asynchronously after merge with coalescing and `./scripts/main-ci-health.sh`. Phase 6 adopts the merge-queue variant for GridCast's fast `merge_group` gate (`ci-required`, keeping single-entry sequential integration initially unless Phase 5 measurements warrant speculative concurrency), preserves asynchronous post-merge `main-ci.yml`, and enforces red-trunk recovery for already-enqueued entries and authorized fixes or reverts (per `_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in`).
+
+**Mandatory Phase 6 cross-harness acceptance criteria:**
+
+1. **GitHub is the authoritative repository-wide merge coordinator.**
+2. **No harness-local coordinator or inter-session messaging is required for normal queue admission, observation, or completion.**
+3. **Standalone workers and orchestrator-managed workers use the same merge protocol.**
+4. **Verify that Codex, Claude Code, and Antigravity actually load the appropriate shared instructions and skills.**
+5. **Demonstrate concurrent submissions from independent harnesses, including successful landing and reconciliation without human message relay.**
+6. **Preserve the existing direct-mode fallback for rollback.**
+
+**Authorization boundary:** Incorporating this objective and acceptance criteria into the plan governs future Phase 6 execution (PRs 3–5, qualification, and cutover) without authorizing Phase 6 implementation or production activation, which remain separately authorized.
 
 ## Owner actions
 
@@ -323,7 +342,7 @@ Branch `claude/mq-review-loop`. Depends on PR 1. Use `writing-for-agents` for ev
 - [ ] **Step 1: Write the execution traces** as a checklist in the PR description: (a) queue-mode slice from Step 3 to Step 5 with distinct feature and landed SHAs; (b) the same slice killed after `mq enqueue` wrote `sending`, resumed by another worker on another host from coordinator state; (c) standalone `planit` PR in a personal repository (plain direct, no turn, no `yq`); (d) GridCast fallback merge in `direct variant` by a worker that cannot reach the turn owner directly; (e) a slice whose draft was opened under the old direct-mode template with `Closes #child`, converted before enqueue, ending in `mq wait` 13 with the child still open; (f) two workers completing at once, with serialized tracker writes; (g) `mq mode` exit 2 and `hold: indeterminate` during enqueue; (h) a clean intervening merge and a conflicting one before queue certification; (i) a valid infrastructure retry and a Josh-requested readmission with their exact arguments; (j) a watcher that outlived its parent session; (k) mode flips to `queue` after valid direct CI: zero merge commands. For each, every instruction followed is reachable by a positive link from the entry skill.
 - [ ] **Step 2: Edit** the files to the content above.
 - [ ] **Step 3: Walk each trace** against the edited text and record the path taken; run `bash standardize-github-ci/scripts/test-skill.sh` and `git diff --check`.
-- [ ] **Step 4: Host readiness before merge:** on each participating host, pull the skills checkout at PR 1's merge, run `scripts/install-skills.sh --check`, `mq mode --repo the-sarge/skills` (must print `direct`), the `yq` capability probe, and `mq shape` plus the variant reads of `mq mode` against a pinned GridCast candidate tree (PR 5's head) with that host's own credentials. A host that fails is fixed first; PR 3 merges only after every host passes, and before PR 5 merges.
+- [ ] **Step 4: Host readiness before merge:** on each participating host, pull the skills checkout at PR 1's merge, run `scripts/install-skills.sh --check`, verify that Codex, Claude Code, and Antigravity each resolve and load the installed shared instructions and skills (`_shared/REVIEW-LOOP.md#merge-path` and `_shared/scripts/mq`), run `mq mode --repo the-sarge/skills` (must print `direct`), run the `yq` capability probe, and run `mq shape` plus the variant reads of `mq mode` against a pinned GridCast candidate tree (PR 5's head) with that host's own credentials. A host or harness that fails is fixed first; PR 3 merges only after every participating host and harness passes, and before PR 5 merges.
 - [ ] **Step 5: Commit** `docs(review-loop): queue and direct merge paths with one caller contract`.
 
 PR 3 ends here.
@@ -340,7 +359,7 @@ Branch `claude/mq-watcher-rule` in `the-sarge/dotfiles`. Depends on PR 3 merged 
 
 Required content: in queue mode the background commands are the review loop's `mq enqueue` and `mq wait` procedures (link `#merge-path`), with their status-preserving wrappers; PR-check inspection, the base-stability condition and the merge command apply to direct mode only; "merge only when the review loop's conditions hold" stays; auto-merge is never authorized.
 
-- [ ] **Step 1: Edit.** **Step 2:** on each participating host record the instruction file each harness (Claude, Codex, Grok) actually loads, confirm it resolves to the edited file, and follow the `#merge-path` link to the installed skills text. **Step 3: Commit** `agents: mode-aware CI watcher rule`.
+- [ ] **Step 1: Edit.** **Step 2:** on each participating host record the instruction file and installed skills root each harness (Codex, Claude Code, Antigravity, and any other active harness such as Grok) actually loads, confirm each resolves to the edited rule and shared skills, and follow the `#merge-path` link to the installed skills text. **Step 3: Commit** `agents: mode-aware CI watcher rule`.
 
 PR 4 ends here.
 
@@ -348,7 +367,7 @@ PR 4 ends here.
 
 ## PR 5 (gridcast): dormant workflow variant and validator
 
-Branch `claude/merge-queue-variant` in `GridCastIO/gridcast`. Merges in direct mode under today's token protocol. It installs the policy only as `.github/merge-queue.pending.json`, so `mq mode` reports `direct variant` (dormant) and today's ruleset stays valid. ADR 0051: no Transfer-path effect.
+Branch `claude/merge-queue-variant` in `GridCastIO/gridcast`. Merges in direct mode under today's token protocol. It installs the policy only as `.github/merge-queue.pending.json`, so `mq mode` reports `direct variant` (dormant) and today's ruleset stays valid. Reconcile `required_checks`, `lanes`, and `dormant_baseline` against GridCast's Phase 4 fast `ci-required` pre-merge gate (`GridCastIO/gridcast#2826`) and Phase 5 observations, preserve asynchronous post-merge `main-ci.yml`, and integrate red-trunk health handling for already-enqueued entries and authorized fixes or reverts (`_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in`). ADR 0051: no Transfer-path effect.
 
 ### Task 10: Variant workflow, validator, vendored scripts and pending policy, in one commit
 
@@ -390,7 +409,7 @@ PR 5 ends here. Its post-ready run must pass `mq evidence <run> --attempt <obser
 - [ ] **Step 2: Build the scratch tree** as a full copy of GridCast's `main` at the commit that merged PR 5 (every workflow, script, Taskfile and file the validator reads), left dormant (pending policy) so the rehearsals start from the same checkpoint as production; then replace only the bodies of the seven Taskfile targets with an inert script that prints `git rev-parse HEAD` and exits per `ctl.json`. No secrets copied. Record the commit.
 - [ ] **Step 3: Green baseline:** run the wizard's first forward activation on the scratch target, then one code PR through the queue; every lane's printed SHA equals the group SHA and the landed SHA; `Workflow contract` and `Queue policy` succeed; `mq wait` → 0.
 - [ ] **Step 4: Negative matrix,** each with its expected failing mechanism (validator diagnostic, policy line, ruleset block) recorded and `main` unchanged: docs-only group with a malformed lane (the `Workflow contract` step fails with the validator's message); skipped lane; removed task; masked failure; shell override; renamed task step; same-name check from a second workflow; same-name commit status from another integration; four-check ruleset with both switches on, via `mq` and via native admission; ruleset drift before `ci-required` (including `Queue policy`) is green and again after it is green with another lane pending; candidate deleting the policy file; placeholder-only head at each step of both switch procedures including an interrupted step; armed "Merge when ready" on a full-check head with no live entry; retarget; fork-origin fixture per Josh's decision.
-- [ ] **Step 5: Behaviour and capacity:** jump on new and waiting entries; withdrawal before and during a run, including a run held pending for at most 15 minutes then cancelled; live-ref orphan; `mq wait` resumed from a handle on a second host with no state; an enqueue killed after `sending` and resumed on a second host; ready-to-last-placeholder latency with real lanes busy on the container pool; `gh` and `jq` on the container and xlarge images; label-to-pool mapping and runner start time per pool.
+- [ ] **Step 5: Behaviour, capacity, and cross-harness concurrency:** jump on new and waiting entries; withdrawal before and during a run, including a run held pending for at most 15 minutes then cancelled; live-ref orphan; `mq wait` resumed from a handle on a second host with no state; an enqueue killed after `sending` and resumed on a second host; **concurrent submissions from independent harnesses (at least two of Codex, Claude Code, and Antigravity, covering both standalone and orchestrator-managed worker protocols) admitted, serialized by GitHub, landed, and reconciled without any harness-local coordinator, inter-session messaging, or human message relay**; red-trunk health handling when post-merge `main-ci` turns `red` with entries already queued (including an authorized repair or revert landing cleanly); ready-to-last-placeholder latency with real lanes busy on the container pool; `gh` and `jq` on the container and xlarge images; label-to-pool mapping and runner start time per pool.
 - [ ] **Step 6: Rehearse the wizard** live: forward with the hold-start SHA, the activation commit and a canary (and a second case where one extra commit lands, which must stop release); an abort after activation and before the forward ruleset write; a forward–rollback–reactivation cycle with an extra commit injected in each forward case; rollback with a conflicting ready head, an empty queue with a live-ref run, an armed request without a live entry, an interrupted inventory read, and two drafts returned to direct one at a time through the turn owner; rule loss with a previously green head and a newly run placeholder; a policy change interrupted between the policy merge and the ruleset write, resumed from another host. Rollback starts zero replacement full runs.
 - [ ] **Step 7: Report** pass/fail per case to Josh. Any observed safety consequence of late ruleset drift goes to Josh before cutover. Delete the scratch repository, remove temporary pool access, and confirm the GARM instance list shows no scratch runner.
 - [ ] **Step 8: Commit** the report and redacted traces, open the docs PR, run its review loop, merge it. Every mandatory case passing (and the fork case run or accepted by Josh) and the merged report are prerequisites for Task 14.
@@ -401,7 +420,7 @@ PR 5 ends here. Its post-ready run must pass `mq evidence <run> --attempt <obser
 
 ### Task 13: Refresh participants
 
-- [ ] **Step 1:** on each participating host: update the skills checkout, `scripts/install-skills.sh --apply`, then `--check --expect-ref <skills sha>`; pull dotfiles; confirm the watcher rule resolves.
+- [ ] **Step 1:** on each participating host: update the skills checkout, `scripts/install-skills.sh --apply`, then `--check --expect-ref <skills sha>`; pull dotfiles; verify that Codex, Claude Code, and Antigravity each load the updated shared instructions, watcher rule, and `_shared/scripts/mq` helper.
 - [ ] **Step 2:** rewrite or retire the Claude memory notes listed in the design.
 - [ ] **Step 3:** list open PRs targeting GridCast `main` whose `closingIssuesReferences` include receipt-dependent issues; convert each to `Refs #N` and re-read.
 - [ ] **Step 4:** each active orchestrator, worker and one-off session confirms in its own thread that it has the queue path; the WB-G3 token holder keeps the list. All confirmations are a prerequisite for Task 14.
@@ -414,7 +433,7 @@ PR 5 ends here. Its post-ready run must pass `mq evidence <run> --attempt <obser
 
 - [ ] **Step 1: Josh runs the wizard's forward flow:** queue ruleset (readback `hold: transition`); armed-request check and cancellation; `MERGE_QUEUE=on` (readback `queue`).
 - [ ] **Step 2: Canary:** immediately before admission, the wizard's pre-canary read (armed requests, entries and their history, group runs, `main` since the hold-start SHA) must be clean; then one representative code PR through the queue path. Release requires `mq wait` 0 with seven `Task` steps on the landed SHA, and `main` since the hold-start SHA containing exactly the activation commit and then the canary commit, with no other entry or group run; anything else is a cutover exception for Josh.
-- [ ] **Step 3: Release:** the token holder announces the end of merge turns; trackers #2593 and #2489 retire the token protocol (and their OmniFocus mirrors are updated); parked workers proceed in their orchestrator's order.
+- [ ] **Step 3: Release and cross-harness verification:** the token holder announces the end of merge turns and retires Marge's merge-turn responsibilities; trackers #2593 and #2489 retire the token protocol (and their OmniFocus mirrors are updated); parked workers proceed through GitHub's queue under the unified merge protocol (for both standalone and orchestrator-managed workers). Confirm live concurrent submissions from independent harnesses (Codex, Claude Code, Antigravity) land and reconcile through GitHub with zero inter-session messaging or human message relay, while keeping the direct-mode rollback path intact.
 - [ ] **Step 4: If the canary fails** for infrastructure or workflow reasons, Josh runs the wizard's rollback; the token holder resumes serialized direct merges.
 - [ ] **Step 5: After release:** close the Change A plan as superseded; create an OmniFocus task, due two weeks after release, for this session's owner to measure rebases, reruns and fleet overlap against the design's success criteria and report to Josh.
 
