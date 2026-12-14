@@ -4365,6 +4365,579 @@ cmp -s "$sb/receipt.before" "$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json" 
 scenario_end
 sjson "$n/recorded" '.outcome == "withdrawn" and .recovery == "escalate" and (.unavailable | index("outcome")) == null'
 
+# --- Task 9.5: opt-in post_merge_health, post-placeholder health re-check,
+# verified health-only removals (exit 17), --health-readmit, --live, --group-sha ---
+
+# Helper: build a policy with opt-in post_merge_health and its conforming ci.yml.
+t95_pmh_pol="$t/t95-policy-pmh.json"
+jq '.post_merge_health = {
+  "command": "scripts/main-ci-health.sh",
+  "gate_script": "scripts/ci-merge-group-health-gate.sh",
+  "permissions": {"actions": "read", "issues": "read"},
+  "override_actors": ["the-sarge"]
+}' "$example" >"$t95_pmh_pol"
+
+t95_pmh_ci="$t/t95-ci-pmh.yml"
+t95_gate_pre='set -euo pipefail
+d=$(mktemp -d)
+trap '\''rm -rf "$d"'\'' EXIT
+git archive "$MQ_BASE_SHA" | tar -x -C "$d"
+rc=0
+(cd "$d" && "./scripts/ci-merge-group-health-gate.sh" pre) || rc=$?
+if [ "$rc" -eq 42 ]; then
+  echo "held=true" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+exit "$rc"
+'
+t95_gate_post='set -euo pipefail
+d=$(mktemp -d)
+trap '\''rm -rf "$d"'\'' EXIT
+git archive "$MQ_BASE_SHA" | tar -x -C "$d"
+rc=0
+(cd "$d" && "./scripts/ci-merge-group-health-gate.sh" post) || rc=$?
+if [ "$rc" -eq 42 ]; then
+  echo "held=true" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+exit "$rc"
+'
+cp "$canonical" "$t95_pmh_ci"
+T95_PRE=$t95_gate_pre T95_POST=$t95_gate_post yq -i '
+  .permissions = {"contents": "read", "actions": "read", "issues": "read"} |
+  .jobs["ci-required"].steps = (
+    (.jobs["ci-required"].steps[:-1]) + [
+      {
+        "name": "Health gate (pre)",
+        "id": "health_pre",
+        "if": "${{ github.event_name == '\''merge_group'\'' }}",
+        "shell": "bash",
+        "env": {
+          "GH_TOKEN": "${{ github.token }}",
+          "MQ_BASE_SHA": "${{ github.event.merge_group.base_sha }}",
+          "MQ_BASE_REF": "${{ github.event.merge_group.base_ref }}",
+          "MQ_HEAD_SHA": "${{ github.event.merge_group.head_sha }}",
+          "MQ_HEAD_REF": "${{ github.event.merge_group.head_ref }}"
+        },
+        "run": strenv(T95_PRE)
+      },
+      {
+        "name": "Health hold (pre)",
+        "if": "${{ github.event_name == '\''merge_group'\'' && steps.health_pre.outputs.held == '\''true'\'' }}",
+        "shell": "bash",
+        "run": "echo '\''post-merge CI health hold (pre)'\'' >&2\nexit 1\n"
+      }
+    ] + (.jobs["ci-required"].steps[-1:]) + [
+      {
+        "name": "Health gate (post)",
+        "id": "health_post",
+        "if": "${{ github.event_name == '\''merge_group'\'' }}",
+        "shell": "bash",
+        "env": {
+          "GH_TOKEN": "${{ github.token }}",
+          "MQ_BASE_SHA": "${{ github.event.merge_group.base_sha }}",
+          "MQ_BASE_REF": "${{ github.event.merge_group.base_ref }}",
+          "MQ_HEAD_SHA": "${{ github.event.merge_group.head_sha }}",
+          "MQ_HEAD_REF": "${{ github.event.merge_group.head_ref }}"
+        },
+        "run": strenv(T95_POST)
+      },
+      {
+        "name": "Health hold (post)",
+        "if": "${{ github.event_name == '\''merge_group'\'' && steps.health_post.outputs.held == '\''true'\'' }}",
+        "shell": "bash",
+        "run": "echo '\''post-merge CI health hold (post)'\'' >&2\nexit 1\n"
+      }
+    ]
+  )
+' "$t95_pmh_ci"
+
+# 1. Opt-in mq shape & mq evidence for post_merge_health
+run_scenario t95_shape_health_ok 0 '^$' -- shape "$t95_pmh_ci" --policy "$t95_pmh_pol"
+run_scenario t95_shape_non_pmh_rejects_health_ci 15 'permissions\.actions not allowed' -- shape "$t95_pmh_ci" --policy "$example"
+
+t95_bad_gate="$t/t95-ci-bad-gate.yml"
+cp "$t95_pmh_ci" "$t95_bad_gate"
+yq -i '(.jobs["ci-required"].steps[] | select(.name == "Health gate (pre)")).run = "./scripts/ci-merge-group-health-gate.sh pre\n"' "$t95_bad_gate"
+run_scenario t95_shape_health_tampered_gate_run 15 'step Health gate \(pre\): run:' -- shape "$t95_bad_gate" --policy "$t95_pmh_pol"
+
+t95_bad_hold="$t/t95-ci-bad-hold.yml"
+cp "$t95_pmh_ci" "$t95_bad_hold"
+yq -i '(.jobs["ci-required"].steps[] | select(.name == "Health hold (pre)")).if = "${{ github.event_name == '\''merge_group'\'' }}"' "$t95_bad_hold"
+run_scenario t95_shape_health_tampered_hold_guard 15 'step Health hold \(pre\): if:' -- shape "$t95_bad_hold" --policy "$t95_pmh_pol"
+
+# Helper: build merge_group jobs JSON with the 4 post_merge_health steps in ci-required.
+t95_make_jobs() { # <out-file> <gpre> <hpre> <task> <gpost> <hpost> <req-conc> [other-conc]
+  local out=$1 gpre=$2 hpre=$3 task=$4 gpost=$5 hpost=$6 reqc=$7 othc=${8:-success}
+  jq --argjson checks "$(jq -c .required_checks "$example")" \
+     --arg gpre "$gpre" --arg hpre "$hpre" --arg task "$task" --arg gpost "$gpost" \
+     --arg hpost "$hpost" --arg reqc "$reqc" --arg othc "$othc" '
+    . as $t
+    | {total_count: ($checks | length), jobs: [$checks | to_entries[] | . as $e | $t
+       | .id += $e.key | .name = $e.value
+       | if $e.value == "ci-required" then
+           .conclusion = $reqc
+           | .steps = (
+               [.steps[] | select(.name != "Task")]
+               + [
+                   {"name": "Health gate (pre)", "status": "completed", "conclusion": $gpre, "number": 7},
+                   {"name": "Health hold (pre)", "status": "completed", "conclusion": $hpre, "number": 8},
+                   {"name": "Task", "status": "completed", "conclusion": $task, "number": 9},
+                   {"name": "Health gate (post)", "status": "completed", "conclusion": $gpost, "number": 10},
+                   {"name": "Health hold (post)", "status": "completed", "conclusion": $hpost, "number": 11}
+                 ]
+             )
+         else
+           .conclusion = $othc
+           | .steps = [.steps[] | select(.name != "Workflow contract" and .name != "Queue policy")]
+         end
+       | .steps |= [to_entries[] | .value.number = .key + 1 | .value]]}' "$eb/job.json" >"$out"
+}
+
+enew t95_evidence_health_ok group
+cp "$t95_pmh_pol" "$(mdir t95_evidence_health_ok)/policy.json"
+cp "$t95_pmh_pol" "$(mdir t95_evidence_health_ok)/policy-head.json"
+cp "$t95_pmh_ci" "$(mdir t95_evidence_health_ok)/ci.yml"
+t95_make_jobs "$(mdir t95_evidence_health_ok)/jobs.json" success skipped success success skipped success
+erun t95_evidence_health_ok 0 "^verified $E_RUN attempt 1 merge_group $E_HEAD\$"
+
+enew t95_evidence_health_missing_post_gate group
+cp "$t95_pmh_pol" "$(mdir t95_evidence_health_missing_post_gate)/policy.json"
+cp "$t95_pmh_pol" "$(mdir t95_evidence_health_missing_post_gate)/policy-head.json"
+cp "$t95_pmh_ci" "$(mdir t95_evidence_health_missing_post_gate)/ci.yml"
+t95_make_jobs "$(mdir t95_evidence_health_missing_post_gate)/jobs.json" success skipped success skipped skipped success
+erun t95_evidence_health_missing_post_gate 15 'mismatch: job ci-required: step Health gate \(post\) skipped, want success'
+
+# 2. Post-placeholder trusted-base health re-check & verifiable --health-auth in mq enqueue
+t95_mk_checkout() { # <dir> <health-script-body> -> sets t95_base_sha
+  local dir=$1 body=$2
+  mkdir -p "$dir/scripts"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.email t95@example.invalid
+  git -C "$dir" config user.name t95
+  printf '#!/usr/bin/env bash\n%s\n' "$body" >"$dir/scripts/main-ci-health.sh"
+  chmod +x "$dir/scripts/main-ci-health.sh"
+  git -C "$dir" add scripts/main-ci-health.sh
+  git -C "$dir" commit -qm "base health script"
+  t95_base_sha=$(git -C "$dir" rev-parse HEAD)
+}
+
+t95_qnew_pmh() { # <name> <last-phase> <base-sha>
+  local n=$1 last=$2 base=$3 d
+  qnew "$n" "$last"
+  d=$(mdir "$n")
+  cp "$t95_pmh_pol" "$d/policy.json"
+  cp "$t95_pmh_ci" "$d/ci.yml"
+  jq --arg s "$base" '.commit.sha = $s' "$mb/branch.json" >"$d/branch.json"
+  printf '%s --op %s --head %s --assessed-base %s --result result.json --repo o/r\n' \
+    7 "$Q_OP" "$E_HEAD" "$base" >"$d/args"
+}
+
+t95_c_green="$t/t95-co-green"
+t95_mk_checkout "$t95_c_green" 'printf '\''{"state":"green","main_sha":"%s","incident":null}\n'\'' "'"$E_BASE"'"'
+t95_sha_green=$t95_base_sha
+t95_qnew_pmh t95_enq_health_green_admits send "$t95_sha_green"
+qrun t95_enq_health_green_admits 0 "^mq1\\." --checkout "$t95_c_green"
+assert_calls t95_enq_health_green_admits 'enqueuePullRequest' 1
+
+t95_c_pend="$t/t95-co-pend"
+t95_mk_checkout "$t95_c_pend" 'printf '\''{"state":"pending","main_sha":"%s","incident":null}\n'\'' "'"$E_BASE"'"'
+t95_sha_pend=$t95_base_sha
+t95_qnew_pmh t95_enq_health_pending_admits send "$t95_sha_pend"
+qrun t95_enq_health_pending_admits 0 "^mq1\\." --checkout "$t95_c_pend"
+assert_calls t95_enq_health_pending_admits 'enqueuePullRequest' 1
+
+t95_c_red="$t/t95-co-red"
+t95_mk_checkout "$t95_c_red" 'printf '\''{"state":"red","reason":"main-ci failed","main_sha":"%s","incident":{"number":2840}}\n'\'' "'"$E_BASE"'"; exit 1'
+t95_sha_red=$t95_base_sha
+t95_qnew_pmh t95_enq_health_red_blocks final "$t95_sha_red"
+qrun t95_enq_health_red_blocks 15 '^refused: health-hold: post-merge health is red' --checkout "$t95_c_red"
+assert_calls t95_enq_health_red_blocks 'enqueuePullRequest' 0
+
+t95_c_unk="$t/t95-co-unk"
+t95_mk_checkout "$t95_c_unk" 'printf '\''{"state":"unknown","reason":"api error","main_sha":"","incident":null}\n'\''; exit 2'
+t95_sha_unk=$t95_base_sha
+t95_qnew_pmh t95_enq_health_unknown_blocks final "$t95_sha_unk"
+qrun t95_enq_health_unknown_blocks 15 '^refused: health-hold: post-merge health is unknown' --checkout "$t95_c_unk"
+assert_calls t95_enq_health_unknown_blocks 'enqueuePullRequest' 0
+
+# Dirty working tree spoofing green must NEVER override the trusted git archive of $enq_assessed!
+t95_c_tamper="$t/t95-co-tamper"
+t95_mk_checkout "$t95_c_tamper" 'printf '\''{"state":"red","reason":"committed red","main_sha":"%s","incident":{"number":2840}}\n'\'' "'"$E_BASE"'"; exit 1'
+t95_sha_tamper=$t95_base_sha
+printf '#!/usr/bin/env bash\nprintf '\''{"state":"green"}\n'\''\n' >"$t95_c_tamper/scripts/main-ci-health.sh"
+t95_qnew_pmh t95_enq_health_ignores_untrusted_worktree final "$t95_sha_tamper"
+qrun t95_enq_health_ignores_untrusted_worktree 15 '^refused: health-hold: post-merge health is red' --checkout "$t95_c_tamper"
+assert_calls t95_enq_health_ignores_untrusted_worktree 'enqueuePullRequest' 0
+
+# Missing base commit in checkout -> 20 resume, zero mutations.
+t95_qnew_pmh t95_enq_health_missing_base_resumes final "$E_BASE"
+qrun t95_enq_health_missing_base_resumes 20 '^indeterminate: health-base-unavailable:' --checkout "$t95_c_green"
+assert_calls t95_enq_health_missing_base_resumes 'enqueuePullRequest' 0
+assert_json t95_enq_health_missing_base_resumes cwd/result.json '.recovery == "resume"'
+
+# Verifiable --health-auth comment checks
+t95_comments_glob='api repos/o/r/issues/7/comments?per_page=100&page=1'
+
+t95_qnew_pmh t95_enq_health_auth_freeform_rejected final "$t95_sha_red"
+mtext t95_enq_health_auth_freeform_rejected comments.json '[{"user":{"login":"the-sarge","type":"User"},"body":"fixing trunk"}]'
+madd t95_enq_health_auth_freeform_rejected comments "$t95_comments_glob" comments.json
+qrun t95_enq_health_auth_freeform_rejected 15 '^refused: health-auth-invalid:' --checkout "$t95_c_red" --health-auth
+assert_calls t95_enq_health_auth_freeform_rejected 'enqueuePullRequest' 0
+
+t95_qnew_pmh t95_enq_health_auth_unauth_actor_rejected final "$t95_sha_red"
+mtext t95_enq_health_auth_unauth_actor_rejected comments.json "[{\"user\":{\"login\":\"outsider\",\"type\":\"User\"},\"body\":\"<!-- mq-health-auth:v1 kind=recovery pr=7 head=$E_HEAD incident=2840 -->\"},{\"user\":{\"login\":\"the-sarge\",\"type\":\"Bot\"},\"body\":\"<!-- mq-health-auth:v1 kind=recovery pr=7 head=$E_HEAD incident=2840 -->\"}]"
+madd t95_enq_health_auth_unauth_actor_rejected comments "$t95_comments_glob" comments.json
+qrun t95_enq_health_auth_unauth_actor_rejected 15 '^refused: health-auth-invalid:' --checkout "$t95_c_red" --health-auth
+assert_calls t95_enq_health_auth_unauth_actor_rejected 'enqueuePullRequest' 0
+
+t95_qnew_pmh t95_enq_health_auth_stale_incident_rejected final "$t95_sha_red"
+mtext t95_enq_health_auth_stale_incident_rejected comments.json "[{\"user\":{\"login\":\"the-sarge\",\"type\":\"User\"},\"body\":\"<!-- mq-health-auth:v1 kind=recovery pr=7 head=$E_HEAD incident=9999 -->\"}]"
+madd t95_enq_health_auth_stale_incident_rejected comments "$t95_comments_glob" comments.json
+qrun t95_enq_health_auth_stale_incident_rejected 15 '^refused: health-auth-invalid:' --checkout "$t95_c_red" --health-auth
+assert_calls t95_enq_health_auth_stale_incident_rejected 'enqueuePullRequest' 0
+
+t95_qnew_pmh t95_enq_health_auth_recovery_rejected_on_unknown final "$t95_sha_unk"
+mtext t95_enq_health_auth_recovery_rejected_on_unknown comments.json "[{\"user\":{\"login\":\"the-sarge\",\"type\":\"User\"},\"body\":\"<!-- mq-health-auth:v1 kind=recovery pr=7 head=$E_HEAD incident=2840 -->\"}]"
+madd t95_enq_health_auth_recovery_rejected_on_unknown comments "$t95_comments_glob" comments.json
+qrun t95_enq_health_auth_recovery_rejected_on_unknown 15 '^refused: health-auth-invalid:' --checkout "$t95_c_unk" --health-auth
+assert_calls t95_enq_health_auth_recovery_rejected_on_unknown 'enqueuePullRequest' 0
+
+t95_qnew_pmh t95_enq_health_auth_recovery_red_admits send "$t95_sha_red"
+mtext t95_enq_health_auth_recovery_red_admits comments.json "[{\"user\":{\"login\":\"the-sarge\",\"type\":\"User\"},\"body\":\"Authorized recovery.\n<!-- mq-health-auth:v1 kind=recovery pr=7 head=$E_HEAD incident=2840 -->\"}]"
+madd t95_enq_health_auth_recovery_red_admits comments "$t95_comments_glob" comments.json
+# Place comments mock right before mutation (enq_health_check runs before enq_send)
+qrender t95_enq_health_auth_recovery_red_admits
+awk '/enqueuePullRequest/{m=$0; next} /issues\/7\/comments/{c=$0; next} {print} END{print c; print m}' \
+  "$(mdir t95_enq_health_auth_recovery_red_admits)/calls" >"$(mdir t95_enq_health_auth_recovery_red_admits)/calls.tmp"
+mv "$(mdir t95_enq_health_auth_recovery_red_admits)/calls.tmp" "$(mdir t95_enq_health_auth_recovery_red_admits)/calls"
+read -r -a t95_a <"$(mdir t95_enq_health_auth_recovery_red_admits)/args"
+run_scenario -d "$(mdir t95_enq_health_auth_recovery_red_admits)" t95_enq_health_auth_recovery_red_admits 0 '^mq1\.' -- enqueue "${t95_a[@]}" --checkout "$t95_c_red" --health-auth
+assert_calls t95_enq_health_auth_recovery_red_admits 'enqueuePullRequest' 1
+
+t95_qnew_pmh t95_enq_health_auth_override_unknown_admits send "$t95_sha_unk"
+mtext t95_enq_health_auth_override_unknown_admits comments.json "[{\"user\":{\"login\":\"The-Sarge\",\"type\":\"User\"},\"body\":\"<!-- mq-health-auth:v1 kind=override pr=7 head=$E_HEAD main_sha=$t95_sha_unk state=unknown -->\"}]"
+madd t95_enq_health_auth_override_unknown_admits comments "$t95_comments_glob" comments.json
+qrender t95_enq_health_auth_override_unknown_admits
+awk '/enqueuePullRequest/{m=$0; next} /issues\/7\/comments/{c=$0; next} {print} END{print c; print m}' \
+  "$(mdir t95_enq_health_auth_override_unknown_admits)/calls" >"$(mdir t95_enq_health_auth_override_unknown_admits)/calls.tmp"
+mv "$(mdir t95_enq_health_auth_override_unknown_admits)/calls.tmp" "$(mdir t95_enq_health_auth_override_unknown_admits)/calls"
+read -r -a t95_a <"$(mdir t95_enq_health_auth_override_unknown_admits)/args"
+run_scenario -d "$(mdir t95_enq_health_auth_override_unknown_admits)" t95_enq_health_auth_override_unknown_admits 0 '^mq1\.' -- enqueue "${t95_a[@]}" --checkout "$t95_c_unk" --health-auth
+assert_calls t95_enq_health_auth_override_unknown_admits 'enqueuePullRequest' 1
+
+# 3. Verified health-only removal classification (exit 17) vs broken gate / spoof / incomplete (exit 10)
+T95_BTREE=2222222222222222222222222222222222222222
+T95_GHTREE=3333333333333333333333333333333333333333
+T95_WFTREE=4444444444444444444444444444444444444444
+T95_POL=7777777777777777777777777777777777777777
+T95_CI=5555555555555555555555555555555555555555
+T95_NIGHTLY=6666666666666666666666666666666666666666
+T95_HTREE=dddddddddddddddddddddddddddddddddddddddd
+
+t95_seed_tree_files() { # <dir>
+  local d=$1
+  cp "$t95_pmh_pol" "$d/policy.json"
+  cp "$t95_pmh_ci" "$d/ci.yml"
+  cp "$mb/nightly.yml" "$d/nightly.yml"
+  cp "$eb/commit.json" "$d/commit-head.json"
+  jq --arg b "$E_BASE" --arg tr "$T95_BTREE" '.sha = $b | .commit.tree.sha = $tr | .parents = [{sha: "0000000000000000000000000000000000000001"}]' \
+    "$eb/commit.json" >"$d/commit-base.json"
+  cp "$mb/tree-root.json" "$d/tree-root.json"
+  cp "$mb/tree-github.json" "$d/tree-gh.json"
+  cp "$mb/tree-workflows.json" "$d/tree-wf.json"
+}
+
+t95_wnew_hh() { # <name> <gpre> <hpre> <task> <gpost> <hpost> [other-conc] [with-trees: 1|0]
+  local n=$1 gpre=$2 hpre=$3 task=$4 gpost=$5 hpost=$6 othc=${7:-success} trees=${8:-1} d
+  wnew "$n" removed
+  d=$(mdir "$n")
+  t95_seed_tree_files "$d"
+  mjq "$n" group-runs.json '.workflow_runs[0].conclusion = "failure"'
+  t95_make_jobs "$d/hh-jobs.json" "$gpre" "$hpre" "$task" "$gpost" "$hpost" failure "$othc"
+  madd "$n" hh.jobs "api repos/o/r/actions/runs/$E_RUN/attempts/1/jobs?per_page=100&page=1" hh-jobs.json
+  if [ "$trees" = 1 ]; then
+    madd "$n" hh.c1 "api repos/o/r/commits/$W_G" commit-head.json
+    madd "$n" hh.c2 "api repos/o/r/commits/$E_BASE" commit-base.json
+    madd "$n" hh.tb1 "api repos/o/r/git/trees/$T95_BTREE" tree-root.json
+    madd "$n" hh.tb2 "api repos/o/r/git/trees/$T95_GHTREE" tree-gh.json
+    madd "$n" hh.bp "$raw repos/o/r/git/blobs/$T95_POL" policy.json
+    madd "$n" hh.th1 "api repos/o/r/git/trees/$T95_HTREE" tree-root.json
+    madd "$n" hh.th2 "api repos/o/r/git/trees/$T95_GHTREE" tree-gh.json
+    madd "$n" hh.th3 "api repos/o/r/git/trees/$T95_WFTREE" tree-wf.json
+    madd "$n" hh.wf "$raw repos/o/r/git/blobs/$T95_CI" ci.yml
+    madd "$n" hh.nt "$raw repos/o/r/git/blobs/$T95_NIGHTLY" nightly.yml
+  fi
+}
+
+t95_wnew_hh t95_wait_health_hold_pre_17 success failure skipped skipped skipped
+wrun -e 'health-hold: failed_checks by github-merge-queue' t95_wait_health_hold_pre_17 17 "^health-hold $W_HANDLE\$"
+wreceipt t95_wait_health_hold_pre_17 '.outcome == "health-hold" and .recovery == "new-op"'
+
+t95_wnew_hh t95_wait_health_hold_post_17 success skipped success success failure
+wrun -e 'health-hold: failed_checks by github-merge-queue' t95_wait_health_hold_post_17 17 "^health-hold $W_HANDLE\$"
+wreceipt t95_wait_health_hold_post_17 '.outcome == "health-hold" and .recovery == "new-op"'
+
+# Broken gate / missing dep / unknown (Health gate fails directly, Health hold skipped) -> exit 10!
+t95_wnew_hh t95_wait_broken_gate_is_10 failure skipped skipped skipped skipped success 0
+wrun -e 'removed: failed_checks' t95_wait_broken_gate_is_10 10 "^removed $W_HANDLE\$"
+
+# Setup step failure before gate -> exit 10!
+t95_wnew_hh t95_wait_setup_failure_is_10 success failure skipped skipped skipped success 0
+mjq t95_wait_setup_failure_is_10 hh-jobs.json '.jobs |= map(if .name == "ci-required" then .steps[0].conclusion = "failure" else . end)'
+wrun -e 'removed: failed_checks' t95_wait_setup_failure_is_10 10 "^removed $W_HANDLE\$"
+
+# Task failure (product failure or spoofing attempt) -> exit 10!
+t95_wnew_hh t95_wait_task_spoof_is_10 success skipped failure skipped skipped success 0
+wrun -e 'removed: failed_checks' t95_wait_task_spoof_is_10 10 "^removed $W_HANDLE\$"
+
+# Another required lane failed -> exit 10!
+t95_wnew_hh t95_wait_other_lane_failed_is_10 success failure skipped skipped skipped failure 1
+wrun -e 'removed: failed_checks' t95_wait_other_lane_failed_is_10 10 "^removed $W_HANDLE\$"
+
+# Incomplete/in-progress job -> exit 10 (incomplete evidence never earns health-only readmission)!
+t95_wnew_hh t95_wait_incomplete_jobs_is_10 success failure skipped skipped skipped success 0
+mjq t95_wait_incomplete_jobs_is_10 hh-jobs.json '.jobs |= map(if .name == "ci-desktop-web" then .status = "in_progress" | .conclusion = null else . end)'
+wrun -e 'removed: failed_checks' t95_wait_incomplete_jobs_is_10 10 "^removed $W_HANDLE\$"
+
+# Tampered ci.yml at head fails shape check -> exit 10!
+t95_wnew_hh t95_wait_tampered_ci_is_10 success failure skipped skipped skipped success 1
+cp "$t95_bad_gate" "$(mdir t95_wait_tampered_ci_is_10)/ci.yml"
+wrun -e 'removed: failed_checks' t95_wait_tampered_ci_is_10 10 "^removed $W_HANDLE\$"
+
+# status --attempt classifies verified health-hold cleanly
+sattempt t95_status_health_hold removed
+t95_seed_tree_files "$(mdir t95_status_health_hold)"
+t95_make_jobs "$(mdir t95_status_health_hold)/lanes.json" success failure skipped skipped skipped failure
+madd t95_status_health_hold hh.c1 "api repos/o/r/commits/$W_G" commit-head.json
+madd t95_status_health_hold hh.c2 "api repos/o/r/commits/$E_BASE" commit-base.json
+madd t95_status_health_hold hh.tb1 "api repos/o/r/git/trees/$T95_BTREE" tree-root.json
+madd t95_status_health_hold hh.tb2 "api repos/o/r/git/trees/$T95_GHTREE" tree-gh.json
+madd t95_status_health_hold hh.bp "$raw repos/o/r/git/blobs/$T95_POL" policy.json
+madd t95_status_health_hold hh.th1 "api repos/o/r/git/trees/$T95_HTREE" tree-root.json
+madd t95_status_health_hold hh.th2 "api repos/o/r/git/trees/$T95_GHTREE" tree-gh.json
+madd t95_status_health_hold hh.th3 "api repos/o/r/git/trees/$T95_WFTREE" tree-wf.json
+madd t95_status_health_hold hh.wf "$raw repos/o/r/git/blobs/$T95_CI" ci.yml
+madd t95_status_health_hold hh.nt "$raw repos/o/r/git/blobs/$T95_NIGHTLY" nightly.yml
+wrun -e 'health-hold: failed_checks' t95_status_health_hold 0 '^\{.*\}$'
+sjson t95_status_health_hold '.outcome == "health-hold" and .recovery == "new-op"'
+
+# Repeated verified health-hold removals + --health-readmit + preserved 1x --infra-retry & second-failure
+t95_H1=$(henc "$(hjson MQE_h1 2026-12-11T04:41:00Z 22222222-2222-4222-8222-222222222221)")
+t95_H2=$(henc "$(hjson MQE_h2 2026-12-11T04:45:00Z 22222222-2222-4222-8222-222222222222)")
+t95_H3=$(henc "$(hjson MQE_h3 2026-12-11T04:50:00Z 22222222-2222-4222-8222-222222222223)")
+t95_G1="c111111111111111111111111111111111111111"
+t95_G2="c222222222222222222222222222222222222222"
+t95_G3="c333333333333333333333333333333333333333"
+t95_G4="c444444444444444444444444444444444444444"
+
+t95_enq_hh_case() { # <name> <last> <timeline-json> <shas-spec> <exit> <re> <extra-args...>
+  local n=$1 last=$2 tl=$3 spec=$4 rc=$5 re=$6
+  shift 6
+  t95_qnew_pmh "$n" "$last" "$t95_sha_green"
+  mjq "$n" timeline.json ".data.repository.pullRequest.timelineItems.nodes += [$tl]"
+  local d item sha rid ishh
+  d=$(mdir "$n")
+  t95_seed_tree_files "$d"
+  qrender "$n"
+  # Insert health-hold verification lines right after each timeline read (tl.2 and tl.3)
+  local reps=1
+  if [ "$last" = send ] || [ "$last" = final ]; then reps=2; fi
+  local out_calls="$d/calls.new"
+  : >"$out_calls"
+  local tl_seen=0 line
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >>"$out_calls"
+    case $line in
+      *REMOVED_FROM_MERGE_QUEUE_EVENT*)
+        tl_seen=$((tl_seen + 1))
+        if [ "$tl_seen" -ge 2 ] && [ $((tl_seen - 1)) -le "$reps" ]; then
+          for item in $spec; do
+            IFS=':' read -r sha rid ishh <<<"$item"
+            jq --argjson id "$rid" --arg s "$sha" --arg b "gh-readonly-queue/main/pr-7-$E_BASE" \
+              '.id = $id | .head_sha = $s | .head_branch = $b | .conclusion = "failure" | {total_count: 1, workflow_runs: [.]}' \
+              "$eb/run.json" >"$d/gr-$rid.json"
+            if [ "$ishh" = 1 ]; then
+              t95_make_jobs "$d/jb-$rid.json" success failure skipped skipped skipped failure
+            else
+              t95_make_jobs "$d/jb-$rid.json" success skipped failure skipped skipped failure
+            fi
+            {
+              printf 'api repos/o/r/actions/runs?event=merge_group&head_sha=%s&per_page=100&page=1 gr-%s.json\n' "$sha" "$rid"
+              printf 'api repos/o/r/actions/runs/%s/attempts/1/jobs?per_page=100&page=1 jb-%s.json\n' "$rid" "$rid"
+              if [ "$ishh" = 1 ]; then
+                printf 'api repos/o/r/commits/%s commit-head.json\n' "$sha"
+                printf 'api repos/o/r/commits/%s commit-base.json\n' "$E_BASE"
+                printf 'api repos/o/r/git/trees/%s tree-root.json\n' "$T95_BTREE"
+                printf 'api repos/o/r/git/trees/%s tree-gh.json\n' "$T95_GHTREE"
+                printf '%s repos/o/r/git/blobs/%s policy.json\n' "$raw" "$T95_POL"
+                printf 'api repos/o/r/git/trees/%s tree-root.json\n' "$T95_HTREE"
+                printf 'api repos/o/r/git/trees/%s tree-gh.json\n' "$T95_GHTREE"
+                printf 'api repos/o/r/git/trees/%s tree-wf.json\n' "$T95_WFTREE"
+                printf '%s repos/o/r/git/blobs/%s ci.yml\n' "$raw" "$T95_CI"
+                printf '%s repos/o/r/git/blobs/%s nightly.yml\n' "$raw" "$T95_NIGHTLY"
+              fi
+            } >>"$out_calls"
+          done
+        fi
+        ;;
+    esac
+  done <"$d/calls"
+  mv "$out_calls" "$d/calls"
+  read -r -a t95_a <"$d/args"
+  run_scenario -d "$d" "$n" "$rc" "$re" -- enqueue "${t95_a[@]}" --checkout "$t95_c_green" "$@"
+}
+
+t95_removed() {
+  printf '{__typename: "RemovedFromMergeQueueEvent", createdAt: "%s", actor: {login: "%s"}, reason: "%s", beforeCommit: {oid: "%s"}}' "$1" "$3" "$2" "$4"
+}
+
+# 2x verified health-hold -> --health-readmit succeeds (repeated health holds allowed!)
+t95_tl_2hh="$(added 2026-12-11T04:41:00Z), $(t95_removed 2026-12-11T04:42:00Z failed_checks github-merge-queue "$t95_G1"), $(added 2026-12-11T04:45:00Z), $(t95_removed 2026-12-11T04:46:00Z failed_checks github-merge-queue "$t95_G2")"
+t95_enq_hh_case t95_enq_repeated_health_readmit_ok send "$t95_tl_2hh" "$t95_G1:50001:1 $t95_G2:50002:1" 0 '^mq1\.' --health-readmit "$t95_H2"
+assert_calls t95_enq_repeated_health_readmit_ok 'enqueuePullRequest' 1
+
+# 2x verified health-hold + 1x ordinary failure -> 1x --retry-of STILL allowed (receipt supplies group_sha per Decision 1)!
+t95_tl_2hh_1fail="$t95_tl_2hh, $(added 2026-12-11T04:50:00Z), $(t95_removed 2026-12-11T04:52:00Z failed_checks github-merge-queue "$t95_G3")"
+t95_n_keep=t95_enq_health_holds_preserve_infra_retry
+t95_qnew_pmh "$t95_n_keep" send "$t95_sha_green"
+mjq "$t95_n_keep" timeline.json ".data.repository.pullRequest.timelineItems.nodes += [$t95_tl_2hh_1fail]"
+t95_seed_tree_files "$(mdir "$t95_n_keep")"
+qrender "$t95_n_keep"
+t95_d=$(mdir "$t95_n_keep")
+: >"$t95_d/calls.new"
+t95_tl_seen=0
+while IFS= read -r t95_line; do
+  printf '%s\n' "$t95_line" >>"$t95_d/calls.new"
+  case $t95_line in
+    *REMOVED_FROM_MERGE_QUEUE_EVENT*)
+      t95_tl_seen=$((t95_tl_seen + 1))
+      if [ "$t95_tl_seen" -ge 2 ] && [ "$t95_tl_seen" -le 3 ]; then
+        for t95_item in "$t95_G1:50001:1" "$t95_G2:50002:1" "$t95_G3:50003:0"; do
+          IFS=':' read -r t95_sha t95_rid t95_ishh <<<"$t95_item"
+          jq --argjson id "$t95_rid" --arg s "$t95_sha" --arg b "gh-readonly-queue/main/pr-7-$E_BASE" \
+            '.id = $id | .head_sha = $s | .head_branch = $b | .conclusion = "failure" | {total_count: 1, workflow_runs: [.]}' \
+            "$eb/run.json" >"$t95_d/gr-$t95_rid.json"
+          if [ "$t95_ishh" = 1 ]; then
+            t95_make_jobs "$t95_d/jb-$t95_rid.json" success failure skipped skipped skipped failure
+          else
+            t95_make_jobs "$t95_d/jb-$t95_rid.json" success skipped failure skipped skipped failure
+          fi
+          {
+            printf 'api repos/o/r/actions/runs?event=merge_group&head_sha=%s&per_page=100&page=1 gr-%s.json\n' "$t95_sha" "$t95_rid"
+            printf 'api repos/o/r/actions/runs/%s/attempts/1/jobs?per_page=100&page=1 jb-%s.json\n' "$t95_rid" "$t95_rid"
+            if [ "$t95_ishh" = 1 ]; then
+              printf 'api repos/o/r/commits/%s commit-head.json\n' "$t95_sha"
+              printf 'api repos/o/r/commits/%s commit-base.json\n' "$E_BASE"
+              printf 'api repos/o/r/git/trees/%s tree-root.json\n' "$T95_BTREE"
+              printf 'api repos/o/r/git/trees/%s tree-gh.json\n' "$T95_GHTREE"
+              printf '%s repos/o/r/git/blobs/%s policy.json\n' "$raw" "$T95_POL"
+              printf 'api repos/o/r/git/trees/%s tree-root.json\n' "$T95_HTREE"
+              printf 'api repos/o/r/git/trees/%s tree-gh.json\n' "$T95_GHTREE"
+              printf 'api repos/o/r/git/trees/%s tree-wf.json\n' "$T95_WFTREE"
+              printf '%s repos/o/r/git/blobs/%s ci.yml\n' "$raw" "$T95_CI"
+              printf '%s repos/o/r/git/blobs/%s nightly.yml\n' "$raw" "$T95_NIGHTLY"
+            fi
+          } >>"$t95_d/calls.new"
+        done
+      fi
+      ;;
+  esac
+done <"$t95_d/calls"
+mv "$t95_d/calls.new" "$t95_d/calls"
+read -r -a t95_a <"$t95_d/args"
+scenario_start "$t95_n_keep" "$t95_d"
+t95_sdir="$sb/home/.local/state/mq/v1/$(hsha o/r)/7/$E_HEAD"
+mkdir -p "$t95_sdir"
+jq -cn --arg h "$t95_H3" --arg g "$t95_G3" '{v: 1, handle: $h, group_sha: $g, outcome: "removed"}' \
+  >"$t95_sdir/receipt-$(hsha "$t95_H3").json"
+scenario_run 0 '^mq1\.' -- enqueue "${t95_a[@]}" --checkout "$t95_c_green" --retry-of "$t95_H3" --infra-retry "runner crashed"
+scenario_end
+assert_calls "$t95_n_keep" 'enqueuePullRequest' 1
+
+# 2x verified health-hold + 2x ordinary failure -> STILL refuses second-failure!
+t95_tl_2hh_2fail="$t95_tl_2hh_1fail, $(added 2026-12-11T04:55:00Z), $(t95_removed 2026-12-11T04:57:00Z failed_checks github-merge-queue "$t95_G4")"
+t95_enq_hh_case t95_enq_second_non_health_failure_still_refused hist "$t95_tl_2hh_2fail" "$t95_G1:50001:1 $t95_G2:50002:1 $t95_G3:50003:0 $t95_G4:50004:0" 15 '^refused: second-failure' --retry-of "$t95_H3" --infra-retry "runner crashed again"
+assert_calls t95_enq_second_non_health_failure_still_refused 'enqueuePullRequest' 0
+
+# --health-readmit after ordinary failure -> refused!
+t95_tl_1fail="$(added 2026-12-11T04:41:00Z), $(t95_removed 2026-12-11T04:42:00Z failed_checks github-merge-queue "$t95_G1")"
+t95_enq_hh_case t95_enq_health_readmit_after_ordinary_failure_refused hist "$t95_tl_1fail" "$t95_G1:50001:0" 15 '^refused: health-readmit-without-health-hold$' --health-readmit "$t95_H1"
+
+# --retry-of after verified health-hold -> refused so caller doesn't waste 1x infra retry!
+t95_tl_1hh="$(added 2026-12-11T04:41:00Z), $(t95_removed 2026-12-11T04:42:00Z failed_checks github-merge-queue "$t95_G1")"
+t95_enq_hh_case t95_enq_infra_retry_after_health_hold_refused hist "$t95_tl_1hh" "$t95_G1:50001:1" 15 '^refused: health-hold-needs-health-readmit' --retry-of "$t95_H1" --infra-retry "not infra"
+
+# 4. --live and --group-sha (including cross-attempt misattribution regression)
+run_scenario -e '^mq: status: --live requires --attempt HANDLE' t95_status_live_needs_attempt 2 '^$' -- status --live
+run_scenario -e '^mq: status: --group-sha requires --attempt HANDLE' t95_status_gsha_needs_attempt 2 '^$' -- status --group-sha "$W_G"
+run_scenario -e '^mq: status: --group-sha must be a 40-hex' t95_status_gsha_bad 2 '^$' -- status --attempt "$W_HANDLE" --group-sha notasha
+run_scenario -e '^mq: wait: --group-sha must be a 40-hex' t95_wait_gsha_bad 2 '^$' -- wait "$W_HANDLE" --group-sha notasha
+
+# --live bypasses cached local receipt outcome
+sattempt t95_status_live_bypasses_cache merged
+mresp t95_status_live_bypasses_cache landed 500
+qrender t95_status_live_bypasses_cache
+scenario_start t95_status_live_bypasses_cache "$(mdir t95_status_live_bypasses_cache)"
+mkdir -p "$sb/$W_STATE_REL"
+jq -cn --arg h "$W_HANDLE" '{v: 1, handle: $h, outcome: "merged", recovery: "none", group_commits: []}' \
+  >"$sb/$W_STATE_REL/receipt-$(hsha "$W_HANDLE").json"
+scenario_run -e 'outcome not known: compare-500' 0 '^\{.*\}$' -- status --attempt "$W_HANDLE" --live
+scenario_end
+sjson t95_status_live_bypasses_cache "keys_unsorted == $S_KEYS and .outcome == null and .recovery == \"resume\" and (.unavailable | index(\"outcome\")) != null"
+
+# Two admissions on same PR head: Attempt 1 (W_AT, W_X) removed; Attempt 2 (04:10:00Z, W_G) merged.
+t95_H_M2=$(henc "$(wjson MQE_m2 2026-12-11T04:10:00Z 22222222-2222-4222-8222-222222222299)")
+t95_tl_two_attempts="[$(wremoved failed_checks github-merge-queue "$W_X"),
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T04:10:00Z\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}},
+  {__typename: \"RemovedFromMergeQueueEvent\", createdAt: \"2026-12-11T04:15:00Z\", reason: \"merged\", actor: {login: \"github-merge-queue\"}, beforeCommit: {oid: \"$W_G\"}},
+  {__typename: \"MergedEvent\", createdAt: \"2026-12-11T04:15:01Z\", commit: {oid: \"$W_G\"}}]"
+
+# Attempt 1 with its own group SHA W_X -> cleanly attributed as removed!
+sattempt t95_status_gsha_attempt1_ok removed
+mjq t95_status_gsha_attempt1_ok entry-gone.json ".data.repository.pullRequest.state = \"MERGED\" | .data.repository.pullRequest.mergeCommit = {oid: \"$W_G\"}"
+wtl t95_status_gsha_attempt1_ok timeline.json "$t95_tl_two_attempts"
+medit t95_status_gsha_attempt1_ok gcommit 2 "api repos/o/r/commits/$W_X"
+medit t95_status_gsha_attempt1_ok c.g 2 "api repos/o/r/actions/runs?event=merge_group&head_sha=$W_X&per_page=100&page=1"
+mjq t95_status_gsha_attempt1_ok group-runs.json ".workflow_runs[0].head_sha = \"$W_X\""
+printf 'status --attempt %s --group-sha %s\n' "$W_HANDLE" "$W_X" >"$(mdir t95_status_gsha_attempt1_ok)/args"
+wrun t95_status_gsha_attempt1_ok 0 '^\{.*\}$'
+sjson t95_status_gsha_attempt1_ok ".outcome == \"removed\" and .group_sha == \"$W_X\" and .landed_sha == null"
+
+# Attempt 2 with its own group SHA W_G -> cleanly attributed and live-verified as merged!
+sattempt t95_status_gsha_attempt2_ok merged
+medit t95_status_gsha_attempt2_ok e.gone 2 'api graphql *node(id:*-f entry=MQE_m2'
+wtl t95_status_gsha_attempt2_ok timeline.json "$t95_tl_two_attempts"
+printf 'status --attempt %s --group-sha %s\n' "$t95_H_M2" "$W_G" >"$(mdir t95_status_gsha_attempt2_ok)/args"
+wrun t95_status_gsha_attempt2_ok 0 '^\{.*\}$'
+sjson t95_status_gsha_attempt2_ok ".outcome == \"merged\" and .group_sha == \"$W_G\" and .landed_sha == \"$W_G\""
+
+# CRITICAL REGRESSION: Attempt 1 handle + Attempt 2's valid merged group SHA W_G -> MUST escalate, NEVER false merged!
+sattempt t95_status_gsha_cross_attempt_rejected gone-none
+mjq t95_status_gsha_cross_attempt_rejected entry-gone.json ".data.repository.pullRequest.state = \"MERGED\" | .data.repository.pullRequest.mergeCommit = {oid: \"$W_G\"}"
+wtl t95_status_gsha_cross_attempt_rejected timeline.json "$t95_tl_two_attempts"
+printf 'status --attempt %s --group-sha %s\n' "$W_HANDLE" "$W_G" >"$(mdir t95_status_gsha_cross_attempt_rejected)/args"
+wrun -e 'does not match the attributed admission' t95_status_gsha_cross_attempt_rejected 0 '^\{.*\}$'
+sjson t95_status_gsha_cross_attempt_rejected '.outcome == null and .recovery == "escalate" and .landed_sha == null'
+
+# Same cross-attempt regression in mq wait: exits 20 escalate, zero false merged!
+wnew t95_wait_gsha_cross_attempt_rejected none
+mdrop t95_wait_gsha_cross_attempt_rejected e.live
+mjq t95_wait_gsha_cross_attempt_rejected entry-gone.json ".data.repository.pullRequest.state = \"MERGED\" | .data.repository.pullRequest.mergeCommit = {oid: \"$W_G\"}"
+wtl t95_wait_gsha_cross_attempt_rejected timeline.json "$t95_tl_two_attempts"
+printf 'wait %s --group-sha %s --result result.json\n' "$W_HANDLE" "$W_G" >"$(mdir t95_wait_gsha_cross_attempt_rejected)/args"
+wrun -e 'does not match the attributed admission' t95_wait_gsha_cross_attempt_rejected 20 "$(wout indeterminate)"
+assert_json t95_wait_gsha_cross_attempt_rejected cwd/result.json '.outcome == "indeterminate" and .recovery == "escalate"'
+
+# Ambiguous timestamp (two admissions within 1s of W_AT) with --group-sha -> escalates!
+sattempt t95_status_gsha_ambiguous_timestamp gone-none
+wtl t95_status_gsha_ambiguous_timestamp timeline.json "[$(wremoved failed_checks github-merge-queue "$W_X"),
+  {__typename: \"AddedToMergeQueueEvent\", createdAt: \"2026-12-11T03:54:51Z\", actor: {login: \"the-sarge\"}, enqueuer: {login: \"the-sarge\"}},
+  $(wremoved failed_checks github-merge-queue "$W_Z")]"
+printf 'status --attempt %s --group-sha %s\n' "$W_HANDLE" "$W_X" >"$(mdir t95_status_gsha_ambiguous_timestamp)/args"
+wrun -e 'cannot be uniquely attributed' t95_status_gsha_ambiguous_timestamp 0 '^\{.*\}$'
+sjson t95_status_gsha_ambiguous_timestamp '.outcome == null and .recovery == "escalate"'
+
 printf '%s passed, %s failed\n' "$passed" "$failed"
 completed=1
 [ "$failed" -eq 0 ]

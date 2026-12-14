@@ -47,6 +47,9 @@ def str: type == "string" and length > 0;
 def posint: type == "number" and . == floor and . > 0;
 def nonneg: type == "number" and . == floor and . >= 0;
 def isbool: type == "boolean";
+def relpath: type == "string" and length > 0 and test("\\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\z")
+  and ([split("/")[] | select(. == "." or . == "..")] | length) == 0;
+def gh_login: type == "string" and test("\\A[A-Za-z0-9]([A-Za-z0-9-]{0,38})\\z");
 # The global constraints are part of version 1: these fields take exactly one value.
 def pinned($where; $want): if . == $want then empty else "\($where): got \(tojson), want \($want | tojson)" end;
 def keys_exactly($want; $where):
@@ -85,9 +88,14 @@ if type != "object" then "not a JSON object"
 else
   (.required_checks | if type == "array" then map(strings) else [] end) as $checks
   | (.job_env | if type == "object" then keys else [] end) as $job_env_keys
-  | keys_exactly(["version", "required_checks", "task_map", "check_integration_id", "placeholder_label",
+  | (keys - ["version", "required_checks", "task_map", "check_integration_id", "placeholder_label",
       "workflow_contract_run", "placeholder_sha256", "job_env", "lanes", "merge_queue", "queue_mode",
-      "direct_mode", "pull_request", "protections", "bypass_actors", "repository", "dormant_baseline"]; ""),
+      "direct_mode", "pull_request", "protections", "bypass_actors", "repository", "dormant_baseline",
+      "post_merge_health"] | .[] | "unexpected key \(.)"),
+    (["version", "required_checks", "task_map", "check_integration_id", "placeholder_label",
+      "workflow_contract_run", "placeholder_sha256", "job_env", "lanes", "merge_queue", "queue_mode",
+      "direct_mode", "pull_request", "protections", "bypass_actors", "repository", "dormant_baseline"]
+      - keys | .[] | "missing key \(.)"),
   (if .version == 1 then empty else "version: got \(.version | tojson), want 1" end),
   (.required_checks | names_list("required_checks")),
   (.task_map
@@ -169,7 +177,33 @@ else
         (.protections | names_list("dormant_baseline.protections")),
         (.bypass_actors | if type == "array" then empty else "dormant_baseline.bypass_actors: want a list" end),
         (.repository | repo_settings("dormant_baseline.repository"; false))
-      end)
+      end),
+  (if has("post_merge_health") then
+    .post_merge_health
+    | if type != "object" then "post_merge_health: want a mapping"
+      else keys_exactly(["command", "gate_script", "permissions", "override_actors"]; "post_merge_health: "),
+        (if has("command") and (.command | relpath | not)
+         then "post_merge_health.command: want a safe repo-relative path" else empty end),
+        (if has("gate_script") and (.gate_script | relpath | not)
+         then "post_merge_health.gate_script: want a safe repo-relative path" else empty end),
+        (if has("permissions") then .permissions
+          | if type != "object" or (keys | length) == 0
+            then "post_merge_health.permissions: want a non-empty mapping of read-only actions/issues permissions"
+            else
+              (keys - ["actions", "issues"] | .[] | "post_merge_health.permissions: unexpected scope \(.)"),
+              (to_entries[] | select(.key == "actions" or .key == "issues")
+                | select(.value != "read")
+                | "post_merge_health.permissions.\(.key): got \(.value | tojson), want \"read\"")
+            end
+         else empty end),
+        (if has("override_actors") then .override_actors
+          | if type != "array" or length == 0 or (all(.[]; gh_login) | not)
+              or ((map(ascii_downcase) | unique | length) != length)
+            then "post_merge_health.override_actors: want a non-empty list of distinct GitHub usernames"
+            else empty end
+         else empty end)
+      end
+   else empty end)
 end
 '
 

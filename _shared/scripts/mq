@@ -15,8 +15,8 @@
 #             2 usage or local failure
 #   enqueue   0 admitted; 12 head changed; 14 base moved; 15 refused; 20 indeterminate;
 #             2 usage or local failure
-#   wait      0 merged; 10 removed; 16 withdrawn; 11 closed; 12 superseded;
-#             13 merged-unverified; 20 indeterminate; 2 usage or local failure
+#   wait      0 merged; 10 removed; 16 withdrawn; 17 health-hold; 11 closed;
+#             12 superseded; 13 merged-unverified; 20 indeterminate; 2 usage or local failure
 #   status    0 report printed; 20 unreadable; 2 usage or local failure
 # Exit 2, for every command, is a usage error or a local failure: a missing required tool
 # (gh, jq and git; shape needs only jq and yq; evidence, enqueue, wait and status
@@ -49,7 +49,8 @@
 #   documented in the evidence section below.
 #
 # mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE [--repo OWNER/NAME]
-#            [--jump] [--retry-of HANDLE --infra-retry TEXT] [--readmit] [--resume]
+#            [--jump] [--retry-of HANDLE --infra-retry TEXT] [--readmit]
+#            [--health-readmit HANDLE] [--health-auth] [--checkout DIR] [--resume]
 #   Admits a certified head to the merge queue with at most one enqueuePullRequest call
 #   per op ID, across killed processes and across hosts provided that every host but the
 #   one that launched the op passes --resume: --resume reconciles read-only when this
@@ -59,14 +60,14 @@
 #   the result file and the steps are documented in the attempts and enqueue sections
 #   below.
 #
-# mq wait <handle> [--result FILE]
+# mq wait <handle> [--result FILE] [--group-sha SHA]
 #   Follows one admitted attempt until GitHub ends it and reports that attempt's own
 #   outcome: prints <outcome> <handle> (merged 0, removed 10, closed 11, superseded 12,
-#   merged-unverified 13, withdrawn 16, indeterminate 20), the detail on stderr, and
-#   writes the result file. The rules are documented in the wait section below.
+#   merged-unverified 13, withdrawn 16, health-hold 17, indeterminate 20), the detail on
+#   stderr, and writes the result file. The rules are documented in the wait section below.
 #
 # mq status [--repo OWNER/NAME]
-# mq status --attempt HANDLE [--repo OWNER/NAME]
+# mq status --attempt HANDLE [--repo OWNER/NAME] [--live] [--group-sha SHA]
 #   Read-only. Prints the default branch's queue and its unfinished merge_group runs,
 #   each matched, orphan or unresolved (decision 6), or with --attempt only the
 #   attempt's status JSON; exit 0, or 20 when a read the report rests on fails. The
@@ -144,19 +145,20 @@ Usage of evidence: mq evidence <run-id> --attempt N --expect-sha SHA
   report it to the owner)
 Usage of enqueue: mq enqueue <pr> --op UUID --head SHA --assessed-base SHA --result FILE
                     [--repo OWNER/NAME] [--jump] [--retry-of HANDLE --infra-retry TEXT]
-                    [--readmit] [--resume]
+                    [--readmit] [--health-readmit HANDLE] [--health-auth]
+                    [--checkout DIR] [--resume]
   prints the attempt handle (exit 0), base-moved <sha> (14), or head-changed: (12),
   refused: (15) or indeterminate: (20) with a detail; the result file says how to
   recover: none, resume (the same op again), escalate (the owner) or new-op; exit 2
   writes outcome error. --resume: required on every host but the one that launched the
   op; with no local intent for the op it reconciles read-only and never sends
-Usage of wait:  mq wait <handle> [--result FILE]
+Usage of wait:  mq wait <handle> [--result FILE] [--group-sha SHA]
   prints <outcome> <handle>: merged (0), removed (10), closed (11), superseded (12),
-  merged-unverified (13), withdrawn (16) or indeterminate (20); the detail goes to
-  stderr and the result file; exit 2 writes outcome error. Refused because another
-  watcher holds the entry's lock: 20, and no result file
+  merged-unverified (13), withdrawn (16), health-hold (17) or indeterminate (20); the
+  detail goes to stderr and the result file; exit 2 writes outcome error. Refused
+  because another watcher holds the entry's lock: 20, and no result file
 Usage of status: mq status [--repo OWNER/NAME]
-                 mq status --attempt HANDLE [--repo OWNER/NAME]
+                 mq status --attempt HANDLE [--repo OWNER/NAME] [--live] [--group-sha SHA]
   read-only; prints the default branch's queue, fields separated by one space, - for
   null: the header "position pr entry state head group", one line per live entry, then
   the header "class run pr group url detail" and one line per unfinished ci.yml
@@ -391,6 +393,11 @@ def P: "github.event_name == 'pull_request' && github.event.pull_request.base.re
 def ON: "${{ \(P) }}";
 def OFF: "${{ !(\(P)) }}";
 def GROUP: "${{ github.event_name == 'merge_group' }}";
+def HEALTH_GATE_ENV: {GH_TOKEN: "${{ github.token }}", MQ_BASE_SHA: "${{ github.event.merge_group.base_sha }}",
+  MQ_BASE_REF: "${{ github.event.merge_group.base_ref }}", MQ_HEAD_SHA: "${{ github.event.merge_group.head_sha }}",
+  MQ_HEAD_REF: "${{ github.event.merge_group.head_ref }}"};
+def health_gate_run($phase):
+  "set -euo pipefail\nd=$(mktemp -d)\ntrap 'rm -rf \"$d\"' EXIT\ngit archive \"$MQ_BASE_SHA\" | tar -x -C \"$d\"\nrc=0\n(cd \"$d\" && \"./\($p.post_merge_health.gate_script)\" \($phase)) || rc=$?\nif [ \"$rc\" -eq 42 ]; then\n  echo \"held=true\" >> \"$GITHUB_OUTPUT\"\n  exit 0\nfi\nexit \"$rc\"\n";
 def JOB_GUARD: "${{ github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}";
 def CONCURRENCY: "ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}";
 def PR_TYPES: ["opened", "synchronize", "reopened", "ready_for_review"];
@@ -441,8 +448,22 @@ def want_steps($id; $lane):
         {name: "Queue policy", if: GROUP, run: "./scripts/ci-queue-policy.sh group",
          env: {GH_TOKEN: "${{ github.token }}", MQ_BASE_SHA: "${{ github.event.merge_group.base_sha }}",
                MQ_BASE_REF: "${{ github.event.merge_group.base_ref }}"}}]
+       + (if $p | has("post_merge_health") then
+            [{name: "Health gate (pre)", id: "health_pre", if: GROUP, shell: "bash",
+              env: HEALTH_GATE_ENV, run: health_gate_run("pre")},
+             {name: "Health hold (pre)",
+              if: "${{ github.event_name == 'merge_group' && steps.health_pre.outputs.held == 'true' }}",
+              shell: "bash", run: "echo 'post-merge CI health hold (pre)' >&2\nexit 1\n"}]
+          else [] end)
      else [] end)
-  + [{name: "Task", if: OFF, run: ($p.task_map[$id] // "task \($id)")}];
+  + [{name: "Task", if: OFF, run: ($p.task_map[$id] // "task \($id)")}]
+  + (if $id == "ci-required" and ($p | has("post_merge_health")) then
+       [{name: "Health gate (post)", id: "health_post", if: GROUP, shell: "bash",
+         env: HEALTH_GATE_ENV, run: health_gate_run("post")},
+        {name: "Health hold (post)",
+         if: "${{ github.event_name == 'merge_group' && steps.health_post.outputs.held == 'true' }}",
+         shell: "bash", run: "echo 'post-merge CI health hold (post)' >&2\nexit 1\n"}]
+     else [] end);
 def step_problems($id; $want; $got):
   if ($got | type) != "array" then "steps: got \($got | tojson), want a list"
   else
@@ -505,7 +526,10 @@ def workflow_problems:
    else empty end),
   (if has("concurrency") then cmp({group: CONCURRENCY, "cancel-in-progress": true}; .concurrency; "concurrency"; null) | "workflow: \(.)"
    else empty end),
-  (if has("permissions") then cmp({contents: "read"}; .permissions; "permissions"; null) | "workflow: \(.)" else empty end),
+  (if has("permissions") then
+     cmp((if $p | has("post_merge_health") then ({contents: "read"} + $p.post_merge_health.permissions) else {contents: "read"} end);
+       .permissions; "permissions"; null) | "workflow: \(.)"
+   else empty end),
   (if has("jobs") then
      .jobs as $jobs
      | if ($jobs | type) != "object" then "workflow: jobs: want a mapping"
@@ -1560,7 +1584,12 @@ def step($j; $n; $want):
      else $m[0] as $j
        | step($j; "Task"; "success"), step($j; "Placeholder"; "skipped"),
          (if $event == "merge_group" and $c == "ci-required"
-          then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success") else empty end)
+          then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success"),
+            (if $health_gate then
+               step($j; "Health gate (pre)"; "success"), step($j; "Health hold (pre)"; "skipped"),
+               step($j; "Health gate (post)"; "success"), step($j; "Health hold (post)"; "skipped")
+             else empty end)
+          else empty end)
      end)]
 | (map(select(startswith("pending "))) + map(select(startswith("pending ") | not)))[]
 JQ
@@ -1577,7 +1606,8 @@ ev_jobs() {
     "$ev_tmp/jobs.json" >/dev/null 2>&1 || ev_stop jobs-malformed
   [ "$(jq length "$ev_tmp/jobs.json")" != 0 ] || ev_pending "jobs not yet published"
   # Into a file first: a predicate that fails must never read as no findings.
-  jq -r --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
+  jq -r --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" \
+    --argjson health_gate "${2:-false}" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
     >"$ev_tmp/jobs.findings" || die 2 "evidence: internal error: the jobs predicate failed"
   while IFS= read -r line; do
     case $line in
@@ -1680,10 +1710,12 @@ cmd_evidence() {
   head_pol=$ev_pol
 
   # Step 4: the jobs, against the base policy's required checks.
+  local health_gate=false
   if [ -n "$base_pol" ]; then
     checks=$(jq -c .required_checks "$base_pol") || die 2 "evidence: internal error: cannot read required_checks"
+    if jq -e 'has("post_merge_health")' "$base_pol" >/dev/null 2>&1; then health_gate=true; fi
   fi
-  ev_jobs "$checks"
+  ev_jobs "$checks" "$health_gate"
 
   # Step 5: the workflow at the executed revision.
   if [ ! -f "$ev_tmp/head/wf/ci.yml" ]; then
@@ -2089,7 +2121,10 @@ IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
     else . end)) as $w
 # R27: closed at a removal (mq_closed_before) reads timeline order.
 | ($w.attempts | map(. + {class: (mq_removal_class(.index as $i | $all | mq_closed_before($i))
-      | if . == "merged" or . == "unknown" then "indeterminate" else . end)})) as $a
+      | if . == "merged" or . == "unknown" then "indeterminate" else . end)}
+    | if .class == "failure" and .reason == "failed_checks" and (.before | type) == "string"
+        and (.before as $b | ($health_holds | index($b)) != null)
+      then .class = "health-hold" else . end)) as $a
 | ([$a[] | select(.class == "failure")] | length) as $failures
 | ($a | last) as $last
 | if $w.err != null then "escalate \($w.err)"
@@ -2101,10 +2136,20 @@ IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
   elif ($a | length) == 0 then
     if $readmit == "true" then "refuse readmit-without-withdrawal"
     elif $retry == "true" then "refuse retry-without-failure"
+    elif $health_readmit == "true" then "refuse health-readmit-without-health-hold"
     else "ok first" end
   # The second-failure stop holds for the head whatever followed it: a later withdrawal
-  # does not reopen readmission (C-007).
+  # or verified health-hold does not reopen readmission (C-007).
   elif $failures >= 2 then "refuse second-failure (\($failures) failure-class removals since the head became current)"
+  elif $last.class == "health-hold" then
+    if $readmit == "true" then "refuse readmit-after-health-hold"
+    elif $retry == "true" then "refuse health-hold-needs-health-readmit (removed at \($last.at))"
+    elif $health_readmit != "true" then "refuse health-hold-needs-health-readmit (removed at \($last.at))"
+    elif ($health_group != "" and $last.before == $health_group)
+      or (([$a[] | select(.added | mq_near($health_at))] | length) == 1 and ($last.added | mq_near($health_at)))
+    then "ok health-readmit"
+    else "escalate the health-hold attempt cannot be tied to --health-readmit (\($a | length) admissions)" end
+  elif $health_readmit == "true" then "refuse health-readmit-without-health-hold"
   elif $last.class == "withdrawn" then
     if $readmit == "true" then "ok readmit"
     elif $retry == "true" then "refuse withdrawn-retry"
@@ -2120,6 +2165,181 @@ IFS= read -r -d '' MQ_HISTORY_JQ <<'JQ' || true
     or (($a | length) == 1 and ($last.added | mq_near($retry_at))) then "ok retry"
   else "escalate the failed attempt cannot be tied to --retry-of (\($a | length) admissions, no recorded group commit)" end
 JQ
+
+# Verified health-only removal classification (Task 9.5).
+# Pure check on attempt-1 jobs JSON: returns "candidate pre", "candidate post", or
+# "no <reason>". Any incomplete job, failed setup/gate/Task step, or missing contract
+# step fails closed.
+IFS= read -r -d '' MQ_HEALTH_HOLD_JOBS_JQ <<'JQ' || true
+def step1($j; $n):
+  [$j.steps[] | select(.name == $n)] as $s
+  | if ($s | length) == 1 then $s[0].conclusion else "__missing__" end;
+if (type == "array" and length > 0 and all(.[]; type == "object"
+    and (.name | type) == "string" and (.status | type) == "string"
+    and (.steps | type) == "array" and all(.steps[]; type == "object" and (.name | type) == "string"))) | not
+then "no jobs-malformed"
+elif any(.[]; .status != "completed" or (.conclusion | type) != "string")
+then "no incomplete-jobs"
+else
+  [.[] | select(.name == "ci-required")] as $req
+  | if ($req | length) != 1 then "no ci-required-count"
+    elif $req[0].conclusion != "failure" then "no ci-required-not-failure"
+    else
+      $req[0] as $j
+      | (step1($j; "Placeholder")) as $ph
+      | (step1($j; "Workflow contract")) as $wc
+      | (step1($j; "Queue policy")) as $qp
+      | (step1($j; "Health gate (pre)")) as $gpre
+      | (step1($j; "Health hold (pre)")) as $hpre
+      | (step1($j; "Task")) as $task
+      | (step1($j; "Health gate (post)")) as $gpost
+      | (step1($j; "Health hold (post)")) as $hpost
+      | ["Placeholder", "Workflow contract", "Queue policy",
+         "Health gate (pre)", "Health hold (pre)", "Task",
+         "Health gate (post)", "Health hold (post)"] as $known
+      | ([$j.steps[] | .name as $sn | select(($known | index($sn)) == null)
+          | select(.conclusion != "success" and .conclusion != "skipped")] | length) as $bad_other
+      | if $bad_other > 0 then "no other-step-failed"
+        elif $ph != "skipped" or $wc != "success" or $qp != "success" then "no contract-steps-not-passed"
+        elif $gpre == "success" and $hpre == "failure" and $task == "skipped"
+          and $gpost == "skipped" and $hpost == "skipped"
+        then "candidate pre"
+        elif $gpre == "success" and $hpre == "skipped" and $task == "success"
+          and $gpost == "success" and $hpost == "failure"
+        then "candidate post"
+        else "no not-health-hold-steps" end
+    end
+end
+JQ
+
+mq_hh_state=''
+mq_hh_detail=''
+
+# _mq_hh_verify_sub <jobs-json> <group-sha> <run-json>: runs in a subshell via mq_capture
+# so rev_snapshot's rev_stop stays isolated. Prints "<verified|no|unreadable> <detail>".
+_mq_hh_verify_sub() {
+  local jobs_json=$1 group_sha=$2 run_json=$3 phase run_id body base_sha head_tree base_tree
+  local errors out rc=0 other_bad
+  _mq_hh_tmp=''
+  hh_stop() { printf 'unreadable %s\n' "$1"; exit 0; }
+  if ! jq -e 'type == "object" and .status == "completed" and .conclusion == "failure"
+      and .run_attempt == 1 and (.id | type) == "number"' <<<"$run_json" >/dev/null 2>&1; then
+    printf 'no run-not-failed-attempt-1\n'
+    return 0
+  fi
+  run_id=$(jq -r '.id' <<<"$run_json")
+  phase=$(jq -r "$MQ_HEALTH_HOLD_JOBS_JQ" <<<"$jobs_json" 2>/dev/null) || {
+    printf 'no jobs-jq-error\n'
+    return 0
+  }
+  case $phase in
+    candidate\ pre | candidate\ post) phase=${phase#candidate } ;;
+    *) printf '%s\n' "$phase"; return 0 ;;
+  esac
+  # Step 2: verify base policy declares post_merge_health, head ci.yml conforms to shape,
+  # and no other required check failed.
+  gh_call body api "repos/$mq_repo/commits/$group_sha"
+  [ "$MQ_ERR" = ok ] || hh_stop "group-commit-$(mq_status)"
+  if ! IFS=$'\x1f' read -r head_tree base_sha <<<"$(jq -r '
+      if (.commit.tree.sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+        and (.parents | type == "array" and length == 1)
+        and (.parents[0].sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+      then [.commit.tree.sha, .parents[0].sha] | join("\u001f") else error("malformed") end' <<<"$body" 2>/dev/null)"; then
+    printf 'no group-commit-malformed\n'
+    return 0
+  fi
+  gh_call body api "repos/$mq_repo/commits/$base_sha"
+  [ "$MQ_ERR" = ok ] || hh_stop "base-commit-$(mq_status)"
+  base_tree=$(jq -r '.commit.tree.sha | select(type == "string" and test("\\A[0-9a-f]{40}\\z"))' <<<"$body" 2>/dev/null) || base_tree=''
+  [ -n "$base_tree" ] || { printf 'no base-commit-malformed\n'; return 0; }
+
+  _mq_hh_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mq.hh.XXXXXX") || hh_stop "mktemp-failed"
+  trap 'rm -rf "${_mq_hh_tmp:-}"' EXIT
+  rev_stop=hh_stop rev_find=hh_stop
+  rev_snapshot "$base_tree" "$_mq_hh_tmp/base" policies
+  if [ -z "$rev_active_sha" ] || [ -n "$rev_pending_sha" ]; then
+    printf 'no base-policy-not-active\n'
+    return 0
+  fi
+  rev_blob "$rev_active_sha" "$_mq_hh_tmp/base/policy.json" policy-merge-queue.json || hh_stop "base-policy-unreadable"
+  errors=$(ciq_schema_errors "$_mq_hh_tmp/base/policy.json") || hh_stop "base-policy-uncheckable"
+  if [ -n "$errors" ] || ! jq -e 'has("post_merge_health")' "$_mq_hh_tmp/base/policy.json" >/dev/null 2>&1; then
+    printf 'no base-policy-no-post-merge-health\n'
+    return 0
+  fi
+  rev_snapshot "$head_tree" "$_mq_hh_tmp/head" workflows
+  if [ ! -f "$_mq_hh_tmp/head/wf/ci.yml" ]; then
+    printf 'no head-ci-yml-missing\n'
+    return 0
+  fi
+  mq_capture out rc cmd_shape "$_mq_hh_tmp/head/wf/ci.yml" --policy "$_mq_hh_tmp/base/policy.json" --others "$_mq_hh_tmp/head/wf" 2>/dev/null
+  if [ "$rc" != 0 ]; then
+    printf 'no head-ci-yml-shape-mismatch\n'
+    return 0
+  fi
+  other_bad=$(jq -r --slurpfile p "$_mq_hh_tmp/base/policy.json" '
+    ($p[0].required_checks | map(select(. != "ci-required"))) as $others
+    | [.[] | select(.name as $n | $others | index($n) != null)
+        | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "cancelled")
+        | "\(.name)=\(.conclusion)"] | join(",")' <<<"$jobs_json" 2>/dev/null) || {
+    printf 'no other-lanes-uncheckable\n'
+    return 0
+  }
+  if [ -n "$other_bad" ]; then
+    printf 'no other-lane-failed:%s\n' "$other_bad"
+    return 0
+  fi
+  printf 'verified health-hold (%s) on run %s attempt 1\n' "$phase" "$run_id"
+}
+
+mq_health_hold_verify_jobs() { # <jobs-json> <group-sha> <run-json>
+  local out rc=0
+  mq_hh_state=no mq_hh_detail=''
+  mq_capture out rc _mq_hh_verify_sub "$1" "$2" "$3"
+  out=${out%%$'\n'*}
+  case $out in
+    verified\ *) mq_hh_state=verified mq_hh_detail=${out#verified } ;;
+    unreadable\ *) mq_hh_state=unreadable mq_hh_detail=${out#unreadable } ;;
+    *) mq_hh_state=no mq_hh_detail=${out#no } ;;
+  esac
+}
+
+# mq_health_hold_verify_run <group-sha> <run-json>: fetches attempt-1 jobs when run is a
+# completed failure at attempt 1, then delegates to mq_health_hold_verify_jobs.
+mq_health_hold_verify_run() {
+  local group_sha=$1 run_json=$2 run_id jobs_json
+  mq_hh_state=no mq_hh_detail=''
+  if ! jq -e 'type == "object" and .status == "completed" and .conclusion == "failure"
+      and .run_attempt == 1 and (.id | type) == "number"' <<<"$run_json" >/dev/null 2>&1; then
+    mq_hh_detail=run-not-failed-attempt-1
+    return 0
+  fi
+  run_id=$(jq -r '.id' <<<"$run_json")
+  gh_paginate jobs_json .jobs "repos/$mq_repo/actions/runs/$run_id/attempts/1/jobs"
+  if [ "$MQ_ERR" != ok ]; then
+    mq_hh_state=unreadable mq_hh_detail="jobs-$(mq_status)"
+    return 0
+  fi
+  mq_health_hold_verify_jobs "$jobs_json" "$group_sha" "$run_json"
+}
+
+# mq_health_hold_verify <group-sha> <pr> <target>: fetches runs on <group-sha>, then
+# verifies attempt-1 health hold.
+mq_health_hold_verify() {
+  local group_sha=$1 pr=$2 target=$3 runs n run_json
+  mq_hh_state=no mq_hh_detail=''
+  if ! mq_group_runs runs "$group_sha" "$target" "$pr"; then
+    mq_hh_state=unreadable mq_hh_detail=$mq_read_detail
+    return 0
+  fi
+  n=$(jq length <<<"$runs")
+  if [ "$n" != 1 ]; then
+    mq_hh_state=no mq_hh_detail="runs-count-$n"
+    return 0
+  fi
+  run_json=$(jq -c '.[0]' <<<"$runs")
+  mq_health_hold_verify_run "$group_sha" "$run_json"
+}
 
 # Output state of one enqueue run.
 enq_result=''
@@ -2438,18 +2658,47 @@ enq_history() {
 }
 
 # enq_retry_rule: MQ_HISTORY_JQ on enq_timeline (the history read and again the final
-# reads' timeline). The --retry-of handle's receipt, when this host has one, supplies
-# group_sha (written by `mq wait`), consumed as the rule's $group.
+# reads' timeline). The --retry-of / --health-readmit handle's receipt, when this host has
+# one, supplies group_sha (written by `mq wait`), consumed as $group / $health_group.
 enq_retry_rule() {
   local group='' retry=false retry_at='' r receipt
+  local health_readmit=false health_at='' health_group='' health_holds='[]' shas sha
   if [ -n "$enq_retry_of" ]; then
     retry=true retry_at=$enq_retry_at
     [ "$enq_retry_base" = "$enq_target" ] || enq_fail 15 "retry-of-other-target: the handle targets $enq_retry_base"
     receipt=$(mq_receipt_path "$enq_dir" "$enq_retry_of")
     if [ -f "$receipt" ]; then group=$(jq -r '.group_sha // "" | strings' "$receipt" 2>/dev/null) || group=''; fi
   fi
+  if [ -n "$enq_health_readmit" ]; then
+    health_readmit=true health_at=$enq_health_at
+    [ "$enq_health_base" = "$enq_target" ] || enq_fail 15 "health-readmit-other-target: the handle targets $enq_health_base"
+    receipt=$(mq_receipt_path "$enq_dir" "$enq_health_readmit")
+    if [ -f "$receipt" ]; then health_group=$(jq -r '.group_sha // "" | strings' "$receipt" 2>/dev/null) || health_group=''; fi
+  fi
+  if [ -f "$enq_mode_dir/active.json" ] && jq -e 'has("post_merge_health")' "$enq_mode_dir/active.json" >/dev/null 2>&1; then
+    shas=$(jq -r --arg s "$enq_head" "$MQ_READY_DEFS"'
+      mq_head_index($s) as $h
+      | [to_entries[] | select(.key > $h and .value.__typename == "RemovedFromMergeQueueEvent"
+          and .value.reason == "failed_checks" and (.value.actor.login? // "") == "github-merge-queue"
+          and (.value.beforeCommit.oid? | type == "string" and test("\\A[0-9a-f]{40}\\z")))
+         | .value.beforeCommit.oid] | unique | .[]' <<<"$enq_timeline" 2>/dev/null) || shas=''
+    for sha in $shas; do
+      mq_health_hold_verify "$sha" "$enq_pr" "$enq_target"
+      case $mq_hh_state in
+        verified)
+          health_holds=$(jq -cn --argjson arr "$health_holds" --arg s "$sha" '$arr + [$s]') ||
+            die 2 "enqueue: internal error: health holds list"
+          ;;
+        unreadable)
+          enq_end 20 resume "health-hold verification on $sha unreadable ($mq_hh_detail)"
+          ;;
+      esac
+    done
+  fi
   r=$(jq -r --arg s "$enq_head" --arg readmit "$enq_readmit" --arg retry "$retry" --arg retry_at "$retry_at" \
-    --arg group "$group" "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_HISTORY_JQ" <<<"$enq_timeline") || die 2 "enqueue: internal error: retry rule"
+    --arg group "$group" --arg health_readmit "$health_readmit" --arg health_at "$health_at" \
+    --arg health_group "$health_group" --argjson health_holds "$health_holds" \
+    "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_HISTORY_JQ" <<<"$enq_timeline") || die 2 "enqueue: internal error: retry rule"
   case $r in
     ok\ *) ;;
     refuse\ *) enq_fail 15 "${r#refuse }" ;;
@@ -2550,6 +2799,95 @@ enq_final_reads() {
   tip=$(jq -r "$MQ_SHA_SELECT"' .commit.sha | sha_only' <<<"$body" 2>/dev/null) || tip=''
   [[ $tip =~ $MQ_SHA_RE ]] || enq_end 20 resume "final reads: target tip unreadable (branch-malformed)"
   [ "$tip" = "$enq_assessed" ] || enq_fail 14 "base-moved $tip"
+  enq_health_check
+}
+
+# enq_health_check: when the verified active policy declares post_merge_health, re-run
+# its declared command from a clean git archive of the trusted base commit $enq_assessed
+# (never a caller-supplied command or untrusted working tree). On red/unknown, fail closed
+# with zero admission mutations unless --health-auth verifies a bound PR comment from an
+# actor in post_merge_health.override_actors.
+enq_health_check() {
+  local pol="$enq_mode_dir/active.json" h_cmd h_actors checkout h_dir h_out h_rc=0
+  local h_state h_reason h_main h_inc comments matched
+  [ -f "$pol" ] || return 0
+  jq -e 'has("post_merge_health")' "$pol" >/dev/null 2>&1 || return 0
+  h_cmd=$(jq -r '.post_merge_health.command' "$pol") || die 2 "enqueue: internal error: post_merge_health.command"
+  h_actors=$(jq -c '.post_merge_health.override_actors | map(ascii_downcase)' "$pol") ||
+    die 2 "enqueue: internal error: post_merge_health.override_actors"
+  checkout=${enq_checkout:-.}
+  if ! git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 ||
+     ! git -C "$checkout" cat-file -e "$enq_assessed^{commit}" 2>/dev/null; then
+    enq_end 20 resume "health-base-unavailable: trusted base commit $enq_assessed not present in checkout $checkout"
+  fi
+  h_dir="$mq_tmp/health-base"
+  rm -rf "$h_dir"
+  mkdir -p "$h_dir"
+  if ! (git -C "$checkout" archive "$enq_assessed" | tar -x -C "$h_dir") 2>/dev/null; then
+    enq_end 20 resume "health-base-unavailable: failed to archive trusted base commit $enq_assessed"
+  fi
+  h_state=unknown h_reason='' h_main='' h_inc=''
+  if [ -x "$h_dir/$h_cmd" ]; then
+    set +e
+    h_out=$(cd "$h_dir" && "./$h_cmd" 2>/dev/null)
+    h_rc=$?
+    set -e
+    if mq_one_json "$h_out" && IFS=$'\x1f' read -r h_state h_main h_inc h_reason <<<"$(jq -r '
+        if type == "object" and (.state | type == "string") then
+          [.state,
+           (.main_sha // "" | if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else "" end),
+           (.incident.number? // "" | if type == "number" and . == floor and . > 0 then tostring else "" end),
+           (.reason // "" | if type == "string" then gsub("[\\r\\n]+"; " ") else "" end)] | join("\u001f")
+        else error("malformed") end' <<<"$h_out" 2>/dev/null)"; then
+      case "$h_rc:$h_state" in
+        0:green | 0:pending) return 0 ;;
+        1:red) ;;
+        *) h_state=unknown h_reason=${h_reason:-"health command exited $h_rc with state $h_state"} ;;
+      esac
+    else
+      h_state=unknown h_reason="health command exited $h_rc with unreadable JSON"
+    fi
+  else
+    h_state=unknown h_reason="declared health command $h_cmd missing or not executable at base $enq_assessed"
+  fi
+
+  if [ "$enq_health_auth" != true ]; then
+    enq_fail 15 "health-hold: post-merge health is $h_state${h_reason:+ ($h_reason)}"
+  fi
+  gh_paginate comments . "repos/$mq_repo/issues/$enq_pr/comments"
+  if [ "$MQ_ERR" != ok ]; then
+    enq_end 20 resume "health authorization comments unreadable (comments-$(mq_status))"
+  fi
+  matched=$(jq -r --argjson actors "$h_actors" --arg state "$h_state" --arg pr "$enq_pr" \
+    --arg head "$enq_head" --arg base "$enq_assessed" --arg main_sha "$h_main" --arg inc "$h_inc" '
+    if type != "array" or (all(.[]; type == "object") | not) then error("malformed")
+    else
+      [.[]
+        | select((.user.type? // "") == "User"
+            and ((.user.login? // "" | ascii_downcase) as $u | ($actors | index($u)) != null)
+            and (.body | type) == "string")
+        | .user.login as $login
+        | (.body | [scan("<!--\\s*mq-health-auth:v1\\s+[^>]+?\\s*-->")] | .[])
+        | sub("\\A<!--\\s*mq-health-auth:v1\\s+"; "") | sub("\\s*-->\\z"; "")
+        | [split(" ")[] | select(length > 0) | capture("^(?<k>[a-z_]+)=(?<v>[^\\s]+)$")]
+        | select(length > 0)
+        | (map({key: .k, value: .v}) | from_entries) as $m
+        | select($m.pr == $pr and $m.head == $head)
+        | if $m.kind == "override" and $m.main_sha == $base and $m.state == $state
+          then "override by \($login)"
+          elif $state == "red" and $m.kind == "recovery"
+            and (($m | has("incident")) or ($m | has("main_sha")))
+            and (($m | has("incident") | not) or ($inc != "" and $m.incident == $inc))
+            and (($m | has("main_sha") | not) or ($main_sha != "" and $m.main_sha == $main_sha))
+          then "recovery by \($login)"
+          else empty end]
+      | if length > 0 then .[0] else "" end
+    end' <<<"$comments" 2>/dev/null) || {
+    enq_end 20 resume "health authorization comments unreadable (comments-malformed)"
+  }
+  if [ -z "$matched" ]; then
+    enq_fail 15 "health-auth-invalid: no authorized $h_state recovery/override comment for pr $enq_pr head $enq_head"
+  fi
 }
 
 # Steps 7 and 8: claim, send once, reconcile ------------------------------------------------
@@ -2851,16 +3189,17 @@ cmd_enqueue() {
   local repo_flag='' have_result=0 root f
   enq_pr='' enq_op='' enq_head='' enq_assessed='' enq_result='' enq_jump=false enq_readmit=false
   enq_retry_of='' enq_infra='' enq_resume=0 enq_target='' enq_run_id='' enq_snap=''
+  enq_health_readmit='' enq_health_at='' enq_health_base='' enq_health_auth=false enq_checkout=''
   local have_infra=0
   mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
-      --op=* | --head=* | --assessed-base=* | --result=* | --repo=* | --retry-of=* | --infra-retry=*)
+      --op=* | --head=* | --assessed-base=* | --result=* | --repo=* | --retry-of=* | --infra-retry=* | --health-readmit=* | --checkout=*)
         set -- "${1%%=*}" "${1#*=}" "${@:2}"
         ;;
     esac
     case $1 in
-      --op | --head | --assessed-base | --result | --repo | --retry-of | --infra-retry)
+      --op | --head | --assessed-base | --result | --repo | --retry-of | --infra-retry | --health-readmit | --checkout)
         mq_opt enqueue "$1" $# "${2:-}"
         case $1 in
           --op) enq_op=$2 ;;
@@ -2870,11 +3209,14 @@ cmd_enqueue() {
           --repo) repo_flag=$2 ;;
           --retry-of) enq_retry_of=$2 ;;
           --infra-retry) enq_infra=$2 have_infra=1 ;;
+          --health-readmit) enq_health_readmit=$2 ;;
+          --checkout) enq_checkout=$2 ;;
         esac
         shift 2
         ;;
       --jump) [ "$enq_jump" = false ] || die 2 "enqueue: --jump given twice"; enq_jump=true; shift ;;
       --readmit) [ "$enq_readmit" = false ] || die 2 "enqueue: --readmit given twice"; enq_readmit=true; shift ;;
+      --health-auth) [ "$enq_health_auth" = false ] || die 2 "enqueue: --health-auth given twice"; enq_health_auth=true; shift ;;
       --resume) [ "$enq_resume" = 0 ] || die 2 "enqueue: --resume given twice"; enq_resume=1; shift ;;
       -*) die 2 "enqueue: unknown option $1" ;;
       *)
@@ -2904,14 +3246,28 @@ cmd_enqueue() {
     [ "$mqh_head" = "$enq_head" ] || die 2 "enqueue: --retry-of: the handle names head $mqh_head, not --head"
     [ "$mqh_op" != "$enq_op" ] || die 2 "enqueue: --retry-of: the handle is this op's own"
   fi
+  if [ -n "$enq_health_readmit" ]; then
+    mq_handle_parse "$enq_health_readmit" || die 2 "enqueue: --health-readmit: $mqh_error"
+    [ "$mqh_pr" = "$enq_pr" ] || die 2 "enqueue: --health-readmit: the handle names pr $mqh_pr, not $enq_pr"
+    [ "$mqh_head" = "$enq_head" ] || die 2 "enqueue: --health-readmit: the handle names head $mqh_head, not --head"
+    [ "$mqh_op" != "$enq_op" ] || die 2 "enqueue: --health-readmit: the handle is this op's own"
+  fi
   if [ "$enq_readmit" = true ] && [ -n "$enq_retry_of" ]; then die 2 "enqueue: --readmit and --retry-of exclude each other"; fi
+  if [ -n "$enq_health_readmit" ] && [ -n "$enq_retry_of" ]; then die 2 "enqueue: --health-readmit and --retry-of exclude each other"; fi
+  if [ -n "$enq_health_readmit" ] && [ "$enq_readmit" = true ]; then die 2 "enqueue: --health-readmit and --readmit exclude each other"; fi
   if [ "$enq_readmit" = true ] && [ "$enq_jump" = true ]; then
     die 2 "enqueue: --readmit --jump is not supported: promotion is the owner's native dequeue and admission"
   fi
   resolve_repo mq_repo "$repo_flag"
   if [ -n "$enq_retry_of" ]; then
+    mq_handle_parse "$enq_retry_of" || die 2 "enqueue: --retry-of: $mqh_error"
     [ "$mqh_repo" = "$mq_repo" ] || die 2 "enqueue: --retry-of: the handle names $mqh_repo, not $mq_repo"
     enq_retry_at=$mqh_enqueued_at enq_retry_base=$mqh_base
+  fi
+  if [ -n "$enq_health_readmit" ]; then
+    mq_handle_parse "$enq_health_readmit" || die 2 "enqueue: --health-readmit: $mqh_error"
+    [ "$mqh_repo" = "$mq_repo" ] || die 2 "enqueue: --health-readmit: the handle names $mqh_repo, not $mq_repo"
+    enq_health_at=$mqh_enqueued_at enq_health_base=$mqh_base
   fi
   mq_load_ciq
 
@@ -2938,10 +3294,12 @@ cmd_enqueue() {
     if mkdir "$enq_dir/intent-$enq_op.lock" 2>/dev/null; then
       mq_write_json "$enq_intent" "$(jq -cn --arg op "$enq_op" --arg repo "$mq_repo" --argjson pr "$enq_pr" \
         --arg head "$enq_head" --arg base "$enq_assessed" --argjson jump "$enq_jump" --argjson readmit "$enq_readmit" \
-        --arg retry "$enq_retry_of" --arg infra "$enq_infra" --arg at "$(mq_iso)" --arg host "$(mq_host)" --argjson pid "$$" '
+        --arg retry "$enq_retry_of" --arg infra "$enq_infra" --arg hreadmit "$enq_health_readmit" \
+        --argjson hauth "$enq_health_auth" --arg at "$(mq_iso)" --arg host "$(mq_host)" --argjson pid "$$" '
         def opt: if . == "" then null else . end;
         {v: 1, op: $op, repo: $repo, pr: $pr, head: $head, assessed_base: $base, jump: $jump, readmit: $readmit,
-         retry_of: ($retry | opt), infra_retry: ($infra | opt), state: "prepared", created_at: $at,
+         retry_of: ($retry | opt), infra_retry: ($infra | opt), health_readmit: ($hreadmit | opt),
+         health_auth: $hauth, state: "prepared", created_at: $at,
          created_host: $host, created_pid: $pid, updated_at: $at}')"
       mq_test_point after-prepared
     else
@@ -2957,10 +3315,12 @@ cmd_enqueue() {
   jq -e --arg op "$enq_op" '.v == 1 and .op == $op and (.state | type) == "string"' "$enq_intent" >/dev/null 2>&1 ||
     die 2 "enqueue: $enq_intent is not a version-1 intent of op $enq_op"
   jq -e --arg repo "$mq_repo" --argjson pr "$enq_pr" --arg head "$enq_head" --arg base "$enq_assessed" \
-    --argjson jump "$enq_jump" --argjson readmit "$enq_readmit" --arg retry "$enq_retry_of" --arg infra "$enq_infra" '
+    --argjson jump "$enq_jump" --argjson readmit "$enq_readmit" --arg retry "$enq_retry_of" --arg infra "$enq_infra" \
+    --arg hreadmit "$enq_health_readmit" --argjson hauth "$enq_health_auth" '
     def opt: if . == "" then null else . end;
     .repo == $repo and .pr == $pr and .head == $head and .assessed_base == $base and .jump == $jump
-      and .readmit == $readmit and .retry_of == ($retry | opt) and .infra_retry == ($infra | opt)' \
+      and .readmit == $readmit and .retry_of == ($retry | opt) and .infra_retry == ($infra | opt)
+      and (.health_readmit // null) == ($hreadmit | opt) and (.health_auth // false) == $hauth' \
     "$enq_intent" >/dev/null 2>&1 || {
     enq_exit_recovery=new-op
     die 2 "enqueue: op $enq_op was recorded with other inputs; a new request needs a new op"
@@ -3121,6 +3481,15 @@ IFS= read -r -d '' MQ_WAIT_JQ <<'JQ' || true
 | [$ev[] | select(.__typename == "MergedEvent")] as $merges
 | ($merges[0] // null) as $m
 | [$ev[] | select(.__typename == "AddedToMergeQueueEvent" and .i > $h)] as $adds
+| (reduce ([$ev[] | select(.i > $h)][]) as $v ({open: null, pairs: [], err: null};
+    if .err != null then .
+    elif $v.__typename == "AddedToMergeQueueEvent" then
+      if .open != null then .err = "two admissions without a removal (\(.open) and \($v.createdAt))"
+      else .open = $v.createdAt end
+    elif $v.__typename == "RemovedFromMergeQueueEvent" then
+      if .open == null then .err = "removal at \($v.createdAt) has no admission since the head became current"
+      else .pairs += [{added: .open, rem: $v}] | .open = null end
+    else . end)) as $paired
 | def rec($c): $c != null and any($commits[]; . == $c);
   def ending($r; $how):
     {kind: "ended", how: $how, reason: ($r.reason // "null"), actor: ($r.actor.login? // null),
@@ -3136,6 +3505,26 @@ IFS= read -r -d '' MQ_WAIT_JQ <<'JQ' || true
   elif $m != null and rec($m.commit.oid? // null) then
     {kind: "unresolved", permanent: false,
      why: "merged event at \($m.createdAt) on recorded group commit \($m.commit.oid) without its removal event"}
+  elif $hint != "" then
+    if $paired.err != null then
+      {kind: "unresolved", permanent: true, why: "group-sha hint \($hint) cannot be attributed: \($paired.err)"}
+    else
+      [$paired.pairs[] | select(.added | mq_near($at))] as $near_pairs
+      | (if $paired.open != null and ($paired.open | mq_near($at)) then 1 else 0 end) as $near_open
+      | (($near_pairs | length) + $near_open) as $near_total
+      | if $near_total != 1 then
+          {kind: "unresolved", permanent: true,
+           why: "group-sha hint \($hint) cannot be uniquely attributed (\($near_total) admissions within 1s of \($at))"}
+        elif $near_open == 1 then
+          {kind: "unresolved", permanent: false,
+           why: "the attributed admission at \($paired.open) has no removal event yet"}
+        elif ($near_pairs[0].rem.beforeCommit.oid? // "") == $hint then
+          ending($near_pairs[0].rem; "group-sha hint \($hint) verified against unique admission at \($near_pairs[0].added)")
+        else
+          {kind: "unresolved", permanent: true,
+           why: "group-sha hint \($hint) does not match the attributed admission at \($near_pairs[0].added) (removed on \($near_pairs[0].rem.beforeCommit.oid? // "none"))"}
+        end
+    end
   elif ($adds | length) == 1 and ($adds[0].createdAt | mq_near($at)) then
     ([$ev[] | select(.i > $adds[0].i and .__typename == "RemovedFromMergeQueueEvent")][0]) as $r
     | if $r == null
@@ -3179,6 +3568,7 @@ wt_word() {
     12) printf superseded ;;
     13) printf merged-unverified ;;
     16) printf withdrawn ;;
+    17) printf health-hold ;;
     20) printf indeterminate ;;
     *) printf error ;;
   esac
@@ -3191,13 +3581,14 @@ wt_exit_of() {
     superseded) printf 12 ;;
     merged-unverified) printf 13 ;;
     withdrawn) printf 16 ;;
+    health-hold) printf 17 ;;
     *) die 2 "wait: the receipt records an unknown outcome '$1'" ;;
   esac
 }
 wt_recovery() {
   case $1 in
     0 | 11) printf none ;;
-    10 | 12) printf new-op ;;
+    10 | 12 | 17) printf new-op ;;
     *) printf escalate ;;
   esac
 }
@@ -3289,13 +3680,22 @@ wt_cleanup_commits() {
     die 2 "wait: internal error: cleanup commits"
 }
 
+wt_prefetched_sha=''
+wt_prefetched_body=''
+wt_group_hint=''
+
 # wt_cancel_on <sha...>: cancels, once per run ID, the unfinished ci.yml merge_group runs
 # of this PR's queue ref on each commit. Returns 1 when a list was unreadable. Failures
 # are logged, one stderr line each.
 wt_cancel_on() {
   local sha body ids id r rc=0
   for sha in "$@"; do
-    gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$sha"
+    if [ -n "$wt_prefetched_sha" ] && [ "$sha" = "$wt_prefetched_sha" ]; then
+      body=$wt_prefetched_body
+      MQ_ERR=ok
+    else
+      gh_paginate body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$sha"
+    fi
     if [ "$MQ_ERR" != ok ]; then
       printf 'mq: wait: cleanup: the runs on %s are unreadable (%s); none cancelled there\n' "$sha" "$(mq_status)" >&2
       rc=1
@@ -3369,7 +3769,8 @@ wt_gone() {
     return 0
   fi
   commits=$(jq -c '.group_commits // []' "$wt_receipt") || die 2 "wait: internal error: group commits"
-  r=$(jq -r --arg s "$wt_head" --argjson commits "$commits" --arg at "$wt_at" "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"'
+  r=$(jq -r --arg s "$wt_head" --argjson commits "$commits" --arg at "$wt_at" --arg hint "$wt_group_hint" \
+    "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"'
     | [.kind, (.class // ""), (.reason // ""), (.actor // ""), (.before // ""), (.at // ""), (.how // ""),
        (.merge_commit // ""), (.merge_at // ""), (.why // ""), (.permanent // false | tostring)] | join("\u001f")' \
     <<<"$tl") || die 2 "wait: internal error: the attempt's ending"
@@ -3389,7 +3790,28 @@ wt_gone() {
   if [ -n "$before" ]; then wt_update '.group_sha = $b' --arg b "$before"; fi
   detail="$reason by $actor at $at ($how)"
   case $class in
-    failure) wt_finish 10 "removed: $detail" "$(wt_cleanup_commits "$before")" ;;
+    failure)
+      wt_prefetched_sha='' wt_prefetched_body=''
+      if [ "$reason" = failed_checks ] && [ -n "$before" ]; then
+        local _hh_body _hh_runs _hh_n _hh_run
+        gh_paginate _hh_body .workflow_runs "repos/$mq_repo/actions/runs?event=merge_group&head_sha=$before"
+        if [ "$MQ_ERR" = ok ]; then
+          wt_prefetched_sha=$before wt_prefetched_body=$_hh_body
+          if _hh_runs=$(jq -c --arg s "$before" --arg p "$MQ_CI_PATH" --arg t "$wt_base" --arg pr "$wt_pr" \
+              "$MQ_ATTEMPT_DEFS$MQ_WAIT_RUNS_JQ" <<<"$_hh_body" 2>/dev/null); then
+            _hh_n=$(jq length <<<"$_hh_runs")
+            if [ "$_hh_n" = 1 ]; then
+              _hh_run=$(jq -c '.[0]' <<<"$_hh_runs")
+              mq_health_hold_verify_run "$before" "$_hh_run"
+              if [ "$mq_hh_state" = verified ]; then
+                wt_finish 17 "health-hold: $detail ($mq_hh_detail)" "$(wt_cleanup_commits "$before")"
+              fi
+            fi
+          fi
+        fi
+      fi
+      wt_finish 10 "removed: $detail" "$(wt_cleanup_commits "$before")"
+      ;;
     withdrawn) wt_finish 16 "withdrawn: $detail" "$(wt_cleanup_commits "$before")" ;;
     closed) wt_finish 11 "closed: $detail, the pull request closed" "$(wt_cleanup_commits "$before")" ;;
     merged) wt_merged "$before" "$mcommit" "$mat" "$detail" ;;
@@ -3690,16 +4112,21 @@ wt_recorded() {
 
 cmd_wait() {
   local have_result=0 have_handle=0 f
-  wt_handle='' mq_tmp='' wt_dir=''
+  wt_handle='' mq_tmp='' wt_dir='' wt_group_hint='' wt_prefetched_sha='' wt_prefetched_body=''
   mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
-      --result=*) set -- --result "${1#*=}" "${@:2}" ;;
+      --result=* | --group-sha=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     esac
     case $1 in
       --result)
         mq_opt wait "$1" $# "${2:-}"
         wt_result=$2 have_result=1
+        shift 2
+        ;;
+      --group-sha)
+        mq_opt wait "$1" $# "${2:-}"
+        wt_group_hint=$2
         shift 2
         ;;
       -*) die 2 "wait: unknown option $1" ;;
@@ -3710,6 +4137,9 @@ cmd_wait() {
         ;;
     esac
   done
+  if [ -n "$wt_group_hint" ] && ! [[ $wt_group_hint =~ $MQ_SHA_RE ]]; then
+    die 2 "wait: --group-sha must be a 40-hex lowercase commit SHA"
+  fi
   if [ "$have_result" = 1 ]; then
     [ -n "$wt_result" ] || die 2 "wait: --result needs a file"
     case $wt_result in */*) f=${wt_result%/*} ;; *) f=. ;; esac
@@ -3728,7 +4158,7 @@ cmd_wait() {
   wt_receipt=$(mq_receipt_path "$wt_dir" "$wt_handle")
   if [ -e "$wt_receipt" ]; then
     jq -e --arg h "$wt_handle" '
-      def known: . == "merged" or . == "removed" or . == "closed" or . == "superseded" or . == "merged-unverified" or . == "withdrawn";
+      def known: . == "merged" or . == "removed" or . == "closed" or . == "superseded" or . == "merged-unverified" or . == "withdrawn" or . == "health-hold";
       type == "object" and .handle == $h
       and ((.group_commits // []) | type == "array" and all(.[]; type == "string" and test("\\A[0-9a-f]{40}\\z")))
       and ((.cancelled_runs // []) | type == "array" and all(.[]; type == "number"))
@@ -3853,7 +4283,7 @@ def st_commit_owner($c):
       | .class = (if any($all[]; .__typename == "MergedEvent" and .commit.oid? == $c) then "merged"
           else mq_removal_class($all | mq_closed_before($e.key)) end)
       | .actor //= "unknown" end;
-def st_unmerged: . == "failure" or . == "withdrawn" or . == "closed";
+def st_unmerged: . == "failure" or . == "withdrawn" or . == "closed" or . == "health-hold";
 [$runs[] | st_run_pr as $n | .head_sha as $c
  | ([$entries[] | select(.pr == $n and .group == $c)][0]) as $m
  | (($tls[$n | tostring] // []) | st_commit_owner($c)) as $o
@@ -4011,6 +4441,7 @@ st_group_base() {
 # st_report_run <run-json> <attempt>: run_id, run_url, run_attempt and that attempt's lanes.
 st_report_run() {
   local id url jl
+  st_jobs_json=''
   id=$(jq -r '.id' <<<"$1")
   url=$(jq -r '.html_url | strings' <<<"$1") || url=''
   sv_run_id=$id sv_run_attempt=$2
@@ -4021,6 +4452,7 @@ st_report_run() {
     st_note "lanes of run $id attempt $2 unreadable (jobs-$(mq_status))"
     return 0
   fi
+  st_jobs_json=$jl
   sv_lanes=$(jq -c 'if all(.[]; type == "object" and (.name | type) == "string"
       and (.conclusion == null or (.conclusion | type) == "string"))
     then map({key: .name, value: .conclusion}) | from_entries else error("malformed") end' <<<"$jl" 2>/dev/null) || {
@@ -4115,11 +4547,16 @@ st_merged() {
   esac
 }
 
+st_live=0
+st_group_hint=''
+st_jobs_json=''
+
 # st_attempt <handle>: the status JSON of one attempt.
 st_attempt() {
   local handle=$1 dir receipt intent recorded='' commits='[]' tl r f class reason actor before at how mcommit mat why
   local permanent exitc json
   st_reset
+  st_jobs_json=''
   mq_repo=$mqh_repo st_base=$mqh_base st_pr=$mqh_pr st_head=$mqh_head st_entry=$mqh_entry st_at=$mqh_enqueued_at
   st_op=$mqh_op
   # This host's state, read only: the intent (assessed_base) and the receipt (recorded
@@ -4140,7 +4577,7 @@ st_attempt() {
     if commits=$(st_receipt_commits "$receipt" "$handle") &&
       recorded=$(jq -r '.outcome // "" | strings' "$receipt" 2>/dev/null); then
       case $recorded in
-        '' | merged | removed | closed | superseded | merged-unverified | withdrawn) ;;
+        '' | merged | removed | closed | superseded | merged-unverified | withdrawn | health-hold) ;;
         *) recorded='' ;;
       esac
     else
@@ -4169,7 +4606,8 @@ st_attempt() {
       ;;
     *)
       st_timeline tl "$st_pr"
-      r=$(jq -r --arg s "$st_head" --argjson commits "$commits" --arg at "$st_at" "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"'
+      r=$(jq -r --arg s "$st_head" --argjson commits "$commits" --arg at "$st_at" --arg hint "$st_group_hint" \
+        "$MQ_READY_DEFS$MQ_ATTEMPT_DEFS$MQ_WAIT_JQ"'
         | [.kind, (.class // ""), (.reason // ""), (.actor // ""), (.before // ""), (.at // ""), (.how // ""),
            (.merge_commit // ""), (.merge_at // ""), (.why // ""), (.permanent // false | tostring)] | join("\u001f")' \
         <<<"$tl") || die 2 "status: internal error: the attempt's ending"
@@ -4185,23 +4623,34 @@ st_attempt() {
         fi
       else
         st_str sv_group_sha "$before"
+        if [ "$class" != merged ]; then
+          st_group_base "$before"
+          st_runs_latest "$before"
+        fi
         case $class in
-          failure) st_outcome removed "removed: $reason by $actor at $at ($how)" ;;
+          failure)
+            if [ "$reason" = failed_checks ] && [ -n "$before" ] && [ "$st_runs_read" = one ] && [ -n "$st_jobs_json" ]; then
+              mq_health_hold_verify_jobs "$st_jobs_json" "$before" "$st_run"
+              if [ "$mq_hh_state" = verified ]; then
+                st_outcome health-hold "health-hold: $reason by $actor at $at ($how; $mq_hh_detail)"
+              else
+                st_outcome removed "removed: $reason by $actor at $at ($how)"
+              fi
+            else
+              st_outcome removed "removed: $reason by $actor at $at ($how)"
+            fi
+            ;;
           withdrawn) st_outcome withdrawn "withdrawn: $reason by $actor at $at ($how)" ;;
           closed) st_outcome closed "closed: $reason by $actor at $at ($how), the pull request closed" ;;
           merged) st_merged "$before" "$mcommit" "$mat" ;;
           *) st_untold escalate "removal $reason by $actor at $at ($how) has no known outcome" ;;
         esac
-        if [ "$class" != merged ]; then
-          st_group_base "$before"
-          st_runs_latest "$before"
-        fi
       fi
       ;;
   esac
 
-  # A recorded outcome is kept (decision 3).
-  if [ -n "$recorded" ]; then
+  # A receipt that recorded an outcome keeps it (decision 3), unless --live was requested.
+  if [ "$st_live" = 0 ] && [ -n "$recorded" ]; then
     if [ "$recorded" != "$st_outcome_word" ]; then
       st_note "the receipt recorded $recorded (the reads now give ${st_outcome_word:-no outcome}); the recorded outcome is kept"
     fi
@@ -4231,11 +4680,11 @@ st_attempt() {
 
 cmd_status() {
   local repo_flag='' handle='' have_attempt=0
-  mq_tmp=''
+  mq_tmp='' st_live=0 st_group_hint=''
   mq_opts_seen=' '
   while [ $# -gt 0 ]; do
     case $1 in
-      --repo=* | --attempt=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+      --repo=* | --attempt=* | --group-sha=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     esac
     case $1 in
       --repo)
@@ -4248,6 +4697,16 @@ cmd_status() {
         handle=$2 have_attempt=1
         shift 2
         ;;
+      --group-sha)
+        mq_opt status "$1" $# "${2:-}"
+        st_group_hint=$2
+        shift 2
+        ;;
+      --live)
+        [ "$st_live" = 0 ] || die 2 "status: --live given twice"
+        st_live=1
+        shift
+        ;;
       -*) die 2 "status: unknown option $1" ;;
       *) die 2 "status: unexpected argument $1" ;;
     esac
@@ -4257,8 +4716,13 @@ cmd_status() {
     if [ -n "$repo_flag" ] && [ "${repo_flag%.git}" != "$mqh_repo" ]; then
       die 2 "status: --repo $repo_flag is not the handle's repository $mqh_repo"
     fi
+    if [ -n "$st_group_hint" ] && ! [[ $st_group_hint =~ $MQ_SHA_RE ]]; then
+      die 2 "status: --group-sha must be a 40-hex lowercase commit SHA"
+    fi
     require_tools yq
   else
+    [ "$st_live" = 0 ] || die 2 "status: --live requires --attempt HANDLE"
+    [ -z "$st_group_hint" ] || die 2 "status: --group-sha requires --attempt HANDLE"
     resolve_repo mq_repo "$repo_flag"
   fi
   mq_load_ciq

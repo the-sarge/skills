@@ -541,6 +541,24 @@ EOF
 # The legacy bypass may stay in the dormant baseline (it is today's live state).
 lib schema_dormant_bypass_allowed 0 '^$' "ciq_schema_errors '$example'"
 
+# Optional post_merge_health block (Task 9.5): opt-in, safe repo-relative paths,
+# strictly read-only actions/issues permissions, distinct non-empty override_actors.
+pmh_ok='.post_merge_health = {"command": "scripts/main-ci-health.sh", "gate_script": "scripts/ci-merge-group-health-gate.sh", "permissions": {"actions": "read", "issues": "read"}, "override_actors": ["the-sarge"]}'
+schema_case schema_post_merge_health_ok "$pmh_ok" '^$'
+schema_case schema_post_merge_health_not_object '.post_merge_health = true' '^post_merge_health: want a mapping$'
+schema_case schema_post_merge_health_missing_key "$pmh_ok | del(.post_merge_health.gate_script)" '^post_merge_health: missing key gate_script$'
+schema_case schema_post_merge_health_extra_key "$pmh_ok | .post_merge_health.extra = 1" '^post_merge_health: unexpected key extra$'
+schema_case schema_post_merge_health_abs_cmd "$pmh_ok | .post_merge_health.command = \"/usr/bin/true\"" '^post_merge_health\.command: want a safe repo-relative path$'
+schema_case schema_post_merge_health_dotdot_cmd "$pmh_ok | .post_merge_health.command = \"../evil.sh\"" '^post_merge_health\.command: want a safe repo-relative path$'
+schema_case schema_post_merge_health_dot_prefix_gate "$pmh_ok | .post_merge_health.gate_script = \"./scripts/gate.sh\"" '^post_merge_health\.gate_script: want a safe repo-relative path$'
+schema_case schema_post_merge_health_shell_cmd "$pmh_ok | .post_merge_health.command = \"scripts/a;b\"" '^post_merge_health\.command: want a safe repo-relative path$'
+schema_case schema_post_merge_health_write_perm "$pmh_ok | .post_merge_health.permissions.issues = \"write\"" '^post_merge_health\.permissions\.issues: got "write", want "read"$'
+schema_case schema_post_merge_health_extra_scope "$pmh_ok | .post_merge_health.permissions[\"pull-requests\"] = \"read\"" '^post_merge_health\.permissions: unexpected scope pull-requests$'
+schema_case schema_post_merge_health_empty_perms "$pmh_ok | .post_merge_health.permissions = {}" '^post_merge_health\.permissions: want a non-empty mapping'
+schema_case schema_post_merge_health_empty_actors "$pmh_ok | .post_merge_health.override_actors = []" '^post_merge_health\.override_actors: want a non-empty list'
+schema_case schema_post_merge_health_dup_actors "$pmh_ok | .post_merge_health.override_actors = [\"the-sarge\", \"The-Sarge\"]" '^post_merge_health\.override_actors: want a non-empty list'
+schema_case schema_post_merge_health_bot_actor "$pmh_ok | .post_merge_health.override_actors = [\"dependabot[bot]\"]" '^post_merge_health\.override_actors: want a non-empty list'
+
 # The same normalization in direct mode (mq mode's direct readback): strict on and no
 # merge_queue rule.
 rules_variant direct_ok "map(select(.type != \"merge_queue\")) | $rsc.strict_required_status_checks_policy = true"
