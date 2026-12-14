@@ -71,7 +71,7 @@ The branch is complete when the declared terminating evidence plan is satisfied 
 
 ## 3. Implement one PR
 
-Create a fresh branch/worktree from current default-branch HEAD unless the accepted disposition names existing work to retain or rework. Keep unrelated work untouched.
+Create a fresh branch/worktree from current default-branch HEAD unless the accepted disposition names existing work to retain or rework, or an orchestration assignment explicitly selects a discovered verified base revision during a `red` or `unknown` post-merge CI health hold (start from that selected revision and reconcile onto the recovered default branch before review and merge per [post-merge CI health](../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in)). Keep unrelated work untouched.
 
 Load `tdd` and apply the shared [TDD handoff](../_shared/IMPLEMENTATION-PRACTICES.md#tdd-handoff) at the seams named by the accepted slice; treat those seams as pre-agreed and include what each catches and misses in the execution preflight. Make the specified characterization or failing tests red, implement the narrowest contract-satisfying change, and run focused checks regularly within the accepted evidence budget. Independently disposition each substantive failure or review finding before designing a fix. Apply the shared semantic-family, contract-closure, artifact, and non-recursion policies only to `fix-now` findings. Preserve the named single owner, authority boundary, artifact classes, intermediate contract, and non-goals. Report worthwhile deferred improvements instead of absorbing them, and do not create follow-up busywork for rejected or marginal findings.
 

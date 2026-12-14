@@ -95,12 +95,12 @@ Re-standardizing brings an adopted repository back to the current shared definit
 
 1. Prerequisites. On the production target: the qualification report is merged and every participant has confirmed. On a scratch target, the owner's approved run matrix replaces both.
 2. The merge-token holder stops granting turns, confirms that the last turn, its post-ready CI run and its merge have drained, and records the **hold-start SHA**: the default branch's tip.
-3. Merge the policy activation PR, which renames `.github/merge-queue.pending.json` to `.github/merge-queue.json`.
+3. Check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) (holding on `red` or `unknown` unless a targeted recovery or explicit operator override applies), then merge the policy activation PR, which renames `.github/merge-queue.pending.json` to `.github/merge-queue.json`.
 4. The owner applies the queue ruleset (`assets/ruleset.merge-queue.json` with the target's checks). Readback: `hold: transition`.
 5. Cancel every armed "Merge when ready" request: disable auto-merge on the PR (GraphQL `disablePullRequestAutoMerge`), then read back `autoMergeRequest: null`.
 6. The owner sets the repository variable `MERGE_QUEUE` to `on`. Readback: `queue`.
 7. Immediately before admitting the canary, re-read the armed requests, the queue entries and their history, the `merge_group` runs, and the default branch since the hold-start SHA. Route anything unexpected to the owner and keep the hold.
-8. Admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.
+8. Check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) (holding on `red` or `unknown` unless a targeted recovery or explicit operator override applies), then admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.
 9. Release, only when every read is complete and all of these hold: `mq wait` exited 0 for the canary, with every lane's `Task` step on the landed SHA; the default branch since the hold-start SHA contains exactly the activation commit and then the canary commit; and the queue-entry history and the `merge_group` runs since the hold-start SHA show no entry or group run other than the canary's, including one that appeared and left. An incomplete read or anything else keeps the hold and goes to the owner as a cutover exception. Then the merge-token holder ends merge turns.
 
 ### Reactivation after a rollback
@@ -145,7 +145,7 @@ To tell a rule loss from another `hold: policy`, the owner reads every page of t
 A rules-only or workflow-shape change to the active policy. A shape change updates `workflow_contract_run`, `placeholder_sha256` or `lanes` together with the workflow, in the same PR.
 
 1. Hold and drain the queue. The owner announces the admission hold to every session that enqueues and names one coordinating session. Each session confirms in its own thread that it has stopped `mq enqueue`; the coordinator keeps the confirmations, as at cutover, and a session that has not confirmed does not enqueue. The owner also holds native admissions (the merge queue's own button and any armed "Merge when ready" request, cancelled as in Forward step 5). Attempts already in the queue are allowed to finish or leave. Then complete reads (`mq status`, the queue entries and the `merge_group` runs) must show that the queue has no entries and no `merge_group` run is active. An incomplete read keeps the hold.
-2. The coordinator admits the policy PR as the sole entry with `mq enqueue`, and follows it with `mq wait`. It passes: the group's base policy and the live rules are still the old ones.
+2. Check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) (holding on `red` or `unknown` unless a targeted recovery or explicit operator override applies). The coordinator admits the policy PR as the sole entry with `mq enqueue`, and follows it with `mq wait`. It passes: the group's base policy and the live rules are still the old ones.
 3. Only after `mq wait` ends `merged` for that PR, the owner applies the matching ruleset. Any other outcome keeps the hold, skips the ruleset write and goes to the owner.
 4. The entry's receipt verifies the shape against its own candidate policy and the checks against the old base policy, so `mq wait` reaches `merged`.
 5. The owner announces the release once `mq mode` reads `queue`.

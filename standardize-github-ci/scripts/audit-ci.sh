@@ -476,7 +476,7 @@ if test -d "$workflow_dir"; then
         elif (.push | has("branches-ignore")) then "branches-ignore"
         elif (.push | (has("branches")|not)) then "unfiltered"
         elif (.push.branches|type)!="array" or (.push.branches|length)!=1 or (.push.branches[0]|type)!="string" or (.push.branches[0]=="") then "non-single"
-        elif (.push.branches[0] | test("[*?\\[!\\\\\\t\\r\\n]")) then "glob"
+        elif (.push.branches[0] | test("^!|[*?+\\[\\]\\\\\\t\\r\\n]")) then "glob"
         else "single:" + .push.branches[0]
         end
       else "none"
