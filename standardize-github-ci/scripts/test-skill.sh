@@ -2263,6 +2263,9 @@ require_loop_rule 'perform the final dispatch check: re-read live `headRefOid`, 
 require_loop_rule 'use `Refs #N` rather than auto-closing keywords in `queue` and `direct variant` modes'
 require_loop_rule 'Before launching `mq enqueue` (in `queue` mode) or `gh pr merge` (in `direct variant` mode), read the PR'\''s `closingIssuesReferences`'
 require_loop_rule '`escalate:` is a stable ambiguity — stop immediately and report to the owner without looping'
+require_loop_rule 'Retargeting a PR invalidates prior hosted CI evidence in every mode'
+require_loop_rule 'When `event=admitted` already published a `handle` for the current generation'
+require_loop_rule '- `refused`: definitive pre-admission `new-op` exit (`12`, `14`, or `15` — never `20` indeterminate)'
 require_loop_rule 'in `direct variant`, `mq evidence` requires a `ReadyForReviewEvent` strictly after the head became current'
 require_loop_rule '- `0` (`admitted`): read `handle` from `<file>`, read `.entry` from `mq status --attempt <handle>`'
 require_loop_rule 'if `detail` starts with `mode hold:`, stop immediately with zero mutations per [Merge path](#merge-path)'
@@ -2300,7 +2303,7 @@ rg -Fq "the review loop's merge path for the repository's mode" "$repo_root/arch
   || fail 'architecture-handoff/SKILL.md: Operating Discipline must name the mode-aware merge path'
 rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: must link _shared/REVIEW-LOOP.md#queue-mode'
-rg -Fq 'when no handle exists yet (only a portable `<!-- mq-op:v1 op=<uuid> gen=1 -->` operation comment)' "$orchestrate_skill" \
+rg -Fq 'when no handle exists yet and the operation is not refused (only a portable `<!-- mq-op:v1 op=<uuid> gen=1 -->` operation comment)' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: resume must support reconciliation before an admitted handle exists'
 rg -Fq 'keeping local worktree paths, raw runtime identities, and attachment/restoration details in private coordinator records' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: coordination mapping must keep local paths and raw runtime identities private'
