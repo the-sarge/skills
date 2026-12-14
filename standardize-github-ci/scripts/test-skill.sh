@@ -1921,7 +1921,10 @@ rg -Fq 'references/ci-policy.md#agent-convention' "$skill_md" || fail 'SKILL.md:
 if rg -Fq 'mq enqueue' "$skill_md"; then
   fail 'SKILL.md: the queue-mode path lives in ci-policy.md Agent convention, not restated here'
 fi
-rg -Fq 'until the shared review loop carries it' "$policy" || fail 'ci-policy.md: the agent convention holds the queue path until the review loop carries it'
+rg -Fq 'The shared [review loop](../../_shared/REVIEW-LOOP.md#merge-path) is the canonical source for merge execution in every mode' "$policy" || fail 'ci-policy.md: the agent convention must delegate canonical merge execution to _shared/REVIEW-LOOP.md#merge-path'
+if rg -Fq 'until the shared review loop carries it' "$policy"; then
+  fail 'ci-policy.md: remove temporary bridge wording now that _shared/REVIEW-LOOP.md carries the queue path'
+fi
 rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$skill_md" || fail 'SKILL.md: must name the runnable mq path'
 rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$policy" || fail 'ci-policy.md: must name the runnable mq path'
 rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$migration" || fail 'migration.md: must name the runnable mq path'
@@ -2200,9 +2203,10 @@ test "$audit_rc" -eq 0 && printf '%s\n' "$out" | grep -Fq 'manual check: confirm
 $out"
 
 require_loop_rule 'any declared post-merge CI health query, verified base ref, and automated-incident OmniFocus exclusion'
-require_loop_rule 'check it per [post-merge CI health](#post-merge-ci-health-opt-in), then merge that exact head'
+require_loop_rule 'checking any declared [post-merge CI health](#post-merge-ci-health-opt-in) as that path requires'
 require_loop_rule 'honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in)'
-require_loop_rule 'check any declared [post-merge CI health](#post-merge-ci-health-opt-in), and merge with `gh pr merge --squash --match-head-commit <head>`'
+require_loop_rule 'Then check any declared [post-merge CI health](#post-merge-ci-health-opt-in). Immediately before merging — after issue-reference, `mq evidence` (including any bounded backoff), and post-merge CI health checks complete — perform the final dispatch check: re-read live `headRefOid`, `baseRefName`, and `mq mode --base <target>`.'
+require_loop_rule 'only when head, target, and direct mode remain unchanged, merge with `gh pr merge --squash --match-head-commit <head>`.'
 require_loop_rule '### Post-merge CI health (opt-in)'
 require_loop_rule 'this contract applies independently of merge mode. Repositories that declare no post-merge CI health query skip it with no behavior change.'
 require_loop_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
@@ -2222,8 +2226,10 @@ rg -Fq 'check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#p
   || fail 'ci-policy.md: authoritative queue path must check declared post-merge CI health before mq enqueue'
 rg -Fq 'or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`' "$migration" \
   || fail 'migration.md: must permit default-branch push strictly for repository-declared post-merge validation'
-rg -Fq 'When `mq mode` (§9) reads `direct` or `direct variant`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`.' "$migration" \
-  || fail 'migration.md: direct merge step must check declared post-merge CI health before gh pr merge'
+rg -Fq 'When `mq mode` (§9) reads `direct` or `direct variant`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>` (after `mq evidence` in `direct variant`).' "$migration" \
+  || fail 'migration.md: direct merge step must check declared post-merge CI health and direct-variant mq evidence before gh pr merge'
+rg -Fq 'When it reads `queue`, follow [Queue mode](../../_shared/REVIEW-LOOP.md#queue-mode)' "$migration" \
+  || fail 'migration.md: queue merge step must point to _shared/REVIEW-LOOP.md#queue-mode'
 rg -Fq 'then merge the policy activation PR, which renames `.github/merge-queue.pending.json` to `.github/merge-queue.json`.' "$migration" \
   || fail 'migration.md: Forward activation merge must check declared post-merge CI health'
 rg -Fq 'then admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.' "$migration" \
@@ -2255,6 +2261,78 @@ rg -Fq 'plus the pre-merge post-merge-CI health verdict, covered/verified revisi
   || fail 'orchestrate-architecture-program/WORKERS.md: completion receipt must tie health verdict to covered/verified revision and linked incident'
 rg -Fq 'any declared automated-incident OmniFocus exclusion' "$orchestrate_workers" \
   || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate narrow OmniFocus exclusion'
+
+# --- two-path review loop and caller contract (Task 8)
+for heading in '## Validation timing' '### Validation ownership' '### Merge path' '### Direct mode' '### Queue mode' '### Closure receipt'; do
+  require_loop_rule "$heading"
+done
+require_loop_rule '<!-- mq-op:v1 op=<uuid> gen=1 -->'
+require_loop_rule 'never publish them in GitHub PR comments, and never publish review-tool or RAS state in GitHub'
+require_loop_rule 'reading a public UUID alone grants zero authority'
+require_loop_rule 'verified state identity'
+require_loop_rule 'every earlier generation is permanently retired and invalid'
+require_loop_rule 'fails closed (`escalate`) and starts zero watchers; lease expiry or silence alone is never proof of termination'
+require_loop_rule 'a live helper or dead launcher whose helper child survived blocks takeover and never authorizes `terminated_confirmed`'
+require_loop_rule '& pid=$!; echo "$pid" > <file>.pid; wait "$pid"; rc=$?'
+require_loop_rule '& pid=$!; echo "$pid" > <wait-file>.pid; wait "$pid"; rc=$?'
+require_loop_rule 'Activating queue mode on a repository with a declared post-merge CI health query requires helper support'
+require_loop_rule 'Until the installed helper supports verified health-only classification and dedicated re-admission, escalate any suspected health-only removal without spending `--retry-of` or `--infra-retry`'
+require_loop_rule 'If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands'
+require_loop_rule 'if `mq mode --base <target>` reports `queue` for a non-default target branch, stop before queue certification or readying and report the unsupported target'
+require_loop_rule 'perform the final dispatch check: re-read live `headRefOid`, `baseRefName`, and `mq mode --base <target>`'
+require_loop_rule 'use `Refs #N` rather than auto-closing keywords in `queue` and `direct variant` modes'
+require_loop_rule 'Before launching `mq enqueue` (in `queue` mode) or `gh pr merge` (in `direct variant` mode), read the PR'\''s `closingIssuesReferences`'
+require_loop_rule '`escalate:` is a stable ambiguity — stop immediately and report to the owner without looping'
+require_loop_rule 'Retargeting a PR invalidates prior hosted CI evidence in every mode'
+require_loop_rule 'When `event=admitted` already published a `handle` for the operation (matched by `op` and `entry_id` across the verified generation chain)'
+require_loop_rule '- `refused`: definitive pre-admission `new-op` exit (`12`, `14`, or `15` — never `20` indeterminate)'
+require_loop_rule 'in `direct variant`, `mq evidence` requires a `ReadyForReviewEvent` strictly after the head became current'
+require_loop_rule '- `0` (`admitted`): read `handle` from `<file>`, read `.entry` from `mq status --attempt <handle>`'
+require_loop_rule 'if `detail` starts with `mode hold:`, stop immediately with zero mutations per [Merge path](#merge-path)'
+require_loop_rule 'if `detail` starts with `re-ready:` or `not-ready:`, convert to draft (`gh pr ready --undo`), mark ready (`gh pr ready`) on the certified head, and use a fresh `--op`'
+require_loop_rule 'If `<wait-file>` is missing or stale (for example, `mq wait` exited `20` refusing a duplicate lock without writing `--result`'
+require_loop_rule 'Only the watcher that actually held ownership for the current generation and wrote its own result file may append `event=terminal`'
+require_loop_rule 'read `group_base`, `group_sha`, and `run_url` from `mq status --attempt <handle>`'
+require_loop_rule 'A portable `event=terminal` comment aids cross-host attribution across ended same-head attempts but never substitutes for live GitHub verification'
+require_loop_rule 'Source `assessed_base` from `mq status --attempt <handle>` when locally present, or from the PR'\''s portable `<!-- mq-op:v1 op=<uuid> gen=1 -->` comment'
+if rg -Fq 'pre-Task-10' "$review_loop"; then
+  fail '_shared/REVIEW-LOOP.md: runtime protocol must not embed rollout milestone names like pre-Task-10'
+fi
+for caller in "$repo_root/planit/SKILL.md" "$slice_skill" "$repo_root/loop-review-merge/SKILL.md"; do
+  rg -Fq '../_shared/REVIEW-LOOP.md#merge-path' "$caller" \
+    || fail "$caller: must link _shared/REVIEW-LOOP.md#merge-path"
+  rg -Fq '../_shared/REVIEW-LOOP.md#closure-receipt' "$caller" \
+    || fail "$caller: must link _shared/REVIEW-LOOP.md#closure-receipt"
+  if rg -Fq 'gh pr merge' "$caller"; then
+    fail "$caller: must delegate merge commands to _shared/REVIEW-LOOP.md#merge-path instead of restating gh pr merge"
+  fi
+done
+rg -Fq '../_shared/REVIEW-LOOP.md#validation-timing' "$repo_root/planit/SKILL.md" \
+  || fail 'planit/SKILL.md: must preserve validation-timing link'
+rg -Fq '../_shared/REVIEW-LOOP.md#validation-timing' "$slice_skill" \
+  || fail 'implement-architecture-slice/SKILL.md: must preserve validation-timing link'
+rg -Fq 'a committed frontier prediction that lands before verification is provisional only' "$slice_skill" \
+  || fail 'implement-architecture-slice/SKILL.md: must mark unverified committed frontier predictions as provisional'
+rg -Fq 'Handle `indeterminate` (exit `20`) per the shared [Queue mode](../_shared/REVIEW-LOOP.md#queue-mode) recovery rules' "$slice_skill" \
+  || fail 'implement-architecture-slice/SKILL.md: must preserve exit-20 recovery delegation to Queue mode'
+rg -Fq 'On `merged-unverified` (exit `13`), report any provisional committed frontier prediction that landed in the product commit, keep the child issue open, and freeze live labels, tracker, journal, OmniFocus, and successor dispatch' "$slice_skill" \
+  || fail 'implement-architecture-slice/SKILL.md: must freeze live mirrors and keep child open on merged-unverified'
+rg -Fq 'Handle `indeterminate` (exit `20`) per the shared [Queue mode](../_shared/REVIEW-LOOP.md#queue-mode) recovery rules' "$repo_root/loop-review-merge/SKILL.md" \
+  || fail 'loop-review-merge/SKILL.md: must preserve exit-20 recovery delegation to Queue mode'
+rg -Fq "the review loop's merge path for the repository's mode" "$repo_root/architecture-handoff/SKILL.md" \
+  || fail 'architecture-handoff/SKILL.md: Operating Discipline must name the mode-aware merge path'
+rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: must link _shared/REVIEW-LOOP.md#queue-mode'
+rg -Fq 'when no handle exists yet and the operation is not refused (only a portable `<!-- mq-op:v1 op=<uuid> gen=1 -->` operation comment)' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: resume must support reconciliation before an admitted handle exists'
+rg -Fq 'keeping local worktree paths, raw runtime identities, and attachment/restoration details in private coordinator records' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: coordination mapping must keep local paths and raw runtime identities private'
+rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: must link _shared/REVIEW-LOOP.md#queue-mode'
+rg -Fq 'keeping local worktree paths, raw runtime identities, and attachment/cleanup restoration details strictly in private coordinator records' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: worktree cleanup mapping must keep local paths and restoration details private'
+rg -Fq 'In direct mode, obtain the coordinator'\''s serialized merge turn' "$repo_root/orchestrate-architecture-program/FOLLOW-UPS.md" \
+  || fail 'orchestrate-architecture-program/FOLLOW-UPS.md: serialized merge turn must be scoped to direct mode'
 
 # New test sections belong above this line, under their own `# ---` marker;
 # nothing may follow `completed=1` but the success line.

@@ -71,7 +71,7 @@ Record head SHAs, run ids, and check names for each observation in the PR descri
 
 ## 8. Merge
 
-When `mq mode` (§9) reads `direct` or `direct variant`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`. When it reads `queue`, follow the queue path in [ci-policy.md Agent convention](ci-policy.md#agent-convention); on a `hold:` line, merge nothing and report the line to the owner. Then run the repository's usual post-merge steps (journal, tracking).
+Follow the shared review loop's [Merge path](../../_shared/REVIEW-LOOP.md#merge-path). When `mq mode` (§9) reads `direct` or `direct variant`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>` (after `mq evidence` in `direct variant`). When it reads `queue`, follow [Queue mode](../../_shared/REVIEW-LOOP.md#queue-mode) (see also [ci-policy.md Agent convention](ci-policy.md#agent-convention)); on a `hold:` line, merge nothing and report the line to the owner. Then run the repository's usual post-merge steps (journal, tracking) once you hold a verified [closure receipt](../../_shared/REVIEW-LOOP.md#closure-receipt).
 
 ## 9. Merge-queue variant
 
