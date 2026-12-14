@@ -1,14 +1,15 @@
-# Merge these tasks into the repository's Taskfile.yml. `ci` is the only
-# target .github/workflows/ci.yml calls. `docs-check` and `check` are
+# Default validation model. For affected tests see Taskfile.affected.yml.
+# Merge into the repository Taskfile.yml. `docs-check` and `check` are
 # repository-owned; replace their bodies. Add one `ci-<lane>` task per
 # additional required job (see `ci-race`); delete it if unused.
 version: '3'
 
 vars:
   # Space-separated shell globs treated as documentation by scripts/ci-classify.sh.
-  CI_DOCS_GLOBS: '*.md docs/* DEV-JOURNAL.md LICENSE LICENSE.*'
+  # Include only reviewed prose paths. Markdown can be executable input.
+  CI_DOCS_GLOBS: 'README.md docs/guides/*.md LICENSE'
   # Example path list for a path-gated lane (see ci-platform); one variable per gated lane.
-  CI_PLATFORM_GLOBS: 'platform/* *_windows.go *_darwin.go'
+  CI_PLATFORM_INDEPENDENT_GLOBS: 'tools/format/*'
 
 tasks:
   ci:
@@ -32,12 +33,12 @@ tasks:
         esac
 
   ci-platform:
-    desc: Example path-gated required lane; runs its body only when its paths changed, otherwise reports success quickly
+    desc: Example path-gated lane with an explicit set of platform-independent inputs
     cmds:
       - |
-        result="$(CI_MATCH_GLOBS='{{.CI_PLATFORM_GLOBS}}' scripts/ci-classify.sh)"
+        result="$(scripts/ci-classify.sh --only '{{.CI_DOCS_GLOBS}} {{.CI_PLATFORM_INDEPENDENT_GLOBS}}')"
         case "$result" in
-          matches=false) echo "no platform-relevant changes; lane not applicable" ;;
+          only=true) echo "no platform-relevant changes; lane not applicable" ;;
           *) task platform ;;
         esac
 
@@ -49,6 +50,7 @@ tasks:
   check:
     desc: Ordinary merge gate (repository-owned)
     cmds:
+      - task: docs-check
       - echo "replace with the repository's format, vet, lint, test, and build checks"
 
   release-gate:

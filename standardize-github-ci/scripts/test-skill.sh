@@ -84,7 +84,8 @@ for t in ci ci-race ci-platform docs-check check release-gate; do
 done
 rg -Fq 'scripts/ci-classify.sh' "$taskfile_asset" || fail 'Taskfile.ci.yml: ci must call scripts/ci-classify.sh'
 rg -Fq 'docs_only=true' "$taskfile_asset" || fail 'Taskfile.ci.yml: ci must branch on docs_only=true'
-rg -Fq 'CI_MATCH_GLOBS' "$taskfile_asset" || fail 'Taskfile.ci.yml: must show a path-gated ci-<lane> using CI_MATCH_GLOBS'
+rg -Fq 'ci-classify.sh --only' "$taskfile_asset" || fail 'Taskfile.ci.yml: must bound platform shortcuts'
+rg -Fq 'CI_MATCH_GLOBS' "$skill_root/assets/Taskfile.affected.yml" || fail 'affected checks must include matching inputs'
 
 test -f "$ruleset_asset" || fail "missing $ruleset_asset"
 jq -e '.target == "branch" and .enforcement == "active"' "$ruleset_asset" >/dev/null || fail 'ruleset.json: target/enforcement'
@@ -93,6 +94,9 @@ jq -e '[.rules[].type] | sort == ["deletion","non_fast_forward","pull_request","
 jq -e '.rules[] | select(.type=="pull_request") | .parameters.allowed_merge_methods == ["squash"]' "$ruleset_asset" >/dev/null || fail 'ruleset.json: squash only'
 jq -e '.rules[] | select(.type=="required_status_checks") | .parameters.strict_required_status_checks_policy == true' "$ruleset_asset" >/dev/null || fail 'ruleset.json: strict up-to-date'
 jq -e '.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks == [{"context":"ci-required","integration_id":15368}]' "$ruleset_asset" >/dev/null || fail 'ruleset.json: required check ci-required from Actions'
+
+# --- measured cost and affected checks
+"$BASH" "$skill_root/scripts/test-validation.sh"
 
 # --- classifier
 
@@ -281,6 +285,9 @@ $out"
 printf '%s\n' "$out" | rg -Fq -- '- None. Repository conforms to the standard.' || fail "audit: conformant repo must report no deviations:
 $out"
 printf '%s\n' "$out" | rg -Fq 'Required jobs: `ci-required`' || fail 'audit: must list required jobs'
+
+rg -Fq 'ci-timing.sh' <<< "$out" || fail 'audit: missing timing guidance'
+rg -Fq 'Declared `CI_DOCS_GLOBS`' <<< "$out" || fail 'audit: missing selection inputs'
 
 # each mutation of ci.yml produces its named deviation and exit 3
 mutate() { # code, yq-expression
@@ -1796,12 +1803,14 @@ $task_out"
   printf '%s\n' "$task_out" | rg -Fq "$check_marker" || fail "task ci: source diff must run check; got:
 $task_out"
 
-  # path-gated lane: a source change outside its globs reports not-applicable; a change inside runs the lane body
+  # A known independent change can skip the body. Unknown paths run it.
   platform_marker="replace with the repository's platform-specific checks"
-  task_out="$(cd "$taskrun" && task ci-platform 2>&1)" || fail "task ci-platform: failed:
+  task_out="$(cd "$taskrun" && CI_HEAD_SHA=docs-only-change task ci-platform 2>&1)" || fail "task ci-platform: failed:
 $task_out"
-  printf '%s\n' "$task_out" | rg -Fq 'not applicable' || fail "task ci-platform: change outside its globs must report not applicable; got:
+  printf '%s\n' "$task_out" | rg -Fq 'not applicable' || fail "task ci-platform: prose should report not applicable; got:
 $task_out"
+  task_out="$(cd "$taskrun" && task ci-platform 2>&1)" || fail "task ci-platform: failed on unknown input"
+  rg -Fq "$platform_marker" <<< "$task_out" || fail 'task ci-platform: unknown input must run the lane'
   mkdir -p "$taskrun/platform" && printf 'x\n' > "$taskrun/platform/windows.go"
   git -C "$taskrun" add . && git -C "$taskrun" commit -qm platform
   task_out="$(cd "$taskrun" && task ci-platform 2>&1)" || fail "task ci-platform: failed on a platform diff:
@@ -1882,8 +1891,10 @@ for doc in "$policy" "$migration" "$skill_md" "$repo_root/_shared/REVIEW-LOOP.md
   fi
 done
 rg -Fq 'gh pr ready' "$skill_md" || fail 'SKILL.md: must describe marking the PR ready'
-rg -Fq 'short_description: "Audit and apply the draft-gated CI standard and its merge-queue variant"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
-rg -Fq 'merge-queue variant' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: default_prompt must name the merge-queue variant'
+rg -Fq 'short_description: "Audit CI cost, coverage and the merge-queue variant"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
+yq -e '.interface.default_prompt | contains("merge-queue variant")' "$skill_root/agents/openai.yaml" >/dev/null || fail 'openai.yaml: default_prompt must name the merge-queue variant'
+rg -Fq 'references/validation.md' "$skill_md" || fail 'skill must load the coverage and timing decision'
+rg -Fq 'ci-timing.sh' "$skill_md" || fail 'audit must include attempt timing'
 
 # Merge-queue variant: the policy defines it, the skill chooses it, migration owns the switches.
 rg -Fq '## Merge-queue variant' "$policy" || fail 'ci-policy.md: must define the merge-queue variant'

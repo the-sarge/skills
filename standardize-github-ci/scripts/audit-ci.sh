@@ -575,6 +575,18 @@ else
 fi
 printf '\n'
 
+# Keep this read-only. Taskfile variables are inventory, never proof of which
+# commands run. Never execute an audited checkout to discover its routing.
+printf '## Validation cost (advisory)\n\n'
+printf '%s\n' '- Every applicable job above acquires its runner before Taskfile selection. Check waits and no-op lanes separately.'
+if test -n "$taskfile"; then
+  yq -o=json -I=0 '.vars // {}' "$taskfile" 2>/dev/null | jq -r '
+    objects | to_entries[] | select(.key | test("^CI_.*_GLOBS$"))
+    | "- Declared `\(.key)` = `\(.value | if type=="string" then tojson else "dynamic" end)`"
+  ' 2>/dev/null || printf '%s\n' '- Could not inventory Taskfile glob variables.'
+fi
+printf '%s\n\n' '- Timing unmeasured. Compare representative attempts with `scripts/ci-timing.sh OWNER/REPO RUN_ID ATTEMPT` in the skill.'
+
 # --- default-branch rules
 # Fails closed: a configured rules source that cannot be read, is empty, or is
 # not a JSON array is a tool error (exit 2), never a silent pass. The same goes

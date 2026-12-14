@@ -1,0 +1,64 @@
+# Optional alternative to the ci, check and ci-platform tasks in Taskfile.ci.yml.
+# Replace example paths and check bodies together. Keep docs-check and platform.
+# The only cheap paths are the union of these reviewed, independent sets.
+version: '3'
+
+vars:
+  CI_DOCS_GLOBS: 'README.md docs/guides/*.md LICENSE'
+  CI_INSTRUCTION_GLOBS: 'planit/SKILL.md _shared/REVIEW-LOOP.md'
+  CI_TOOL_GLOBS: 'tools/export/*'
+
+tasks:
+  ci:
+    desc: Run every applicable check or the complete pre-merge gate
+    env:
+      PROSE: '{{.CI_DOCS_GLOBS}}'
+      INSTRUCTIONS: '{{.CI_INSTRUCTION_GLOBS}}'
+      TOOL: '{{.CI_TOOL_GLOBS}}'
+    cmds:
+      - |
+        set -e
+        covered="$(scripts/ci-classify.sh --only "$PROSE $INSTRUCTIONS $TOOL")"
+        if [ "$covered" != only=true ]; then
+          task check
+        else
+          task docs-check
+          instructions="$(CI_MATCH_GLOBS="$INSTRUCTIONS" scripts/ci-classify.sh)"
+          tool="$(CI_MATCH_GLOBS="$TOOL" scripts/ci-classify.sh)"
+          if [ "$instructions" != matches=false ]; then task instructions-check; fi
+          if [ "$tool" != matches=false ]; then task tool-check; fi
+        fi
+
+  check:
+    desc: All pre-merge checks, including checks shared by every path
+    cmds:
+      - task: docs-check
+      - task: instructions-check
+      - task: tool-check
+      - task: source-check
+
+  ci-platform:
+    desc: Only prose and instructions have been proved platform-independent
+    env:
+      PORTABLE: '{{.CI_DOCS_GLOBS}} {{.CI_INSTRUCTION_GLOBS}}'
+      TOOL: '{{.CI_TOOL_GLOBS}}'
+    cmds:
+      - |
+        covered="$(scripts/ci-classify.sh --only "$PORTABLE")"
+        tool="$(CI_MATCH_GLOBS="$TOOL" scripts/ci-classify.sh)"
+        case "$covered/$tool" in
+          only=true/matches=false) echo "platform lane not applicable" ;;
+          *) task platform ;;
+        esac
+
+  instructions-check:
+    cmds:
+      - echo "replace with instruction and installation checks"
+
+  tool-check:
+    cmds:
+      - echo "replace with tool tests"
+
+  source-check:
+    cmds:
+      - echo "replace with remaining fast source checks"
