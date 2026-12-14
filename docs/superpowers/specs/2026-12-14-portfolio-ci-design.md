@@ -1,6 +1,6 @@
 # Portfolio CI design and rollout
 
-The [standard](../../../standardize-github-ci/references/ci-policy.md) fixes the merge evidence. The [validation guide](../../../standardize-github-ci/references/validation.md) lets each repository decide which tests run and when. The next decision is whether scarce runners should be requested at all. That decision changes the workflow contract and needs separate qualification.
+The [standard](../../../standardize-github-ci/references/ci-policy.md) fixes the merge evidence. The [validation guide](../../../standardize-github-ci/references/validation.md) lets each repository decide which tests run and when. The [managed pipeline generator](../../../standardize-github-ci/references/pipeline.md) now supplies optional runner selection and asynchronous reporting. Live qualification remains separate for each target.
 
 ## Evidence
 
@@ -33,14 +33,14 @@ First implement the prose and instruction cases only. Leave every other change o
 
 The [queue plan](../plans/2026-12-10-merge-queue.md) can retain its current workflow contract for this iteration. The direct path runs the real gate on the ready revision. In queue mode the placeholder remains an admission check. The real gate runs against the integrated group using its own base. Keep the single fast required lane, its workflow and policy checks, and the separate comprehensive default-branch workflow for the split deployment. Keep the planned health checks around admission and group execution. A conditional Task body must never bypass a required health check.
 
-This change needs no new queue policy field, helper flag, trigger, job dependency, check context, ruleset, or change to the shared merge procedure. Verify the actual pinned candidate with both validators and their mutation fixtures. Keep the classification of the integrated diff independent of any earlier PR path selection. If a new runner-routing contract is required before activation, coordinate the workflow, policy, helper, audit, repository validator, owner switch and live qualification together. Do not adopt it implicitly through a template update.
+The original queue shape remains available. The managed extension adds optional lane independence patterns and health steps around group execution. Before Task 10, choose the exact profile, review the new vendored policy and make the repository validator agree with the selected helper revision. Preserve the existing seven-lane implementation and incident semantics on GridCast unless a separately approved replacement proves equivalent. A new required check or change to a production queue needs the matching owner procedure.
 
-## Separate experiment for scarce runners
+## Qualifying scarce-runner routing
 
-This proposal is outside the supported production shapes. Use an owner-approved scratch repository. Start with a direct workflow whose common gate can run on a readily available, low-cost runner.
+Use an owner-approved scratch repository. Start with a direct workflow whose common gate can run on a readily available, low-cost runner. The following cases apply to the generated workflow. Preserve any existing exchange graph outside the managed shape until its dependencies are supported.
 
 1. Run the common checks and compute the affected lanes on that runner. Bind the decision to the tested base, head, event and current workflow attempt. Include prerequisites of all selected artifact consumers. Treat unknown paths as full coverage. Fail on missing, invalid or inconsistent evidence.
-2. Keep a named required job for each lane. Explore using [job outputs in runner choice](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability) to select between two fixed, approved labels. An applicable lane uses its native runner. An independent lane confirms the same decision on the low-cost runner and reports real success. A disagreement fails. Never take runner labels from filenames or arbitrary output. Keep privileges and environment-specific setup off the independent path.
+2. Keep a named required job for each lane. Verify [job outputs in runner choice](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability) to select between two fixed, approved labels. An applicable lane uses its native runner. An independent lane confirms the same decision on the low-cost runner and reports real success. A disagreement fails. Never take runner labels from filenames or arbitrary output. Keep privileges and environment-specific setup off the independent path.
 3. Exercise absent outputs, failed and cancelled planners, skipped jobs, stale attempts, a selected failure, a missing artifact, overlapping changes and an advancing base. Confirm that each prevents false success. Verify the actual check names, runner labels, steps, attempt and tested revision. Retain the draft and same-repository guards. Prove behavior under a queue placeholder and integrated group separately before considering queue support.
 4. Compare runner allocation, total occupancy and end-to-end time for prose and source. The planning dependency serializes part of a source build. Reject the design if that trade-off outweighs the observed savings. Revert to the existing required workflow and matching policy if the evidence is incomplete.
 

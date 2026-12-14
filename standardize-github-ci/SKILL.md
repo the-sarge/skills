@@ -1,13 +1,21 @@
 ---
 name: standardize-github-ci
-description: Audit GitHub Actions conformance and slow CI, select affected tests, plan fast pre-merge and comprehensive post-merge checks, or migrate one repository to the portfolio CI standard. Use for runner waits, redundant tests, Taskfile validation, required checks, squash-only rulesets and GitHub merge queues.
+description: Audit GitHub Actions conformance and slow CI, route affected tests before allocating runners, generate fast pre-merge and optional coalesced post-merge workflows, or migrate one repository to the portfolio CI standard. Use for runner waits, redundant tests, Taskfile validation, required checks, squash-only rulesets and GitHub merge queues.
 ---
 
 # Standardize GitHub CI
 
 Standardize one repository at a time. Keep the [workflow, required checks and failure behavior](references/ci-policy.md) predictable. Use [measured validation cost](references/validation.md) to choose the work inside those checks. Keep a simple complete gate when it serves the repository. Use affected tests or an approved split between pre-merge and post-merge coverage where they solve a demonstrated problem.
 
-The [merge-queue variant](references/ci-policy.md#merge-queue-variant) has a fixed workflow with per-repository values in a policy file. It applies only to an organization-owned repository with a trusted origin (`allow_forking` false and the organization's private-fork policy checked) whose merge traffic is heavy enough for reruns to matter, and only when the repository owner authorizes adoption; the plan records that decision. Once a repository carries the variant's signal (a policy file, or a workflow that mentions `merge_group`), `scripts/select-ci-asset.sh <repository-path>` picks its workflow asset. The merge-queue helper is `<skill-base-dir>/../_shared/scripts/mq`, written `mq` below.
+The [merge-queue variant](references/ci-policy.md#merge-queue-variant) has a fixed workflow with per-repository values in a policy file. It applies only to an organization-owned repository with a trusted origin (`allow_forking` false and the organization's private-fork policy checked) regardless of merge volume, and only when the repository owner authorizes adoption; the plan records that decision. Once a repository carries the variant's signal (a policy file, or a workflow that mentions `merge_group`), `scripts/select-ci-asset.sh <repository-path>` picks its workflow asset. The merge-queue helper is `<skill-base-dir>/../_shared/scripts/mq`, written `mq` below.
+
+## Decide three things for every target
+
+1. Run `scripts/queue-eligibility.sh OWNER/REPO`. Prefer the native queue wherever eligible. Verify trust, live rules, owner authorization and qualification separately. Use direct delivery for ineligible repositories. Record unresolved evidence and retain the current mode until qualified.
+2. Map changed inputs to affected checks. Where a scarce runner would do nothing on a proved subset, route its job to a lightweight runner before allocation. Require every check to report real success.
+3. Keep a complete fast gate by default. Recommend asynchronous coverage for expensive regression tests when failures can be recovered safely after merge. State why each suite must block, can move or needs further evidence.
+
+For a routed or split pipeline, use the [managed workflow contract and runbook](references/pipeline.md) from planning through verification. The renderer supplies the workflows and helpers. The repository owns test commands, applicability and release obligations.
 
 ## Trust and review boundary
 
@@ -58,8 +66,8 @@ Proceed only when the user explicitly asks to implement or has approved the plan
 
 - work in an isolated worktree and feature branch;
 - for a repository the plan adopts onto the merge-queue variant, follow migration §9 Adopt: its step 1 writes the pending policy, and [assets/ci.merge-queue.yml](assets/ci.merge-queue.yml) changes only where that policy ([assets/merge-queue.json](assets/merge-queue.json)) says;
-- otherwise choose the workflow asset with `scripts/select-ci-asset.sh <repository-path>`: [assets/ci.yml](assets/ci.yml) for the standard, `ci.merge-queue.yml` once the repository carries the variant's signal;
-- merge the approved [base tasks](assets/Taskfile.ci.yml) and optional [affected checks](assets/Taskfile.affected.yml) with repository-owned commands and paths. Copy the remaining assets verbatim ([assets/ci-classify.sh](assets/ci-classify.sh), [assets/ruleset.json](assets/ruleset.json) for the direct standard only, the chosen workflow); the variant's ruleset assets (`ruleset.direct-variant.json`, `ruleset.merge-queue.json`) are for the owner's switches in migration §9, never for apply; do not hand-edit the standard's workflow beyond `runs-on`, the toolchain setup step (replace with the repository's SHA-pinned toolchain setup — keeping `cache: false`, self-hosted jobs never use the GitHub Actions cache — or delete it when there is none), `ci-<lane>` jobs, job-level `env:`/`services:` a lane needs, and, for a cross-runner artifact exchange, `needs:` on destination `ci-<lane>` jobs plus SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps (the single `task` run step stays);
+- for managed files use `scripts/render-pipeline.py` per the runbook, including on approved queue adoption after the pending policy exists. For hand-maintained files choose the workflow asset with `scripts/select-ci-asset.sh <repository-path>`: [assets/ci.yml](assets/ci.yml) for the standard, `ci.merge-queue.yml` once the repository carries the variant's signal;
+- merge the approved [base tasks](assets/Taskfile.ci.yml) and optional [affected checks](assets/Taskfile.affected.yml) with repository-owned commands and paths. For hand-maintained workflows copy the remaining assets verbatim ([assets/ci-classify.sh](assets/ci-classify.sh), [assets/ruleset.json](assets/ruleset.json) for the direct standard only, the chosen workflow); the variant's ruleset assets (`ruleset.direct-variant.json`, `ruleset.merge-queue.json`) are for the owner's switches in migration §9, never for apply; do not hand-edit the standard's workflow beyond `runs-on`, the toolchain setup step (replace with the repository's SHA-pinned toolchain setup — keeping `cache: false`, self-hosted jobs never use the GitHub Actions cache — or delete it when there is none), `ci-<lane>` jobs, job-level `env:`/`services:` a lane needs, and, for a cross-runner artifact exchange, `needs:` on destination `ci-<lane>` jobs plus SHA-pinned `actions/upload-artifact` / `actions/download-artifact` steps (the single `task` run step stays);
 - keep the diff scoped to CI standardization;
 - obtain explicit authorization before every external mutation (ruleset create/update, legacy protection removal, cancelling or rerunning a workflow, opening the PR);
 - open the migration PR as a draft and warn about the bootstrap run first.
@@ -67,7 +75,7 @@ Proceed only when the user explicitly asks to implement or has approved the plan
 ## Validate
 
 1. Run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after. For the merge-queue variant there is no ruleset step, and the live audit reports `mq mode`'s answer: before the adoption PR merges, expect a `RULES-MODE` deviation quoting `direct`, since the remote default branch is still on the direct standard; expect `direct variant` after adoption, and `queue` only after the owner's forward switch.
-2. `actionlint .github/workflows/ci.yml` passes; every edited YAML parses.
+2. Run `actionlint` on every generated or changed workflow. Verify generated files against the renderer and exercise all applicable [pipeline tests](references/pipeline.md#qualification-and-rollback).
 3. Verify actual selection and failure propagation using the [validation cases](references/validation.md#verify-the-recommendation).
 4. The live-PR observations in migration §7 are performed and recorded in the PR description.
 5. Run the migration PR through the shared review loop before marking it ready.
@@ -76,4 +84,4 @@ Report runner allocation and work performed separately. Claim measured savings o
 
 ## Deliver
 
-Give the mode completed, files or settings changed, validation results and gaps, required operator follow-up and remaining exceptions. Separate structural conformance, observed cost and proposed changes. Distinguish required pre-merge success from asynchronous verification and exact release qualification.
+Give queue eligibility and actual mode, runner choices, placement of every moved check, the mode completed, files or settings changed, validation results and gaps, required operator follow-up and remaining exceptions. Separate structural conformance, observed cost and proposed changes. Distinguish required pre-merge success from asynchronous verification and exact release qualification.

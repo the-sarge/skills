@@ -7,7 +7,7 @@ Use this with the [CI policy](ci-policy.md) during inventory, planning and verif
 1. Pick recent completed attempts with comparable base, runner pool and workflow revision. Include ordinary prose, shipped instructions or tooling when present, and source. Inspect the actual changed files, including renames. Record the repository, PR number or group, head, base, run ID, attempt and conclusion. Distinguish a ready direct run, a queue placeholder, the integrated group and a default-branch run. Keep skipped drafts and reruns separate. If no representative attempt is available, report the gap.
 2. From the skill directory run `scripts/ci-timing.sh OWNER/REPO RUN_ID ATTEMPT` for each sample. This reads one [workflow attempt and its job pages](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt) via `gh` and `jq`. It never runs checkout code. An incomplete read is unavailable evidence. Record the slowest path through any dependencies and keep runner labels. Compare elapsed time with the sum of job execution times separately.
 3. Check the logs for the selected Task bodies, their duration, repeated suites and explicit inapplicable messages. A short Task step can also be a real test. List the checks duplicated across lanes and the distinct environment each copy covers. Count self-hosted occupancy separately from hosted usage. Keep time estimates separate from billing.
-4. Recommend the smallest change that addresses the measured cause. Long Task steps suggest better selection or placement. Long waits for inapplicable jobs require a different runner strategy. Changing a Taskfile cannot remove queueing, checkout or setup for a job. Record that limitation even when all checks pass.
+4. Recommend the smallest change that addresses the measured cause. Long Task steps suggest better selection or placement. Long waits for inapplicable jobs warrant [runner selection](pipeline.md#runner-selection). Changing a Taskfile cannot remove queueing, checkout or setup for a job. Record that limitation even when all checks pass.
 
 | Output in seconds | Meaning |
 |---|---|
@@ -25,8 +25,8 @@ Map each existing obligation to its inputs (including shared dependencies), Task
 |---|---|---|
 | Which tests run | Prose checks for reviewed prose paths, complete pre-merge gate otherwise | Use affected checks when independent components and their shared inputs can be enumerated and tested. |
 | When they run | All blocking work before merge | Split fast integration from comprehensive post-merge validation only with approved recovery and release coverage. Either path can use affected checks. |
-| Where they run | Existing required jobs and their runner labels | Move work that needs a distinct environment to its own required lane when it must block merging. Record avoidable allocations as follow-ups. |
-| How the candidate lands | Direct | Adopt the queue variant only through the owner procedure. It changes the tested commit and merge evidence. It never determines which suites matter. |
+| Where they run | Existing required jobs and their runner labels | Move work that needs a distinct environment to its own required lane when it must block merging. Use [verified runner selection](pipeline.md#runner-selection) to avoid unnecessary allocations. |
+| How the candidate lands | Native queue wherever eligible, direct otherwise | Adopt the queue variant only through the owner procedure. It changes the tested commit and merge evidence. It never determines which suites matter. |
 
 ### Affected checks
 

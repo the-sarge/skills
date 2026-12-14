@@ -1,4 +1,4 @@
 interface:
   display_name: "Standardize GitHub CI"
   short_description: "Audit CI cost, coverage and the merge-queue variant"
-  default_prompt: "Use $standardize-github-ci to audit this repository against the draft-gated CI standard or its merge-queue variant. Compare runner waits and test execution, map checks to changed inputs and stages, and recommend changes that preserve merge and release evidence."
+  default_prompt: "Use $standardize-github-ci to audit this repository against the draft-gated CI standard or its merge-queue variant. Prefer queues wherever eligible, route affected checks to appropriate runners and use asynchronous CI when warranted. Obtain approval before migration."

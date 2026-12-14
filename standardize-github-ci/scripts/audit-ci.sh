@@ -291,6 +291,27 @@ if test "$variant" -eq 1; then
   fi
 fi
 
+# Compare only with the trusted renderer. Never invoke a target script or Taskfile.
+managed=0
+pipeline="$repo_root/.github/ci-pipeline.json"
+async_lanes=""
+if [ -e "$pipeline" ] || [ -L "$pipeline" ]; then
+  require_command python3
+  if [ -L "$pipeline" ] || [ ! -f "$pipeline" ]; then
+    deviate CI-PIPELINE 'expected a regular ci-pipeline.json'
+  elif plan_check="$(python3 "$skill_dir/scripts/render-pipeline.py" "$repo_root" 2>&1)"; then
+    printf '%s\n\n' 'Managed pipeline files match the selected profile.'
+    if jq -e 'has("required")' "$pipeline" >/dev/null; then managed=1; fi
+    async_lanes="$(jq -r '(.async // {}) | keys[]' "$pipeline")"
+  else
+    deviate CI-PIPELINE "$plan_check"
+  fi
+elif [ -n "$policy_file" ] && jq -e '.post_merge_health or any(.lanes[]; has("independent"))' "$policy_file" >/dev/null; then
+  deviate CI-PIPELINE 'routing and health extensions require .github/ci-pipeline.json and matching generated helpers'
+elif [ -f "$repo_root/.github/workflows/main-ci.yml" ] && grep -Fq 'python3 scripts/ci-main.py report' "$repo_root/.github/workflows/main-ci.yml"; then
+  deviate CI-PIPELINE 'generated reporting requires .github/ci-pipeline.json'
+fi
+
 # --- required workflow
 # Every check below tolerates a malformed workflow: `.jobs`, each job body, and
 # each step list are normalized to the expected type before they are inspected,
@@ -416,8 +437,11 @@ else
     fi
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
-    printf '%s' "$stepsjson" | jq -e --arg t "$target" '[.[] | select(type=="object" and has("run")) | .run] == [$t]' >/dev/null 2>&1 \
-      || deviate CI-TARGET "ci.yml: job $job must run exactly one step: $target"
+    # Managed steps were compared in full, including guards and routing.
+    if test "$managed" -eq 0; then
+      printf '%s' "$stepsjson" | jq -e --arg t "$target" '[.[] | select(type=="object" and has("run")) | .run] == [$t]' >/dev/null 2>&1 \
+        || deviate CI-TARGET "ci.yml: job $job must run exactly one step: $target"
+    fi
     js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@"))) | ((.with? // {}) | if type=="object" then .["fetch-depth"] else null end)] | length > 0 and all(. == 0)' \
       || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out with fetch-depth: 0"
   done <<< "$job_names"
@@ -566,6 +590,10 @@ else
       ci-*) has_task "$job" || deviate TASK-LANE-MISSING "$(basename "$taskfile"): task $job is required by job $job" ;;
     esac
   done <<< "${job_names:-}"
+  while IFS= read -r job; do
+    test -n "$job" || continue
+    has_task "$job" || deviate TASK-LANE-MISSING "missing post-merge task $job"
+  done <<< "$async_lanes"
 fi
 if test -x "$repo_root/scripts/ci-classify.sh"; then
   printf -- '- `scripts/ci-classify.sh`: present\n'
@@ -768,6 +796,10 @@ if test -n "$other_single_branch_pushes"; then
       fi
     done <<< "$other_single_branch_pushes"
   fi
+fi
+
+if [ -n "$default_branch" ] && [ -f "$pipeline" ] && [ ! -L "$pipeline" ]; then
+  jq -e --arg b "$default_branch" '.branch == $b' "$pipeline" >/dev/null || deviate CI-PIPELINE 'pipeline branch must match the actual default branch'
 fi
 
 # --- deviations
