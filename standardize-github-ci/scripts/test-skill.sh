@@ -2270,8 +2270,8 @@ require_loop_rule 'if `detail` starts with `re-ready:` or `not-ready:`, convert 
 require_loop_rule 'If `<wait-file>` is missing or stale (for example, `mq wait` exited `20` refusing a duplicate lock without writing `--result`'
 require_loop_rule 'Only the watcher that actually held ownership for the current generation and wrote its own result file may append `event=terminal`'
 require_loop_rule 'read `group_base`, `group_sha`, and `run_url` from `mq status --attempt <handle>`'
-require_loop_rule 'A portable `event=terminal` comment aids cross-host attribution across ended same-head attempts but never substitutes for independent GitHub verification'
-require_loop_rule 'Source `assessed_base` from `mq status --attempt <handle>` when locally present, or from the PR'\''s portable `<!-- mq-op:v1 op=<uuid> -->` comment'
+require_loop_rule 'A portable `event=terminal` comment aids cross-host attribution across ended same-head attempts but never substitutes for live GitHub verification'
+require_loop_rule 'Source `assessed_base` from `mq status --attempt <handle>` when locally present, or from the PR'\''s portable `<!-- mq-op:v1 op=<uuid> gen=1 -->` comment'
 if rg -Fq 'pre-Task-10' "$review_loop"; then
   fail '_shared/REVIEW-LOOP.md: runtime protocol must not embed rollout milestone names like pre-Task-10'
 fi
@@ -2300,7 +2300,7 @@ rg -Fq "the review loop's merge path for the repository's mode" "$repo_root/arch
   || fail 'architecture-handoff/SKILL.md: Operating Discipline must name the mode-aware merge path'
 rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: must link _shared/REVIEW-LOOP.md#queue-mode'
-rg -Fq 'when no handle exists yet (only a portable `<!-- mq-op:v1 op=<uuid> -->` operation comment)' "$orchestrate_skill" \
+rg -Fq 'when no handle exists yet (only a portable `<!-- mq-op:v1 op=<uuid> gen=1 -->` operation comment)' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: resume must support reconciliation before an admitted handle exists'
 rg -Fq 'keeping local worktree paths, raw runtime identities, and attachment/restoration details in private coordinator records' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: coordination mapping must keep local paths and raw runtime identities private'
