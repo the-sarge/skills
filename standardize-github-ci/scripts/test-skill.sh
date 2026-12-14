@@ -2094,6 +2094,11 @@ for mode in direct variant; do
   test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
     || fail "audit: wrong single push branch [develop] must fail with WF-PUSH-BRANCH ($mode, rc=$audit_rc):
 $out"
+  # An ambient exported default_branch variable must never override origin/HEAD.
+  default_branch=develop run_audit "$bad_branch"; out="$audit_out"
+  test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+    || fail "audit: exported default_branch env var must not override origin/HEAD ($mode, rc=$audit_rc):
+$out"
 
   multi_branch="$tmp/postmerge-multi-branch-$mode"
   if test "$mode" = direct; then
@@ -2137,6 +2142,7 @@ require_loop_rule 'check any declared [post-merge CI health](#post-merge-ci-heal
 require_loop_rule '### Post-merge CI health (opt-in)'
 require_loop_rule 'this contract applies independently of merge mode. Repositories that declare no post-merge CI health query skip it with no behavior change.'
 require_loop_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
+require_loop_rule 'Only a targeted fix-forward or revert PR resolving that failure (or an explicit operator override) may land while health is `red` or `unknown`.'
 require_loop_rule 'run the health query immediately before merging, keeping existing serialized merge turns and exact-head recertification rules unchanged.'
 require_loop_rule 'never introduce serialized local certification or recertification merely because another queued change landed first'
 require_loop_rule 'queue-mode integration owns enforcing red-trunk behavior and recovery for already-enqueued entries'
@@ -2166,6 +2172,8 @@ rg -Fq 'scoped narrowly to automatically managed CI incident issues' "$orchestra
   || fail 'orchestrate-architecture-program/SKILL.md: OmniFocus exclusion must be narrowly scoped to automated CI incident issues'
 rg -Fq 'keep merged status separate from post-merge verification and claim full post-merge verification complete only when the query returns `green` with evidence covering the program'\''s final merged commit' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: completion must require green covering final commit and keep merged status separate'
+rg -Fq 'report `pending` as awaiting validation of that commit, `red` as failed, and `unknown` as indeterminate, including the health output, linked incident if present, and recovery direction.' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: completion must distinguish pending, red, and unknown reporting rules with incident evidence and recovery direction'
 rg -Fq 'any declared post-merge CI health query and discovered verified base ref with its resolved revision' "$orchestrate_workers" \
   || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate health query and discovered verified base ref with resolved revision'
 rg -Fq 'obtain its turn for direct-mode merges and for journal and shared status mutation (in both modes)' "$orchestrate_workers" \

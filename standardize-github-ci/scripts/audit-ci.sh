@@ -587,6 +587,7 @@ rules_source='not checked (set CI_AUDIT_RULESET=live or CI_AUDIT_RULESET_JSON=<f
 legacy_protection='not checked'
 legacy_reason=""
 mode_line=""
+default_branch=""
 # Exactly one top-level JSON array: never empty text, malformed text or a stream of values.
 rules_single_array() {
   printf '%s' "$rules_json" | jq -s -e 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 \
