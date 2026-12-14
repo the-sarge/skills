@@ -96,6 +96,16 @@ before="$(git rev-parse HEAD)"
 mv unrecognized tools/export/back
 commit
 CI_BASE_SHA="$before" expect ci "$full" # deleted side of a rename
+# A gitlink must be visible beside a known portable file even under local ignore settings.
+before="$(git rev-parse HEAD)"
+git update-index --add --cacheinfo "160000,$before,dependency"
+echo more >> README.md
+git add README.md
+git commit -qm gitlink
+git config diff.ignoreSubmodules all
+CI_BASE_SHA="$before" expect ci "$full"
+CI_BASE_SHA="$before" expect ci-platform platform
+git config --unset diff.ignoreSubmodules
 # A selected failure must remain a failing gate.
 yq -i '.tasks."instructions-check".cmds = ["exit 1"]' Taskfile.yml
 if CI_HEAD_SHA="$group_base" task --silent ci >/dev/null 2>&1; then fail 'lost failure'; fi

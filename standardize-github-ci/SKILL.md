@@ -11,7 +11,7 @@ The [merge-queue variant](references/ci-policy.md#merge-queue-variant) has a fix
 
 ## Decide three things for every target
 
-1. Run `scripts/queue-eligibility.sh OWNER/REPO`. Prefer the native queue wherever eligible. Verify trust, live rules, owner authorization and qualification separately. Use direct delivery for ineligible repositories. Record unresolved evidence and retain the current mode until qualified.
+1. Run `scripts/queue-eligibility.sh OWNER/REPO`. Prefer the native queue wherever GitHub support and the managed fork policy both allow adoption. Verify trust, live rules, owner authorization and qualification separately. Use direct delivery for ineligible repositories. Record unresolved evidence and retain the current mode until qualified.
 2. Map changed inputs to affected checks. Where a scarce runner would do nothing on a proved subset, route its job to a lightweight runner before allocation. Require every check to report real success.
 3. Keep a complete fast gate by default. Recommend asynchronous coverage for expensive regression tests when failures can be recovered safely after merge. State why each suite must block, can move or needs further evidence.
 

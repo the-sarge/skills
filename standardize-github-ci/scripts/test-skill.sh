@@ -290,6 +290,13 @@ printf '%s\n' "$out" | rg -Fq 'Required jobs: `ci-required`' || fail 'audit: mus
 rg -Fq 'ci-timing.sh' <<< "$out" || fail 'audit: missing timing guidance'
 rg -Fq 'Declared `CI_DOCS_GLOBS`' <<< "$out" || fail 'audit: missing selection inputs'
 
+stale_classifier="$tmp/stale-classifier"
+make_conformant_repo "$stale_classifier"
+printf '# old classifier\n' >>"$stale_classifier/scripts/ci-classify.sh"
+run_audit "$stale_classifier"
+test "$audit_rc" -eq 3 || fail 'audit: stale classifier accepted'
+expect_deviation "$audit_out" CLASSIFY-DRIFT
+
 # each mutation of ci.yml produces its named deviation and exit 3
 mutate() { # code, yq-expression
   d="$tmp/mut-$1"
@@ -1806,10 +1813,11 @@ $task_out"
 
   # A known independent change can skip the body. Unknown paths run it.
   platform_marker="replace with the repository's platform-specific checks"
-  task_out="$(cd "$taskrun" && CI_HEAD_SHA=docs-only-change task ci-platform 2>&1)" || fail "task ci-platform: failed:
+  task_out="$(cd "$taskrun" && CI_HEAD_SHA=docs-only-change task --silent ci-platform 2>&1)" || fail "task ci-platform: failed:
 $task_out"
   printf '%s\n' "$task_out" | rg -Fq 'not applicable' || fail "task ci-platform: prose should report not applicable; got:
 $task_out"
+  if rg -Fq "$platform_marker" <<< "$task_out"; then fail 'prose ran the platform body'; fi
   task_out="$(cd "$taskrun" && task ci-platform 2>&1)" || fail "task ci-platform: failed on unknown input"
   rg -Fq "$platform_marker" <<< "$task_out" || fail 'task ci-platform: unknown input must run the lane'
   mkdir -p "$taskrun/platform" && printf 'x\n' > "$taskrun/platform/windows.go"

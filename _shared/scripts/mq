@@ -617,7 +617,9 @@ cmd_shape() {
     jq -Rn '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' <"$tmp/digests" >"$tmp/digests.json"
     # shellcheck disable=SC2016 # These variables belong to jq.
     local routing='def route_job($p; $id): .;'
-    if jq -e '.post_merge_health or any(.lanes[]; has("independent"))' "$policy" >/dev/null; then
+    # Legacy workflows have no Task range. A managed workflow pins every Task.
+    if jq -e '.post_merge_health or any(.lanes[]; has("independent"))' "$policy" >/dev/null ||
+       jq -e 'any(.jobs[]? | objects | .steps[]? | objects | select(.name=="Task") | .env | objects; has("CI_HEAD_SHA"))' "$tmp/wf.json" >/dev/null; then
       routing='include "routing";'
     fi
     jq -L "${MQ_CIQ_POLICY%/*}" -r --slurpfile p "$policy" --slurpfile d "$tmp/digests.json" "$routing $MQ_SHAPE_JQ" "$tmp/wf.json" >>"$tmp/out" ||
@@ -1568,13 +1570,15 @@ def step($j; $n; $want):
      elif $m[0].conclusion != "success" then "mismatch job \($c) \($m[0].conclusion // "without a conclusion"), want success"
      else $m[0] as $j
        | step($j; "Task"; "success"), step($j; "Placeholder"; "skipped"),
+         (if $event == "merge_group" and $health
+          then step($j; "Trunk health before"; "success"), step($j; "Trunk health after"; "success") else empty end),
          (if $event == "merge_group" and $c == "ci-required"
           then step($j; "Workflow contract"; "success"), step($j; "Queue policy"; "success") else empty end)
      end)]
 | (map(select(startswith("pending "))) + map(select(startswith("pending ") | not)))[]
 JQ
 
-# ev_jobs <checks-json or null>: step 4; with null only completeness is judged.
+# ev_jobs <checks-json or null> <executed-policy-path or empty>: step 4; with null only completeness is judged.
 ev_jobs() {
   local body line
   gh_paginate body .jobs "repos/$mq_repo/actions/runs/$ev_id/attempts/$ev_attempt/jobs"
@@ -1586,7 +1590,11 @@ ev_jobs() {
     "$ev_tmp/jobs.json" >/dev/null 2>&1 || ev_stop jobs-malformed
   [ "$(jq length "$ev_tmp/jobs.json")" != 0 ] || ev_pending "jobs not yet published"
   # Into a file first: a predicate that fails must never read as no findings.
-  jq -r --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
+  local health=false
+  if [ -n "$2" ]; then
+    health=$(jq -c '.post_merge_health == true' "$2") || die 2 "evidence: cannot read executed health policy"
+  fi
+  jq -r --argjson health "$health" --argjson checks "$1" --arg event "$ev_want_event" --arg cutoff "$mq_evidence_merged_by" "$MQ_JOBS_JQ" "$ev_tmp/jobs.json" \
     >"$ev_tmp/jobs.findings" || die 2 "evidence: internal error: the jobs predicate failed"
   while IFS= read -r line; do
     case $line in
@@ -1692,7 +1700,7 @@ cmd_evidence() {
   if [ -n "$base_pol" ]; then
     checks=$(jq -c .required_checks "$base_pol") || die 2 "evidence: internal error: cannot read required_checks"
   fi
-  ev_jobs "$checks"
+  ev_jobs "$checks" "$head_pol"
 
   # Step 5: the workflow at the executed revision.
   if [ ! -f "$ev_tmp/head/wf/ci.yml" ]; then

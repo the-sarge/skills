@@ -87,6 +87,7 @@ def required(policy, go, queue):
             )
             job["env"].update(policy["job_env"])
             job["env"].update(lane.get("env", {}))
+            require("CI_HEAD_SHA" not in job["env"], "CI_HEAD_SHA is reserved for the event revision")
             steps = job["steps"]
             steps[2]["with"]["go-version"] = go
             if lane["setup"] == "windows":
@@ -212,7 +213,7 @@ def load(root, name):
 
 
 def files(root, cfg):
-    require(cfg.keys() <= {"branch", "go", "required", "async"}, "unknown pipeline setting")
+    require(cfg.keys() <= {"branch", "go", "required", "async", "shadow"}, "unknown pipeline setting")
     require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", cfg["branch"]), "use a literal default branch")
     require("required" in cfg or "async" in cfg, "no managed workflows")
     go = cfg.get("go")
@@ -223,6 +224,11 @@ def files(root, cfg):
     require(
         not policies or cfg.get("required") == "policy", "manage the queue and its health checks together"
     )
+    if "shadow" in cfg:
+        require(
+            cfg["shadow"] is True and cfg.get("required") == "policy" and "async" in cfg,
+            "shadow requires queue validation with the existing required checks",
+        )
     if "required" in cfg:
         queue = cfg["required"] == "policy"
         require(len(policies) == int(queue), "queue adoption needs exactly one policy and required=policy")
@@ -230,9 +236,9 @@ def files(root, cfg):
         if queue:
             require(
                 policy.get("post_merge_health") is True
-                if "async" in cfg
+                if "async" in cfg and "shadow" not in cfg
                 else "post_merge_health" not in policy,
-                "the queue policy must enable post_merge_health exactly for a managed split",
+                "enable post_merge_health only for an active split after shadow validation",
             )
             require(set(policy["required_checks"]) == policy["lanes"].keys(), "check names differ")
             require(

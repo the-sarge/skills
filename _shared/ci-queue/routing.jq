@@ -10,6 +10,7 @@ def route_job($p; $id):
   | "github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && vars.MERGE_QUEUE == 'on'" as $ph
   | (if $queue then "github.event.merge_group.base_sha || github.event.pull_request.base.sha" else "github.event.pull_request.base.sha" end) as $base
   | {"CI_BASE_SHA": "${{ \($base) }}", "CI_HEAD_SHA": "${{ github.sha }}"} as $range
+  | .steps |= map(if .name == "Task" then .env = $range else . end)
   | if $id == "ci-required" and ($routes | length) > 0 then
       .outputs = ($routes | with_entries(.value = "${{ steps.\(.key).outputs.route }}"))
       | .steps = (.steps[:(if $queue then 2 else 1 end)] +

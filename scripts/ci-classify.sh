@@ -80,7 +80,7 @@ if ! changed_list="$(mktemp 2>/dev/null)" || test -z "$changed_list"; then
   fail_closed
 fi
 trap 'rm -f "$changed_list"' EXIT
-if ! git -c core.quotePath=false diff --name-only --no-renames -z "$base" "$head" > "$changed_list"; then
+if ! git -c core.quotePath=false diff --name-only --no-renames --ignore-submodules=none -z "$base" "$head" > "$changed_list"; then
   printf 'ci-classify: git diff failed; failing closed\n' >&2
   fail_closed
 fi

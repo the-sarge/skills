@@ -417,7 +417,9 @@ else
         esac
       done <<< "$needs_list"
       if jj '(.if // "" | tostring) | test("(always|failure|cancelled|success)[[:space:]]*\\("; "i")'; then needs_ok=false; fi
-      if test "$needs_ok" = true; then
+      if test "$needs_ok" = true && test "$managed" -eq 1; then
+        : # Generated routing is inventoried separately below.
+      elif test "$needs_ok" = true; then
         needs_edges="${needs_edges:+$needs_edges; }\`$job\` needs $(printf '%s\n' "$needs_list" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')"
       else
         deviate CI-NEEDS "ci.yml: job $job may declare needs only as the destination ci-<lane> of a cross-runner artifact exchange: every target must be a different ci-* job in ci.yml, ci-required never depends on other jobs, and the job's if must not call any status function (always(), failure(), cancelled(), success())"
@@ -455,6 +457,18 @@ else
 
   printf -- '- Required jobs: %s\n' "${required_jobs:-none}"
   printf -- '- Artifact-exchange edges: %s\n' "${needs_edges:-none}"
+  if [ "$managed" -eq 1 ]; then
+    if [ "$variant" -eq 1 ]; then
+      routing_profile="$policy_file"
+    else
+      routing_profile="$pipeline"
+    fi
+    jq -r '
+      (.lanes // .required) as $lanes | $lanes | to_entries[]
+      | select(.value.independent)
+      | "- Routed job `\(.key)` needs `ci-required`. Independent paths `\(.value.independent)` use `\($lanes["ci-required"].runs_on)`. Native runner `\(.value.runs_on)`."
+    ' "$routing_profile"
+  fi
   printf -- '- Runners:\n'
   printf '%s' "$wf" | jq -r '(.jobs? // {} | if type=="object" then . else {} end) | to_entries[] | "  - `\(.key)` = `\((.value | if type=="object" then .["runs-on"] else null end) | tostring)`"' 2>/dev/null || true
   printf '\n'
@@ -597,6 +611,9 @@ else
 fi
 if test -x "$repo_root/scripts/ci-classify.sh"; then
   printf -- '- `scripts/ci-classify.sh`: present\n'
+  if ! cmp -s "$repo_root/scripts/ci-classify.sh" "$skill_dir/assets/ci-classify.sh"; then
+    deviate CLASSIFY-DRIFT 'review and synchronize scripts/ci-classify.sh with the current skill asset before relying on routing'
+  fi
 else
   printf -- '- `scripts/ci-classify.sh`: missing\n'
   deviate CLASSIFY-MISSING 'scripts/ci-classify.sh: missing or not executable; copy the skill asset assets/ci-classify.sh to scripts/ci-classify.sh and chmod +x it'

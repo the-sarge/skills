@@ -68,7 +68,18 @@ class Profile(unittest.TestCase):
         self.call("python3", HERE / "render-pipeline.py", ".", "--write")
         self.call("python3", HERE / "render-pipeline.py", ".")
         self.call("actionlint", *self.workflow.parent.glob("*.yml"))
-        self.call(HERE / "audit-ci.sh", ".")
+        audit = self.call(HERE / "audit-ci.sh", ".")
+        self.assertIn("Artifact-exchange edges: none", audit)
+        self.assertIn("Routed job `ci-macos`", audit)
+        self.assertIn("README.md docs/guides/*.md LICENSE", audit)
+        jobs = json.loads(self.call("yq", "-o=json", ".jobs", self.workflow))
+        for job in jobs.values():
+            task = next(s for s in job["steps"] if s.get("name") == "Task")
+            self.assertEqual(task["env"]["CI_HEAD_SHA"], "${{ github.sha }}")
+            expected = "github.event.pull_request.base.sha"
+            if queue:
+                expected = "github.event.merge_group.base_sha || " + expected
+            self.assertEqual(task["env"]["CI_BASE_SHA"], "${{ " + expected + " }}")
 
     def test_direct(self):
         self.generate()
@@ -90,6 +101,32 @@ class Profile(unittest.TestCase):
         self.call("yq", "-i", '.permissions.contents = "write"', verify)
         self.assertIn("CI-PIPELINE", self.call(HERE / "audit-ci.sh", ".", rc=3))
 
+    def test_existing_queue_bootstrap(self):
+        self.generate(queue=True)
+        self.policy = self.policy.rename(self.root / ".github/merge-queue.json")
+        original = self.workflow.read_bytes()
+        self.cfg["async"] = {"main-race": {"runs_on": "ubuntu-latest", "timeout_minutes": 30}}
+        profile = self.root / render.CONFIG
+        profile.write_text(json.dumps(self.cfg))
+        generate = ["python3", HERE / "render-pipeline.py", ".", "--write"]
+        self.call(*generate, rc=1)
+        self.cfg["shadow"] = True
+        profile.write_text(json.dumps(self.cfg))
+        self.call(*generate)
+        self.assertEqual(self.workflow.read_bytes(), original)
+        reporter = self.workflow.with_name("main-ci.yml")
+        self.assertTrue(reporter.is_file())
+        self.call(HERE / "audit-ci.sh", ".")
+        policy = json.loads(self.policy.read_text())
+        policy["post_merge_health"] = True
+        self.policy.write_text(json.dumps(policy))
+        self.call(*generate, rc=1)
+        del self.cfg["shadow"]
+        profile.write_text(json.dumps(self.cfg))
+        self.call(*generate)
+        self.assertIn("Trunk health before", self.workflow.read_text())
+        self.call(HERE / "audit-ci.sh", ".")
+
     def test_queue_split(self):
         self.generate(queue=True, split=True)
         original = self.workflow.read_text()
@@ -97,6 +134,7 @@ class Profile(unittest.TestCase):
         self.assertIn("Trunk health after", original)
         for mutation in [
             'del(.jobs."ci-macos".needs)',
+            'del(.jobs."ci-required".steps[-2].env.CI_HEAD_SHA)',
             '.jobs."ci-macos".runs-on = "ubuntu-latest"',
             'del(.jobs."ci-required".outputs)',
             'del(.jobs."ci-macos".steps[-1])',
@@ -107,10 +145,52 @@ class Profile(unittest.TestCase):
             self.call("yq", "-i", mutation, self.workflow)
             self.call(MQ, "shape", self.workflow, "--policy", self.policy, rc=15)
 
+    def test_group_receipt(self):
+        # Use the executed policy for guard requirements even on a policy transition.
+        script = """
+        source "$1"
+        ev_tmp=. mq_repo=o/r ev_id=1 ev_attempt=1 ev_want_event=$2 mq_evidence_merged_by=''
+        gh_paginate() { body=$JOBS; MQ_ERR=ok; }
+        ev_mismatch() { echo "mismatch $1"; }
+        ev_pending() { echo "pending $1"; }
+        ev_jobs '["ci-required"]' policy.json
+        """
+        base = ["Task", "Workflow contract", "Queue policy"]
+        guards = ["Trunk health before", "Trunk health after"]
+
+        def inspect(names, health=True, event="merge_group", result="success"):
+            steps = [{"name": "Placeholder", "conclusion": "skipped"}]
+            steps.extend({"name": n, "conclusion": result if n in guards else "success"} for n in names)
+            job = dict(
+                name="ci-required",
+                conclusion="success",
+                status="completed",
+                run_attempt=1,
+                completed_at="2026-01-01T00:00:00Z",
+                steps=steps,
+            )
+            (self.root / "policy.json").write_text(json.dumps({"post_merge_health": True} if health else {}))
+            return self.call(
+                "bash", "-c", script, "test", MQ, event, env=dict(os.environ, JOBS=json.dumps([job]))
+            )
+
+        self.assertEqual(inspect(base, False), "")
+        self.assertEqual(inspect(base, event="pull_request"), "")
+        self.assertEqual(inspect(base + guards), "")
+        for guard in guards:
+            self.assertIn(guard + " missing", inspect(base + [g for g in guards if g != guard]))
+            self.assertIn(guard + " appears", inspect(base + guards + [guard]))
+        self.assertIn("mismatch", inspect(base + guards, result="skipped"))
+        self.assertIn("pending", inspect(base + guards, result=None))
+
     def test_invalid_policy(self):
         self.generate(queue=True)
         original = self.workflow.read_bytes()
         policy = json.loads(self.policy.read_text())
+        policy["lanes"]["ci-required"]["env"] = {"CI_HEAD_SHA": A}
+        self.policy.write_text(json.dumps(policy))
+        self.call("python3", HERE / "render-pipeline.py", ".", "--write", rc=1)
+        del policy["lanes"]["ci-required"]["env"]
         policy["lanes"]["ci-macos"]["env"] = {"SPECIAL": "must-stay-off-light-runner"}
         self.policy.write_text(json.dumps(policy))
         self.call("python3", HERE / "render-pipeline.py", ".", "--write", rc=1)
@@ -167,25 +247,65 @@ class Profile(unittest.TestCase):
         env.update(CI_BASE_SHA=source, CI_HEAD_SHA=wiring, GITHUB_SHA=wiring)
         self.assertTrue(decide().startswith("native-"))
 
+    def test_mixed_dependency(self):
+        self.generate()
+        self.call("git", "add", "-A")
+        self.call("git", "commit", "-qm", "base")
+        base = self.call("git", "rev-parse", "HEAD")
+        self.call("git", "update-index", "--add", "--cacheinfo", "160000," + base + ",dependency")
+        (self.root / "README.md").write_text("change")
+        self.call("git", "add", "README.md")
+        self.call("git", "commit", "-qm", "mixed")
+        head = self.call("git", "rev-parse", "HEAD")
+        self.call("git", "config", "diff.ignoreSubmodules", "all")
+        out = self.root / "receipt"
+        env = dict(
+            os.environ,
+            CI_HEAD_SHA=head,
+            CI_BASE_SHA=base,
+            GITHUB_SHA=head,
+            GITHUB_RUN_ID="12",
+            GITHUB_RUN_ATTEMPT="1",
+            GITHUB_OUTPUT=str(out),
+            CI_INDEPENDENT="README.md",
+            CI_MATCH_GLOBS="dependency",
+        )
+        self.assertEqual(self.call("scripts/ci-classify.sh", env=env), "matches=true")
+        del env["CI_MATCH_GLOBS"]
+        self.assertEqual(self.call("scripts/ci-classify.sh", env=env), "docs_only=false")
+        self.call("bash", "scripts/ci-route.sh", "plan", env=env)
+        self.assertTrue(out.read_text().splitlines()[-1].startswith("route=native-"))
+
     def test_eligibility(self):
         fake = self.root / "gh"
-        fake.write_text('#!/bin/sh\ncase "$*" in *orgs/*) echo "$ORG";; *) echo "$REPO";; esac\n')
+        fake.write_text(
+            '#!/bin/sh\ncase "$*" in *orgs/*) touch lookup; echo "$ORG"; exit "$ORG_RC";; *) echo "$REPO";; esac\n'
+        )
         fake.chmod(0o755)
-        for kind, visibility, plan, decision in [
-            ("User", "public", "enterprise", "direct"),
-            ("Organization", "public", None, "queue"),
-            ("Organization", "private", "enterprise", "queue"),
-            ("Organization", "private", "team", "direct"),
-            ("Organization", "private", None, "verify eligibility"),
+        for kind, visibility, plan, forks, decision in [
+            ("User", "public", "enterprise", True, "direct"),
+            ("Organization", "public", None, True, "retain current mode"),
+            ("Organization", "private", "enterprise", True, "retain current mode"),
+            ("Organization", "private", "enterprise", None, "verify fork policy"),
+            ("Organization", "private", "enterprise", False, "queue"),
+            ("Organization", "private", "team", False, "direct"),
+            ("Organization", "private", None, False, "verify eligibility"),
+            ("Organization", "private", "error", False, "verify eligibility"),
         ]:
+            lookup = self.root / "lookup"
+            lookup.unlink(missing_ok=True)
             env = dict(
                 os.environ,
                 PATH=str(self.root) + ":" + os.environ["PATH"],
-                ORG=json.dumps({"plan": {"name": plan}}),
-                REPO=json.dumps({"owner": {"type": kind}, "visibility": visibility}),
+                ORG=json.dumps({"message": "API failure"} if plan == "error" else {"plan": {"name": plan}}),
+                ORG_RC="1" if plan == "error" else "0",
+                REPO=json.dumps({"owner": {"type": kind}, "visibility": visibility, "allow_forking": forks}),
             )
-            got = self.call(HERE / "queue-eligibility.sh", "o/r", env=env)
-            self.assertEqual(json.loads(got)["recommendation"], decision)
+            got = json.loads(self.call(HERE / "queue-eligibility.sh", "o/r", env=env))
+            self.assertEqual(got["recommendation"], decision)
+            self.assertEqual(lookup.exists(), visibility == "private")
+            if decision == "retain current mode":
+                self.assertEqual(got["platform"], "eligible")
 
 
 class Health(unittest.TestCase):
