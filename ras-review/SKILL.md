@@ -79,7 +79,7 @@ stated as "two regressions: must fail if X, must fail if Y" as "X and Y hold
 generally" converts a bounded obligation into an open one, and the resulting
 findings are correct against the text supplied.
 
-A useful prompt composes the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) with these mechanics:
+For each engineering review, include the shared [findings and remedies guidance](../_shared/REVIEW-LOOP.md#findings-and-remedies) in `--prompt-file` and complete the [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) as follows.
 
 - **Validation ownership.** In every initial, replacement and base-update engineering review, include the current evidence and copy the [reviewer instructions](../_shared/REVIEW-LOOP.md#validation-ownership) into `--prompt-file` separately from the contract. These instructions also reach verifiers through the stored prompt.
 - **Criteria, verbatim.** Copy the acceptance criteria from their source.

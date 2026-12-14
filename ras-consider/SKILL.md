@@ -75,7 +75,7 @@ so a paraphrase that widens a bounded constraint produces findings that are
 correct against the paraphrase and wrong against the constraint. See the same
 guidance under `ras-review`, where the failure mode is best documented.
 
-For an engineering contract, compose operator guidance from the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing).
+For an engineering contract, compose operator guidance from the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing). Include the [findings and remedies guidance](../_shared/REVIEW-LOOP.md#findings-and-remedies) so reviewers distinguish existing requirements from proposed design improvements.
 
 Useful controls:
 

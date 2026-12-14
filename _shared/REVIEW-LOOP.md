@@ -63,6 +63,12 @@ Brief every review of an engineering contract with:
 
 Ask for contract-relevant behavioral failures inside the declared representation domain. Do not generically request alternate syntax spellings, concrete mutants, repeated hosted runs, platform cross-products, or recursive validation of verification aids unless the accepted contract owns and budgets that evidence.
 
+### Findings and remedies
+
+Include this guidance outside the quoted contract in engineering review and consideration prompts.
+
+> For each proposed correction, identify the existing obligation, the reachable failure and its consequence. Separate optional improvements from violations. Flag complexity the candidate could remove while preserving its guarantees. When suggesting a remedy, consider simplification, reuse or a safe, visible refusal where the contract permits it. During verification, judge whether the accepted obligation is satisfied even if the implementation differs from the suggested remedy.
+
 ### Validation ownership
 
 The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial, replacement and base-update review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Use the [validation schedule](#validation-timing) to identify when outstanding checks are due.
@@ -76,6 +82,12 @@ Preflight reviewers inspect the pinned diff and supplied evidence read-only. For
 Independent finding disposition must occur before review output becomes builder authority. Until RAS core represents `fix-now`, `defer`, `reject`, and `stop-for-decision` as first-class execution-gate dispositions, do not use `ras review-fix`, `ras review-loop`, PR-backed `ras implement`, or any mode that automatically feeds review findings back to a builder. Use the manual review phase below; when using `ras implement`, use local-only mode with automated review disabled.
 
 ## Finding disposition
+
+Judge the observation and the proposed remedy separately. Before choosing `fix-now`, name what would remain broken without a change. Trace that obligation to the accepted contract, an applicable rule or existing behavior on the changed surface. A reviewer's proposed remedy cannot create an obligation.
+
+Choose the simplest correction that fully satisfies that obligation. Consider removing unnecessary behavior, reusing an authoritative mechanism or enforcing the supported boundary. Automate the normal path. Make failures observable. Escalate exceptional ambiguity. For example, if a submission result is lost and the obligation is to avoid duplicates, stop and report the uncertainty. If automatic recovery is also required, stopping alone is insufficient.
+
+Before editing, weigh the [design cost](DESIGN-COST.md#weigh-obligations-before-footprint) of the fixes together, including earlier rounds. Would you choose this design today for the original request? If the fixes collectively add state, retries or coordination, look for a simpler way to meet the same guarantees. Use `defer` for worthwhile optional improvements, `reject` for invented requirements and `stop-for-decision` when a required correction exceeds the approved boundary.
 
 For every substantive review or verification finding, record the code evidence, the current-work obligation it serves, its artifact class, its scope and cost, and exactly one disposition:
 

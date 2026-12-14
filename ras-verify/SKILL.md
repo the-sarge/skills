@@ -54,6 +54,8 @@ ras verify <run-id> --offline
 
 Wait for the command to finish and read the final verification synthesis. Do not infer success from silence or from an exit code alone.
 
+If RAS leaves a finding open because a different remedy was used, compare the result and evidence with the original obligation. Report the RAS judgment separately from your conclusion about any remaining violation.
+
 While `ras verify` is actively running, monitor that command's own output as the primary progress source. Use `ras status`, `ras show`, `ras report`, or `ras serve` for explicit diagnostics or after verification completes rather than as a polling loop, and do not run cleanup/admin mutations while verification may still own local state.
 
 When reporting back, include the verified run id, PR or consideration target, head SHA when used, RAS's verification judgment, the implementing agent's disposition of every unresolved or new finding when this is part of a manual review loop, the precise invariant and enforcement owner for any counterexample, command failures, and where to inspect artifacts with `ras status <run-id> --json`, `ras show <run-id> --json`, `ras report <run-id>`, or `ras serve`.

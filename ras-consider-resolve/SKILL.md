@@ -101,6 +101,8 @@ Decision files are Markdown with exactly one fenced JSON block. The JSON must ma
 
 Do not invent decisions. If a finding is a product or scope choice the user has not made, leave it as `needs_human` or ask the user before amending the file.
 
+When drafting engineering decisions, apply [finding disposition](../_shared/REVIEW-LOOP.md#finding-disposition). For `address`, give the fixer the smallest correction that satisfies the accepted obligation.
+
 Rejected and deferred findings are durable decisions, not ignored text. Apply the shared [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) to any replacement consideration, mapping its dispositions to this workflow's decision vocabulary.
 
 ## Handling Output
