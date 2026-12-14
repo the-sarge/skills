@@ -4,8 +4,8 @@
 
 | Track | Plan | Parent | Slices | Initial prerequisites | State |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [Shared test design and review](2026-12-14-testing-reliability-review-plan.md) | pending | R1, R2 | None | In progress (R2 complete; R1 frontier) |
-| 2 | Application testing contracts (external, coordinator pointer) | pending | A1 | R1 + R2 | Blocked |
+| 1 | [Shared test design and review](2026-12-14-testing-reliability-review-plan.md) | [#86](https://github.com/the-sarge/skills/issues/86) | R1, R2 | None | Complete (R1 and R2 complete) |
+| 2 | Application testing contracts (external, coordinator pointer) | pending | A1 | R1 + R2 | Blocked (pending verified Track 1 closure and coordinator check) |
 | 3 | Protocol library testing contracts (external, coordinator pointer) | pending | L1 | A1 | Blocked |
 | 4 | [Reusable testing standardization skill](2026-12-14-testing-reliability-adoption-plan.md) | pending | S1 | L1 | Blocked |
 
