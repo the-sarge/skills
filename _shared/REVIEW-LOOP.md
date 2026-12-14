@@ -63,12 +63,6 @@ Brief every review of an engineering contract with:
 
 Ask for contract-relevant behavioral failures inside the declared representation domain. Do not generically request alternate syntax spellings, concrete mutants, repeated hosted runs, platform cross-products, or recursive validation of verification aids unless the accepted contract owns and budgets that evidence.
 
-### Findings and remedies
-
-Include this guidance outside the quoted contract in engineering review and consideration prompts.
-
-> For each proposed correction, identify the existing obligation, the reachable failure and its consequence. Separate optional improvements from violations. Flag complexity the candidate could remove while preserving its guarantees. When suggesting a remedy, consider simplification, reuse or a safe, visible refusal where the contract permits it. During verification, judge whether the accepted obligation is satisfied even if the implementation differs from the suggested remedy.
-
 ### Validation ownership
 
 The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial, replacement and base-update review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Use the [validation schedule](#validation-timing) to identify when outstanding checks are due.
@@ -76,6 +70,12 @@ The implementing agent owns routine validation, planned stress gates and final c
 Preflight reviewers inspect the pinned diff and supplied evidence read-only. For every initial, replacement and base-update RAS review, put the following instructions in the operator prompt outside the quoted contract. Keep them in the source prompt because `ras verify` reuses it.
 
 > During review and verification, the implementing agent owns the validation commands in the plan. Assess the evidence against the revision it covers. Leave routine checks to that agent, including checks still running or scheduled for a later stage. Independently trace suspected defects, construct counterexamples and run focused tests as needed. Run a full package suite, stress gate or repository-wide check only when a specific suspected defect requires it and narrower evidence cannot resolve it. Explain why and stay within the approved evidence budget.
+
+### Findings and remedies
+
+Include this guidance outside the quoted contract in engineering review and consideration prompts.
+
+> For each proposed correction, identify the existing obligation, the reachable failure and its consequence. Separate optional improvements from violations. Flag complexity the candidate could remove while preserving its guarantees. When suggesting a remedy, consider simplification, reuse or a safe, visible refusal where the contract permits it. During verification, judge whether the accepted obligation is satisfied even if the implementation differs from the suggested remedy.
 
 ## Automated-fixer safety policy
 
