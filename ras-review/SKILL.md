@@ -81,7 +81,7 @@ findings are correct against the text supplied.
 
 A useful prompt composes the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) with these mechanics:
 
-- **Validation ownership.** In every initial and replacement engineering review, include the current evidence and copy the [reviewer instructions](../_shared/REVIEW-LOOP.md#validation-ownership) into `--prompt-file` separately from the contract. These instructions also reach verifiers through the stored prompt.
+- **Validation ownership.** In every initial, replacement and base-update engineering review, include the current evidence and copy the [reviewer instructions](../_shared/REVIEW-LOOP.md#validation-ownership) into `--prompt-file` separately from the contract. These instructions also reach verifiers through the stored prompt.
 - **Criteria, verbatim.** Copy the acceptance criteria from their source.
 - **Ceilings, not only prohibitions.** Where a criterion names the regressions
   that discharge it, say so: a finding demanding a stronger property than a
