@@ -175,7 +175,7 @@ func (f *fakeGH) CreateIncident(_ context.Context, title, _, _ string) (Incident
 	return inc, nil
 }
 
-func (f *fakeGH) CommentIncident(_ context.Context, number int, _ string) error {
+func (f *fakeGH) UpdateIncident(_ context.Context, number int, _ string) error {
 	f.totalAPICalls++
 	f.commentedIssues = append(f.commentedIssues, number)
 	return nil
@@ -255,6 +255,7 @@ func TestExecuteHealthDocsOnlyAndReleaseVerify(t *testing.T) {
 			shaB + "..." + shaC: {Status: "ahead", AheadBy: 1},
 		},
 		runs: []rawWorkflowRun{
+			{ID: 200, RunAttempt: 1, Event: "push", HeadSHA: shaA, HeadBranch: "main", Status: "completed", Conclusion: "success", CreatedAt: t0},
 			{
 				ID:           201,
 				DisplayTitle: "main-ci / continuous / " + shaC,
@@ -278,7 +279,7 @@ func TestExecuteHealthDocsOnlyAndReleaseVerify(t *testing.T) {
 			},
 		},
 		jobsByRun: map[int64][]rawJob{
-			201: func() []rawJob {
+			200: allSuccessJobs("success"), 201: func() []rawJob {
 				jobs := []rawJob{{Name: "classify", Status: "completed", Conclusion: "success"}}
 				for _, lane := range ValidationLanes {
 					jobs = append(jobs, rawJob{Name: lane, Status: "completed", Conclusion: "skipped"})
@@ -375,7 +376,7 @@ func TestFallbackAncestryRecoversFromMissingLocalObject(t *testing.T) {
 	}
 }
 
-func TestStatusAtMainTipAndExactReleasePage1SurviveDeeperTruncation(t *testing.T) {
+func TestStatusAtMainTipAndExactReleaseWithTruncatedHistory(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	anc := linearAncestry(shaA, shaB)
 	gh := &fakeGH{
@@ -386,7 +387,7 @@ func TestStatusAtMainTipAndExactReleasePage1SurviveDeeperTruncation(t *testing.T
 		compares: map[string]CompareResult{
 			shaA + "..." + shaB: {Status: "ahead", AheadBy: 1},
 		},
-		incidents: []IncidentSummary{{Number: 55, Title: "main-ci red"}},
+		incidents: []IncidentSummary{{Number: 55, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 		runs: []rawWorkflowRun{
 			{
 				ID:           601,
@@ -419,10 +420,10 @@ func TestStatusAtMainTipAndExactReleasePage1SurviveDeeperTruncation(t *testing.T
 		t.Fatalf("expected status recovery at main tip to succeed despite truncation, got %+v err=%v", decision, err)
 	}
 
-	// executeExactRelease finds run 601 on page 1 and short-circuits before truncation.
+	// A truncated exact-SHA listing cannot exclude a competing attempt.
 	exact, err := executeExactRelease(context.Background(), gh, shaA)
-	if err != nil || !exact.Qualified || exact.RunID != 601 {
-		t.Fatalf("expected exact release to short-circuit on page 1, got %+v err=%v", exact, err)
+	if err == nil || exact.Qualified {
+		t.Fatalf("trusted incomplete release history: %+v err=%v", exact, err)
 	}
 }
 
@@ -644,7 +645,7 @@ func TestExecuteStatusDoesNotCloseIncidentOnCanceledDescendantWithFailedLaneOrMi
 		compares: map[string]CompareResult{
 			shaB + "..." + shaC: {Status: "ahead", AheadBy: 1, TotalCommits: 1, Commits: []string{shaC}},
 		},
-		incidents: []IncidentSummary{{Number: 77, Title: "Post-merge main-ci is red"}},
+		incidents: []IncidentSummary{{Number: 77, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 		runs: []rawWorkflowRun{
 			{
 				ID:           701,
@@ -791,17 +792,17 @@ case "${TEST_ADAPTER_MODE:?}" in
     exit 1
     ;;
   empty)
-    printf 'HTTP/2 200\r\ncontent-type: application/json\r\n\r\n{"workflow_runs":[]}'
+    printf 'HTTP/2 200\r\ncontent-type: application/json\r\n\r\n{"total_count":0,"workflow_runs":[]}'
     ;;
   two-page)
     if [[ "$endpoint" == *"&page=1" ]]; then
-      printf 'HTTP/2 200\r\nlink: <https://api.github.com/x?page=2>; rel="next"\r\n\r\n{"workflow_runs":[{"path":".github/workflows/main-ci.yml","id":200,"display_title":"main-ci / diagnostic / feat","head_sha":"%s","head_branch":"feat","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-10T00:00:00Z"}]}' "` + shaX + `"
+      printf 'HTTP/2 200\r\nlink: <https://api.github.com/x?page=2>; rel="next"\r\n\r\n{"total_count":2,"workflow_runs":[{"run_attempt":1,"path":".github/workflows/main-ci.yml","id":200,"display_title":"main-ci / diagnostic / feat","head_sha":"%s","head_branch":"feat","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-10T00:00:00Z"}]}' "` + shaX + `"
     else
-      printf 'HTTP/2 200\r\n\r\n{"workflow_runs":[{"path":".github/workflows/main-ci.yml","id":150,"display_title":"main-ci / release-verify / %s","head_sha":"%s","head_branch":"main","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-09T00:00:00Z"}]}' "` + shaB + `" "` + shaC + `"
+      printf 'HTTP/2 200\r\n\r\n{"total_count":2,"workflow_runs":[{"run_attempt":1,"path":".github/workflows/main-ci.yml","id":150,"display_title":"main-ci / release-verify / %s","head_sha":"%s","head_branch":"main","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-09T00:00:00Z"}]}' "` + shaB + `" "` + shaC + `"
     fi
     ;;
   cap)
-    printf 'HTTP/2 200\r\nlink: <https://api.github.com/x?page=99>; rel="next"\r\n\r\n{"workflow_runs":[{"path":".github/workflows/main-ci.yml","id":1,"display_title":"main-ci / diagnostic / feat","head_sha":"%s","head_branch":"feat","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-10T00:00:00Z"}]}' "` + shaX + `"
+    printf 'HTTP/2 200\r\nlink: <https://api.github.com/x?page=99>; rel="next"\r\n\r\n{"total_count":2,"workflow_runs":[{"run_attempt":1,"path":".github/workflows/main-ci.yml","id":1,"display_title":"main-ci / diagnostic / feat","head_sha":"%s","head_branch":"feat","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-10T00:00:00Z"}]}' "` + shaX + `"
     ;;
 esac
 `
@@ -1191,7 +1192,7 @@ func TestStatusDoesNotFakeRunStartedAtFromCreatedAtAgainstRetry(t *testing.T) {
 			"main":     shaB,
 			"ci/green": shaB,
 		},
-		incidents: []IncidentSummary{{Number: 88, Title: "Post-merge main-ci is red"}},
+		incidents: []IncidentSummary{{Number: 88, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 		runs: []rawWorkflowRun{
 			{ID: 12, RunAttempt: 1, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "in_progress", CreatedAt: t0.Add(15 * time.Minute)}, // RunStartedAt zero
 			{ID: 11, RunAttempt: 2, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", CreatedAt: t0, RunStartedAt: t0.Add(10 * time.Minute)},
@@ -1280,7 +1281,7 @@ func TestPartialRetriesCannotCloseIncidentOrClearHealth(t *testing.T) {
 					"main":     shaB,
 					"ci/green": shaB,
 				},
-				incidents: []IncidentSummary{{Number: 88, Title: "Post-merge main-ci is red"}},
+				incidents: []IncidentSummary{{Number: 88, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 				runs: []rawWorkflowRun{
 					{ID: 11, RunAttempt: 1, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", CreatedAt: t0.Add(5 * time.Minute), RunStartedAt: t0.Add(5 * time.Minute)},
 					{ID: 10, RunAttempt: 2, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "in_progress", CreatedAt: t0, RunStartedAt: t0.Add(10 * time.Minute)},
@@ -1333,7 +1334,7 @@ func TestPartialRetriesCannotCloseIncidentOrClearHealth(t *testing.T) {
 			"main":     shaB,
 			"ci/green": shaB,
 		},
-		incidents: []IncidentSummary{{Number: 88, Title: "Post-merge main-ci is red"}},
+		incidents: []IncidentSummary{{Number: 88, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 		runs: []rawWorkflowRun{
 			{ID: 11, RunAttempt: 1, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", CreatedAt: t0.Add(5 * time.Minute), RunStartedAt: t0.Add(5 * time.Minute)},
 			{ID: 10, RunAttempt: 2, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "in_progress", CreatedAt: t0, RunStartedAt: t0.Add(10 * time.Minute)},
@@ -1397,7 +1398,7 @@ func TestPriorAttemptValidationFailsClosedAcrossCallers(t *testing.T) {
 				compares: map[string]CompareResult{
 					shaA + "..." + shaB: {Status: "ahead", AheadBy: 1, TotalCommits: 1, Commits: []string{shaB}, Files: []string{"README.md"}},
 				},
-				incidents: []IncidentSummary{{Number: 91, Title: "Post-merge main-ci is red"}},
+				incidents: []IncidentSummary{{Number: 91, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 				runs: []rawWorkflowRun{
 					{ID: 200, RunAttempt: 2, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "in_progress", CreatedAt: t0, RunStartedAt: t0.Add(5 * time.Minute)},
 				},
@@ -1653,7 +1654,7 @@ func TestHydrateRunNeverMutatesWorkflowStartForCanceledOrFailedReporterRetries(t
 	failedRace[1].Conclusion = "failure"
 	ghUntimedRetry := &fakeGH{
 		refs:      map[string]string{"main": shaB, "ci/green": shaB},
-		incidents: []IncidentSummary{{Number: 88, Title: "Post-merge main-ci is red"}},
+		incidents: []IncidentSummary{{Number: 88, Title: incidentTitle, FailedSHA: shaB, RunID: 11, Attempt: 1}},
 		runs: []rawWorkflowRun{
 			{ID: 11, RunAttempt: 1, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", CreatedAt: t0.Add(5 * time.Minute), RunStartedAt: t0.Add(5 * time.Minute)},
 			{ID: 10, RunAttempt: 2, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "in_progress", CreatedAt: t0}, // RunStartedAt intentionally zero
@@ -1852,15 +1853,15 @@ func TestExecuteStatusDispatchesRecoveryForDisplacedLiveMainHead(t *testing.T) {
 	}
 }
 
-func TestSuccessfulPartialRetryRetainsEarlierComprehensiveRecovery(t *testing.T) {
+func TestSuccessfulPartialRetryCannotSupplyCurrentReceipt(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	failedRace := allSuccessJobsAt("success", t0)
 	failedRace[1].Conclusion = "failure"
 
 	// Run 10 attempt 1 failed at t0; run 11 attempt 1 comprehensively recovered
 	// at t0+5m; then a reporter-only retry of run 11 (attempt 2 at t0+10m,
-	// reusing t0+5m lanes) succeeded. History hydration MUST retain run 11
-	// attempt 1 so health stays green instead of resurrecting run 10's failure.
+	// reusing t0+5m lanes) succeeded. The original recovery still covers the
+	// failure, but the partial retry cannot supply a current green receipt.
 	reporterRetryJobs := allSuccessJobsAt("success", t0.Add(5*time.Minute))
 	reporterRetryJobs[len(reporterRetryJobs)-1].StartedAt = t0.Add(10 * time.Minute)
 
@@ -1884,8 +1885,8 @@ func TestSuccessfulPartialRetryRetainsEarlierComprehensiveRecovery(t *testing.T)
 	}
 
 	rep := executeHealth(context.Background(), gh, t0.Add(15*time.Minute), DefaultRegistrationGrace)
-	if rep.State != HealthGreen {
-		t.Fatalf("successful reporter-only retry of recovery run 11 must preserve green health via attempt 1, got %+v", rep)
+	if rep.State != HealthUnknown {
+		t.Fatalf("reporter-only retry cannot provide fresh evidence, got %+v", rep)
 	}
 
 	// Fresh full retry of run 11 (attempt 2) following an initial recovery of

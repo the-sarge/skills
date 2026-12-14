@@ -683,7 +683,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				VerifiedIsAncestorOfMain: true,
 				Runs: []WorkflowRun{
 					{ID: 10, RunAttempt: 1, HeadSHA: shaB, Status: "completed", Conclusion: "failure", CreatedAt: baseTime, RunStartedAt: baseTime, Authoritative: true, ExecutedMatrix: true, AnyLaneFailed: true, ReportStatusConclusion: "success"},
-					{ID: 10, RunAttempt: 2, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: baseTime, RunStartedAt: baseTime.Add(5 * time.Minute), Authoritative: true, ExecutedMatrix: true, MatrixAllSucceeded: true, ReportStatusConclusion: "success"},
+					{ID: 10, RunAttempt: 2, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: baseTime, RunStartedAt: baseTime.Add(5 * time.Minute), MinLaneStartedAt: baseTime.Add(5 * time.Minute), Authoritative: true, ExecutedMatrix: true, MatrixAllSucceeded: true, ReportStatusConclusion: "success"},
 				},
 				Ancestry: anc,
 				Now:      baseTime.Add(10 * time.Minute),
@@ -1157,17 +1157,18 @@ func TestEvaluateStatusSameSHAFailureAndCaseVariantRefIsolation(t *testing.T) {
 
 	// older failed run at verified SHA superseded by strictly newer pass -> no-op.
 	dec, err = EvaluateStatus(StatusInput{
-		Event:          "workflow_dispatch",
-		Ref:            "refs/heads/main",
-		Mode:           ModeContinuous,
-		Authoritative:  true,
-		RunMatrix:      true,
-		HeadSHA:        shaB,
-		MainSHA:        shaB,
-		VerifiedSHA:    shaB,
-		CurrentRunID:   10,
-		ClassifyResult: "success",
-		LaneResults:    lanes,
+		Event:               "workflow_dispatch",
+		Ref:                 "refs/heads/main",
+		Mode:                ModeContinuous,
+		Authoritative:       true,
+		RunMatrix:           true,
+		HeadSHA:             shaB,
+		MainSHA:             shaB,
+		VerifiedSHA:         shaB,
+		CurrentRunCreatedAt: t0,
+		CurrentRunID:        10,
+		ClassifyResult:      "success",
+		LaneResults:         lanes,
 		Runs: []WorkflowRun{
 			{ID: 20, RunAttempt: 1, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: t0.Add(5 * time.Minute), Authoritative: true, ExecutedMatrix: true, MatrixAllSucceeded: true},
 		},

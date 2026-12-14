@@ -311,6 +311,10 @@ func hasAnyFailedLane(lanes map[string]string) bool {
 	return false
 }
 
+func (i IncidentSummary) valid() bool {
+	return i.Number > 0 && i.Title == incidentTitle && hex40Pattern.MatchString(i.FailedSHA) && i.RunID > 0 && i.Attempt > 0
+}
+
 func executeStatus(ctx context.Context, gh GitHubClient, params StatusExecParams, ancestry AncestryFunc) (StatusDecision, error) {
 	if !params.Authoritative || params.Mode != ModeContinuous ||
 		((params.Event != "" || params.Ref != "" || params.ReleaseCommit != "") && !isAuthoritativeTrigger(params.Event, params.Ref, params.ReleaseCommit)) {
@@ -340,6 +344,9 @@ func executeStatus(ctx context.Context, gh GitHubClient, params StatusExecParams
 		return StatusDecision{}, fmt.Errorf("list open incidents: %w", err)
 	}
 
+	if len(incidents) > 1 || (len(incidents) == 1 && !incidents[0].valid()) {
+		return StatusDecision{}, errors.New("ambiguous or unrecognized incident")
+	}
 	// Query and hydrate workflow history whenever we are behind live main (to
 	// guard against closing incidents over descendant failures AND to detect a
 	// displaced live-main push needing automatic recovery dispatch), whenever an
@@ -445,6 +452,20 @@ func executeStatus(ctx context.Context, gh GitHubClient, params StatusExecParams
 		return StatusDecision{}, err
 	}
 
+	if len(incidents) == 1 && (decision.CloseIncidents || decision.Action == StatusRecordFailure) {
+		inc := incidents[0]
+		covered, err := ancestry(inc.FailedSHA, params.HeadSHA)
+		if err != nil {
+			return StatusDecision{}, fmt.Errorf("verify incident coverage: %w", err)
+		}
+		if !covered {
+			// An older result cannot replace a descendant's failure.
+			decision.CloseIncidents = false
+			if decision.Action == StatusRecordFailure {
+				return StatusDecision{}, errors.New("failure does not cover existing incident")
+			}
+		}
+	}
 	switch decision.Action {
 	case StatusNoOp:
 	case StatusAdvanceAndClose:
@@ -492,14 +513,14 @@ func executeStatus(ctx context.Context, gh GitHubClient, params StatusExecParams
 		}
 	case StatusRecordFailure:
 		suspectLog := collectSuspectCommits(ctx, verifiedSHA, params.HeadSHA)
-		body := formatFailureBody(params.HeadSHA, verifiedSHA, decision.FailedLanes, params.RunURL, suspectLog)
+		body := formatFailureBody(params.CurrentRunID, effectiveAttempt, params.HeadSHA, verifiedSHA, decision.FailedLanes, params.RunURL, suspectLog)
 		if len(incidents) == 0 {
 			if _, err := gh.CreateIncident(ctx, incidentTitle, body, incidentLabel); err != nil {
 				return StatusDecision{}, fmt.Errorf("create incident: %w", err)
 			}
 		} else {
-			if err := gh.CommentIncident(ctx, incidents[0].Number, body); err != nil {
-				return StatusDecision{}, fmt.Errorf("comment on incident #%d: %w", incidents[0].Number, err)
+			if err := gh.UpdateIncident(ctx, incidents[0].Number, body); err != nil {
+				return StatusDecision{}, fmt.Errorf("update incident #%d: %w", incidents[0].Number, err)
 			}
 		}
 	default:
@@ -707,12 +728,26 @@ func executeHealth(ctx context.Context, gh GitHubClient, now time.Time, grace ti
 	// Fetch main's commit timestamp only when no authoritative run has
 	// registered for main yet (needed solely for the registration grace window).
 	if verifiedSHA != "" && !strings.EqualFold(verifiedSHA, mainSHA) && len(runsForSHA(hydrated, mainSHA)) == 0 {
-		if commitTime, timeErr := gh.GetCommitTime(ctx, mainSHA); timeErr == nil {
-			in.MainHeadCommitTime = commitTime
+		commitTime, timeErr := gh.GetCommitTime(ctx, mainSHA)
+		if timeErr != nil || commitTime.IsZero() {
+			return HealthReport{State: HealthUnknown, MainSHA: mainSHA, VerifiedSHA: verifiedSHA, Reason: "cannot establish registration grace"}
 		}
+		in.MainHeadCommitTime = commitTime
 	}
 
-	return EvaluateHealth(in)
+	report := EvaluateHealth(in)
+	if report.State == HealthPending || (report.State == HealthGreen && verifiedSHA != mainSHA) {
+		// Pending work may follow an older verified checkpoint. Require its
+		// receipt, without waiting for the live tip to complete.
+		for _, r := range hydrated {
+			if r.HeadSHA == verifiedSHA && isFreshCompletedHealthyComprehensive(r) && r.ReportStatusConclusion == "success" {
+				return report
+			}
+		}
+		report.State = HealthUnknown
+		report.Reason = "cannot confirm previous checkpoint receipt"
+	}
+	return report
 }
 
 // hydrateAuthoritativeRuns filters raw runs to authoritative runs, hydrates
@@ -751,7 +786,7 @@ func hydrateAuthoritativeRuns(
 			continue
 		}
 		current := base
-		if raw.Status == "completed" || raw.Status == "in_progress" {
+		if raw.Status == "completed" || isActiveStatus(raw.Status) {
 			hydrated, err := hydrateRun(ctx, gh, raw)
 			if err != nil {
 				return nil, err
@@ -924,46 +959,33 @@ func executeExactRelease(ctx context.Context, gh GitHubClient, targetSHA string)
 		}), nil
 	}
 
-	// Search pages incrementally without any commit-date cutoff and stop
-	// immediately once a qualifying full-lane pass is found. If the page cap is
-	// reached with more pages remaining and no qualifying run found,
-	// ListWorkflowRuns returns a truncation error so the caller exits 2 (unknown).
-	var matching []WorkflowRun
-	opts := RunListOptions{
-		StopEarly: func(page []rawWorkflowRun, _ bool) (bool, error) {
-			for _, raw := range page {
-				auth, relVerify, parsedTarget := parseRunTitle(raw)
-				if raw.Status != "completed" || raw.Conclusion != "success" {
-					continue
-				}
-				if (auth && strings.EqualFold(raw.HeadSHA, target)) || (relVerify && strings.EqualFold(parsedTarget, target)) {
-					run, hErr := hydrateRun(ctx, gh, raw)
-					if hErr != nil {
-						return false, hErr
-					}
-					matching = append(matching, run)
-					if EvaluateExactRelease(ExactReleaseInput{
-						TargetSHA:              target,
-						MainSHA:                mainSHA,
-						TargetIsAncestorOfMain: true,
-						Runs:                   []WorkflowRun{run},
-					}).Qualified {
-						return true, nil
-					}
-				}
-			}
-			return false, nil
-		},
-	}
-	if _, err := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, opts); err != nil {
+	// Select the current attempt before inspecting its conclusion. Never
+	// search backwards for a success after a newer failure or cancellation.
+	history, err := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, RunListOptions{HeadSHA: target})
+	if err != nil {
 		return ExactReleaseReport{}, fmt.Errorf("list workflow runs: %w", err)
 	}
-	return EvaluateExactRelease(ExactReleaseInput{
-		TargetSHA:              target,
-		MainSHA:                mainSHA,
-		TargetIsAncestorOfMain: true,
-		Runs:                   matching,
-	}), nil
+	var runs []WorkflowRun
+	for _, raw := range history {
+		r := rawToWorkflowRun(raw)
+		if r.Authoritative && r.HeadSHA == target || r.IsReleaseVerify && r.VerifiedTargetSHA == target {
+			runs = append(runs, r)
+		}
+	}
+	selected, ok := checkpointRun(runs, target)
+	var matching []WorkflowRun
+	for _, raw := range history {
+		r := rawToWorkflowRun(raw)
+		if !(ok && selected.ID == raw.ID && selected.RunAttempt == r.RunAttempt) && !(r.IsReleaseVerify && r.VerifiedTargetSHA == target) {
+			continue
+		}
+		hydrated, err := hydrateRun(ctx, gh, raw)
+		if err != nil {
+			return ExactReleaseReport{}, err
+		}
+		matching = append(matching, hydrated)
+	}
+	return EvaluateExactRelease(ExactReleaseInput{TargetSHA: target, MainSHA: mainSHA, TargetIsAncestorOfMain: true, Runs: matching}), nil
 }
 
 func collectSuspectCommits(ctx context.Context, verifiedSHA, headSHA string) string {
@@ -984,7 +1006,7 @@ func collectSuspectCommits(ctx context.Context, verifiedSHA, headSHA string) str
 	return trimmed
 }
 
-func formatFailureBody(headSHA, verifiedSHA string, failedLanes []string, runURL, suspectLog string) string {
+func formatFailureBody(runID int64, attempt int, headSHA, verifiedSHA string, failedLanes []string, runURL, suspectLog string) string {
 	verifiedLabel := verifiedSHA
 	if verifiedLabel == "" {
 		verifiedLabel = "(none yet)"
@@ -997,7 +1019,7 @@ func formatFailureBody(headSHA, verifiedSHA string, failedLanes []string, runURL
 			"- **Workflow run:** %s\n\n"+
 			"### Suspect commits (`ci/green..HEAD`)\n\n```text\n%s\n```\n\n"+
 			"_Automated CI incident. Follow the repository recovery procedure._\n",
-		incidentMarker,
+		fmt.Sprintf(incidentMarker, headSHA, runID, attempt),
 		headSHA,
 		verifiedLabel,
 		strings.Join(failedLanes, ", "),

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -43,9 +44,15 @@ func TestManagedPendingAfterFailure(t *testing.T) {
 		failed                           bool
 		want                             HealthState
 	}{
+		{"waiting sibling", "waiting", "", "", true, HealthRed},
+		{"pending sibling", "pending", "", "", true, HealthRed},
+		{"queued sibling", "queued", "", "", true, HealthRed},
+		{"requested sibling", "requested", "", "", true, HealthRed},
 		{"active sibling", "in_progress", "", "", true, HealthRed},
 		{"failed incident write", "completed", "failure", "failure", true, HealthUnknown},
 		{"closed incident", "completed", "failure", "success", true, HealthRed},
+		{"unreadable ancestry", "completed", "failure", "", true, HealthUnknown},
+		{"missing checkpoint", "in_progress", "", "", false, HealthUnknown},
 		{"genuine pending", "in_progress", "", "", false, HealthPending},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,10 +67,17 @@ func TestManagedPendingAfterFailure(t *testing.T) {
 					shaA + "..." + shaB: {Status: "ahead"}, shaB + "..." + shaC: {Status: "ahead"},
 				},
 				runs: []rawWorkflowRun{
+					{ID: 1, RunAttempt: 1, Event: "push", HeadSHA: shaA, HeadBranch: "trunk", Status: "completed", Conclusion: "success"},
 					{ID: 3, RunAttempt: 1, Event: "push", HeadSHA: shaC, HeadBranch: "trunk", Status: "queued"},
 					{ID: 2, RunAttempt: 1, Event: "push", HeadSHA: shaB, HeadBranch: "trunk", Status: tc.status, Conclusion: tc.conclusion},
 				},
-				jobsByRun: map[int64][]rawJob{2: {{Name: "main-api", Conclusion: lane}, {Name: "main-ui", Status: tc.status}, {Name: "report-status", Conclusion: tc.report}}},
+				jobsByRun: map[int64][]rawJob{1: allSuccessJobs("success"), 2: {{Name: "main-api", Conclusion: lane}, {Name: "main-ui", Status: tc.status}, {Name: "report-status", Conclusion: tc.report}}},
+			}
+			if tc.name == "unreadable ancestry" {
+				gh.compares[shaB+"..."+shaC] = CompareResult{}
+			}
+			if tc.name == "missing checkpoint" {
+				delete(gh.jobsByRun, 1)
 			}
 			r := executeHealth(context.Background(), gh, time.Now(), 0)
 			if r.State != tc.want {
@@ -154,6 +168,130 @@ func TestManagedAttemptEvidence(t *testing.T) {
 	for _, id := range []string{"0", "-1"} {
 		if runHealthCmd(context.Background(), []string{"--exact", shaA, "--run", id}, os.Stdout, os.Stderr) != 2 {
 			t.Fatal("invalid run fell back to automatic qualification")
+		}
+	}
+}
+
+func TestCheckpointSelectionAcrossCallers(t *testing.T) {
+	useProfile(t)
+	ctx := context.Background()
+	now := time.Now()
+	old := rawWorkflowRun{ID: 10, RunAttempt: 1, HeadBranch: "trunk", Event: "push", HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: now.Add(-time.Hour)}
+	latest := old
+	latest.ID, latest.CreatedAt = 11, now
+	gh := &fakeGH{refs: map[string]string{"trunk": shaB, "ci/green": shaB}, jobsByRun: map[int64][]rawJob{10: allSuccessJobs("success"), 11: allSuccessJobs("success")}}
+	check := func(want HealthState, qualifies bool) {
+		t.Helper()
+		health := executeHealth(ctx, gh, now, 0)
+		exact, err := executeExactRelease(ctx, gh, shaB)
+		if err != nil || health.State != want || exact.Qualified != qualifies || (qualifies && exact.RunID != 11) {
+			t.Fatalf("health=%+v exact=%+v err=%v", health, exact, err)
+		}
+	}
+	check(HealthUnknown, false)
+	latest.Conclusion = "failure"
+	gh.runs = []rawWorkflowRun{old, latest}
+	check(HealthRed, false)
+	if selectedRun(gh.runs, old) {
+		t.Fatal("accepted superseded publisher")
+	}
+	latest.Conclusion = "success"
+	gh.runs = []rawWorkflowRun{latest, old}
+	check(HealthGreen, true)
+	gh.jobsByRun[11] = gh.jobsByRun[11][:2]
+	check(HealthUnknown, false)
+	gh.jobsByRun[11] = allSuccessJobs("success")
+	latest.CreatedAt = old.CreatedAt
+	gh.runs = []rawWorkflowRun{old, latest}
+	check(HealthUnknown, false)
+	if selectedRun(gh.runs, latest) {
+		t.Fatal("accepted tied publisher")
+	}
+}
+
+func TestIncompleteAPIResponses(t *testing.T) {
+	useProfile(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/gh", []byte("#!/bin/sh\nprintf 'HTTP/2 200\\r\\n\\r\\n%s' \"$RESPONSE\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	gh := &ghCLI{repo: "example/project"}
+	ctx := context.Background()
+	for _, s := range []string{`{"workflow_runs":[]}`, `{"total_count":1,"workflow_runs":[]}`, `{"total_count":0,"workflow_runs":[{}]}`} {
+		t.Setenv("RESPONSE", s)
+		if _, err := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, RunListOptions{}); err == nil {
+			t.Fatalf("accepted ambiguous history %s", s)
+		}
+	}
+	for _, files := range []struct {
+		items string
+		docs  bool
+	}{
+		{`{"status":"renamed","filename":"docs/x.md"}`, false},
+		{`{"status":"renamed","filename":"docs/x.md","previous_filename":"app.go"}`, false},
+		{`{"status":"renamed","filename":"docs/x.md","previous_filename":"docs/y.md"}`, true},
+		{`{"status":"added","filename":"docs/x.md"},{}`, false},
+	} {
+		t.Setenv("RESPONSE", fmt.Sprintf(`{"status":"ahead","total_commits":1,"ahead_by":1,"commits":[{"sha":"%s"}],"files":[%s]}`, shaB, files.items))
+		cmp, err := gh.Compare(ctx, shaA, shaB)
+		if err != nil || isDocsOnlyFiles(cmp.Files, cmp.Truncated, []string{"docs/*"}) != files.docs {
+			t.Fatalf("%s: %+v %v", files.items, cmp, err)
+		}
+	}
+	issue := fmt.Sprintf(`{"number":123,"title":"%s","user":{"login":"github-actions[bot]"},"body":"%s"}`, incidentTitle, fmt.Sprintf(incidentMarker, shaB, 42, 1))
+	t.Setenv("RESPONSE", "["+issue+"]")
+	items, err := gh.ListOpenIncidents(ctx, incidentLabel)
+	if err != nil || len(items) != 1 || items[0].FailedSHA != shaB || items[0].RunID != 42 {
+		t.Fatal(items, err)
+	}
+	for _, bad := range []string{issue + "," + issue, strings.Replace(issue, "github-actions[bot]", "other", 1), strings.Replace(issue, shaB, "unknown", 1)} {
+		t.Setenv("RESPONSE", "["+bad+"]")
+		if _, err := gh.ListOpenIncidents(ctx, incidentLabel); err == nil {
+			t.Fatal("accepted ambiguous incident")
+		}
+	}
+}
+
+func TestOnlyCoveringPassClosesIncident(t *testing.T) {
+	useProfile(t)
+	inc := IncidentSummary{Number: 50, Title: incidentTitle, FailedSHA: shaC, RunID: 10, Attempt: 1}
+	for _, tc := range []struct {
+		incidents     []IncidentSummary
+		reject, close bool
+	}{
+		{[]IncidentSummary{inc, inc}, true, false},
+		{[]IncidentSummary{{Number: 51}}, true, false},
+		{[]IncidentSummary{inc}, false, false},
+		{[]IncidentSummary{{Number: 52, Title: incidentTitle, FailedSHA: shaA, RunID: 9, Attempt: 1}}, false, true},
+	} {
+		gh := &fakeGH{refs: map[string]string{"trunk": shaB, "ci/green": shaA}, incidents: tc.incidents}
+		_, err := executeStatus(context.Background(), gh, StatusExecParams{Mode: ModeContinuous, Authoritative: true, HeadSHA: shaB, RunMatrix: true, ClassifyResult: "success", LaneResults: allLanes("success")}, linearAncestry(shaA, shaB, shaC))
+		if (err != nil) != tc.reject || (len(gh.closedIssues) > 0) != tc.close || (tc.reject && len(gh.updatedRefs) > 0) {
+			t.Fatalf("%+v err=%v closed=%v", tc, err, gh.closedIssues)
+		}
+	}
+}
+
+func TestMissingRegistrationRequiresReadableTime(t *testing.T) {
+	useProfile(t)
+	now := time.Now()
+	gh := &fakeGH{refs: map[string]string{"trunk": shaB, "ci/green": shaA}, compares: map[string]CompareResult{shaA + "..." + shaB: {Status: "ahead", Commits: []string{shaB}, TotalCommits: 1}},
+		runs:      []rawWorkflowRun{{ID: 1, RunAttempt: 1, Event: "push", HeadSHA: shaA, HeadBranch: "trunk", Status: "completed", Conclusion: "success"}},
+		jobsByRun: map[int64][]rawJob{1: allSuccessJobs("success")}}
+	for _, tc := range []struct {
+		stamp time.Time
+		want  HealthState
+		key   string
+	}{
+		{time.Time{}, HealthUnknown, ""},
+		{now.Add(-time.Second), HealthPending, ""},
+		{now.Add(-time.Hour), HealthUnknown, "unknown"},
+	} {
+		gh.commitTimes = map[string]time.Time{shaB: tc.stamp}
+		got := executeHealth(context.Background(), gh, now, DefaultRegistrationGrace)
+		if got.State != tc.want || got.RecoveryKey != tc.key {
+			t.Fatalf("%+v: %+v", tc, got)
 		}
 	}
 }

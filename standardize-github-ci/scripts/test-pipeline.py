@@ -308,7 +308,7 @@ class Profile(unittest.TestCase):
             if name != "report-status"
         ]
         (self.root / "run.json").write_text(json.dumps(run))
-        (self.root / "jobs.json").write_text(json.dumps({"jobs": records}))
+        (self.root / "jobs.json").write_text(json.dumps({"total_count": len(records), "jobs": records}))
         gh = self.root / "gh"
         gh.write_text(r"""#!/usr/bin/env bash
 set -eu
@@ -326,7 +326,7 @@ case "$3" in
   repos/example/project/actions/runs/123/attempts/1) cat run.json ;;
   repos/example/project/actions/runs/123/attempts/1/jobs\?*) cat jobs.json ;;
   repos/example/project/actions/workflows/main-ci.yml/runs\?*)
-    printf '{"workflow_runs":[%s]}' "$(cat run.json)" ;;
+    printf '{"total_count":1,"workflow_runs":[%s]}' "$(cat run.json)" ;;
   -X)
     [[ "$*" == "api --include -X POST repos/example/project/git/refs -f ref=refs/heads/ci/green -f sha=$GITHUB_SHA" ]]
     touch published
@@ -361,7 +361,7 @@ esac
         run.update(status="completed", conclusion="success")
         records.append(dict(records[0], name="report-status"))
         (self.root / "run.json").write_text(json.dumps(run))
-        (self.root / "jobs.json").write_text(json.dumps({"jobs": records}))
+        (self.root / "jobs.json").write_text(json.dumps({"total_count": len(records), "jobs": records}))
         env.update(GITHUB_EVENT_NAME="merge_group", CI_GROUP_BASE=sha)
         self.call("./scripts/main-ci-health.sh", "--guard", env=env)
         self.call("./scripts/main-ci-health.sh", "--exact", sha, env=env)

@@ -74,9 +74,12 @@ type WorkflowRun struct {
 
 // IncidentSummary describes an open ci:main-red GitHub issue.
 type IncidentSummary struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
+	Number    int    `json:"number"`
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	FailedSHA string `json:"failed_sha"`
+	RunID     int64  `json:"run_id"`
+	Attempt   int    `json:"attempt"`
 }
 
 // ClassifyInput holds all inputs needed by the classify job.
@@ -755,9 +758,12 @@ func EvaluateHealth(in HealthInput) HealthReport {
 	// incident, active replacement, or unreplaced cancellation at main).
 	if strings.EqualFold(report.MainSHA, report.VerifiedSHA) {
 		report.UnverifiedCommits = 0
-		if len(headRuns) > 0 {
-			report.AuthoritativeRunID = headRuns[0].ID
+		receipt, ok := checkpointRun(headRuns, report.MainSHA)
+		if !ok || !isFreshCompletedHealthyComprehensive(receipt) || receipt.ReportStatusConclusion != "success" {
+			report.Reason = "verified ref has no complete current validation receipt"
+			return report
 		}
+		report.AuthoritativeRunID = receipt.ID
 		report.State = HealthGreen
 		report.Reason = fmt.Sprintf("main %s matches verified ci/green", shortSHA(report.MainSHA))
 		return report
@@ -767,8 +773,8 @@ func EvaluateHealth(in HealthInput) HealthReport {
 	// green only when a completed successful authoritative run exists at main
 	// (with every cancellation already proven replaced above).
 	if in.DocsOnlySinceVerified {
-		for _, r := range headRuns {
-			if r.Status == "completed" && r.Conclusion == "success" {
+		if r, ok := checkpointRun(headRuns, report.MainSHA); ok {
+			if r.Status == "completed" && r.Conclusion == "success" && r.ReportStatusConclusion == "success" {
 				report.AuthoritativeRunID = r.ID
 				report.State = HealthGreen
 				report.Reason = fmt.Sprintf("docs-only changes since ci/green %s verified by run %d", shortSHA(report.VerifiedSHA), r.ID)
@@ -881,12 +887,13 @@ func EvaluateExactRelease(in ExactReleaseInput) ExactReleaseReport {
 	}
 
 	runs := append([]WorkflowRun(nil), in.Runs...)
+	selected, hasSelection := checkpointRun(in.Runs, target)
 	sortRunsNewestFirst(runs)
 	for _, r := range runs {
 		if r.Status != "completed" || r.Conclusion != "success" || !r.ExecutedMatrix || !r.MatrixAllSucceeded {
 			continue
 		}
-		if r.Authoritative && strings.EqualFold(effectiveRunSHA(r), target) {
+		if r.Authoritative && hasSelection && r.ID == selected.ID && r.RunAttempt == selected.RunAttempt && strings.EqualFold(effectiveRunSHA(r), target) {
 			rep.Qualified = true
 			rep.RunID = r.ID
 			rep.RunAttempt = r.RunAttempt
@@ -1023,33 +1030,18 @@ func runAttemptTime(r WorkflowRun) time.Time {
 	return r.CreatedAt
 }
 
-// provenNewerRunAttempt reports whether attempt a is provably newer than
-// attempt b. Within the same run ID, RunAttempt is monotonic. Across different
-// run IDs, a retry (RunAttempt > 1) retains its original ID and CreatedAt, so
-// cross-run recovery requires both attempts to carry strictly ordered
-// RunStartedAt when either is a retry (never breaking a tied or missing
-// timestamp using original run ID).
+// Within one run, attempts are monotonic. Across runs, compare actual
+// start times. Creation time can order initial runs but cannot date a retry.
 func provenNewerRunAttempt(a, b WorkflowRun) bool {
-	if a.ID != 0 && b.ID != 0 && a.ID == b.ID {
+	if a.ID != 0 && a.ID == b.ID {
 		return a.RunAttempt > b.RunAttempt
 	}
 	if !a.RunStartedAt.IsZero() && !b.RunStartedAt.IsZero() {
-		if !a.RunStartedAt.Equal(b.RunStartedAt) {
-			return a.RunStartedAt.After(b.RunStartedAt)
-		}
-		if a.RunAttempt > 1 || b.RunAttempt > 1 {
-			return false
-		}
-		return a.ID > b.ID
+		return a.RunStartedAt.After(b.RunStartedAt)
 	}
-	if a.RunAttempt > 1 || b.RunAttempt > 1 {
-		// Cannot prove cross-run order involving a retry without strictly ordered RunStartedAt on both.
-		return false
-	}
-	if !a.CreatedAt.IsZero() && !b.CreatedAt.IsZero() && !a.CreatedAt.Equal(b.CreatedAt) {
-		return a.CreatedAt.After(b.CreatedAt)
-	}
-	return a.ID > b.ID
+	// Even a retry of a run created later than an untimed initial run
+	// cannot predate that original. A competing retry still needs timing.
+	return b.RunAttempt <= 1 && !b.CreatedAt.IsZero() && a.CreatedAt.After(b.CreatedAt)
 }
 
 // provenNewerComprehensivePass reports whether a completed comprehensive pass
