@@ -26,10 +26,26 @@ const (
 // Empty unless the adopting repository explicitly enables a docs-only shortcut.
 var DefaultDocsGlobs []string
 
+// Workflow and job records must agree about whether execution is final.
+func consistentResult(status, conclusion string) bool {
+	if isActiveStatus(status) {
+		return conclusion == ""
+	}
+	if status != "completed" {
+		return false
+	}
+	switch conclusion {
+	case "success", "failure", "cancelled", "skipped", "timed_out", "action_required", "startup_failure", "neutral", "stale":
+		return true
+	}
+	return false
+}
+
 // RunListOptions bounds paginated workflow-run retrieval while failing closed
 // if history is truncated at defaultMaxRunPages without StopEarly triggering.
 type RunListOptions struct {
-	HeadSHA string // fetch every competing run for a single checkpoint
+	HeadSHA    string // fetch every competing run for a single checkpoint
+	Checkpoint string // allow migration only behind this verified boundary
 	// StopEarly, when non-nil, is called after each page with the page's runs
 	// and whether GitHub advertised a next page; returning true stops pagination
 	// immediately without relying on Git commit timestamps.
@@ -271,6 +287,7 @@ func hydrateRun(ctx context.Context, gh GitHubClient, raw rawWorkflowRun) (Workf
 			allSuccess = false
 		}
 	}
+	run.DocsConfirmed = docsReceipt(raw, jobs)
 	run.ExecutedMatrix = allPresent && !anySkipped
 	run.MatrixAllSucceeded = allPresent && allSuccess && !anyFailed
 	// A copied lane from a prior attempt cannot qualify this attempt.
@@ -351,6 +368,7 @@ func shellGlobMatch(pattern, s string) bool {
 type ghCLI struct {
 	repo       string // owner/repo
 	profileSHA string
+	publisher  *rawWorkflowRun // set once, after publication evidence passes
 }
 
 func parseRepoSlug(remoteURL string) string {
@@ -463,13 +481,13 @@ func (g *ghCLI) GetRefSHA(ctx context.Context, branch string) (string, bool, err
 
 func (g *ghCLI) CreateRef(ctx context.Context, branch, sha string) error {
 	endpoint := fmt.Sprintf("repos/%s/git/refs", g.repo)
-	_, _, _, err := g.api(ctx, "-X", "POST", endpoint, "-f", "ref=refs/heads/"+branch, "-f", "sha="+sha)
+	_, _, _, err := g.write(ctx, "POST", endpoint, "-f", "ref=refs/heads/"+branch, "-f", "sha="+sha)
 	return err
 }
 
 func (g *ghCLI) UpdateRefFastForward(ctx context.Context, branch, sha string) (bool, error) {
 	endpoint := fmt.Sprintf("repos/%s/git/refs/heads/%s", g.repo, branch)
-	_, status, _, err := g.api(ctx, "-X", "PATCH", endpoint, "-f", "sha="+sha, "-F", "force=false")
+	_, status, _, err := g.write(ctx, "PATCH", endpoint, "-f", "sha="+sha, "-F", "force=false")
 	if status == http.StatusUnprocessableEntity {
 		return true, nil
 	}
@@ -530,16 +548,19 @@ func (g *ghCLI) Compare(ctx context.Context, base, head string) (CompareResult, 
 		return CompareResult{}, err
 	}
 	commits := make([]string, 0, len(resp.Commits))
+	distinct := make(map[string]bool, len(resp.Commits))
 	for _, c := range resp.Commits {
-		if hex40Pattern.MatchString(c.SHA) {
-			commits = append(commits, strings.ToLower(c.SHA))
+		if !hex40Pattern.MatchString(c.SHA) || c.SHA == base || distinct[c.SHA] {
+			return CompareResult{}, errors.New("invalid or duplicate comparison revision")
 		}
+		distinct[c.SHA] = true
+		commits = append(commits, c.SHA)
 	}
 	// Missing paths or incomplete rename evidence disable only the docs shortcut.
 	files := make([]string, 0, len(resp.Files))
 	truncated := resp.TotalCommits >= 250 || len(resp.Files) >= 300 || len(commits) != resp.TotalCommits
-	if resp.Status == "ahead" && (resp.TotalCommits <= 0 || resp.AheadBy != resp.TotalCommits || len(commits) == 0 || commits[len(commits)-1] != head) {
-		truncated = true
+	if resp.Status == "ahead" && (resp.TotalCommits <= 0 || resp.AheadBy != resp.TotalCommits || len(commits) == 0 || len(commits) > resp.TotalCommits || len(commits) == resp.TotalCommits && !distinct[head]) {
+		return CompareResult{}, errors.New("comparison range disagrees with requested revisions")
 	}
 	for _, f := range resp.Files {
 		if f.Filename == "" {
@@ -571,6 +592,10 @@ func (g *ghCLI) Compare(ctx context.Context, base, head string) (CompareResult, 
 
 func (g *ghCLI) ListWorkflowRuns(ctx context.Context, workflowFile string, opts RunListOptions) ([]rawWorkflowRun, error) {
 	var all []rawWorkflowRun
+	// A strict ancestor is irrelevant only after the new workflow has a
+	// complete checkpoint. The exact-SHA read itself has no legacy exception.
+	boundaryVerified := false
+	ancestry := cachedCompareAncestry(ctx, g)
 	seen := map[int64]bool{}
 	total := -1
 	for page := 1; page <= defaultMaxRunPages; page++ {
@@ -589,7 +614,7 @@ func (g *ghCLI) ListWorkflowRuns(ctx context.Context, workflowFile string, opts 
 		if err := json.Unmarshal(body, &resp); err != nil {
 			return nil, fmt.Errorf("decode workflow runs page %d: %w", page, err)
 		}
-		count := len(all) + len(resp.WorkflowRuns)
+		count := len(seen) + len(resp.WorkflowRuns)
 		more := hasNextLink(headers)
 		if resp.Total == nil || (total >= 0 && total != *resp.Total) || resp.WorkflowRuns == nil ||
 			(more && (len(resp.WorkflowRuns) == 0 || count >= *resp.Total)) || (!more && count != *resp.Total) {
@@ -598,7 +623,7 @@ func (g *ghCLI) ListWorkflowRuns(ctx context.Context, workflowFile string, opts 
 		total = *resp.Total
 		for _, r := range resp.WorkflowRuns {
 			if r.ID <= 0 || seen[r.ID] || r.RunAttempt < 1 || !hex40Pattern.MatchString(r.HeadSHA) || (opts.HeadSHA != "" && r.HeadSHA != opts.HeadSHA) || r.CreatedAt.IsZero() || r.Event == "" || r.HeadBranch == "" ||
-				(!isActiveStatus(r.Status) && (r.Status != "completed" || r.Conclusion == "")) {
+				!consistentResult(r.Status, r.Conclusion) {
 				return nil, errors.New("incomplete or inconsistent workflow record")
 			}
 			seen[r.ID] = true
@@ -608,10 +633,21 @@ func (g *ghCLI) ListWorkflowRuns(ctx context.Context, workflowFile string, opts 
 			// Generated diagnostics run in verify-ci.yml. A dispatch on this
 			// branch with an unknown identity must never disappear as unrelated.
 			if err := validateManagedIdentity(r); err != nil {
-				return nil, err
+				older, compareErr := isStrictAncestor(r.HeadSHA, opts.Checkpoint, ancestry)
+				if compareErr != nil || !older || opts.HeadSHA != "" {
+					return nil, err
+				}
+				if !boundaryVerified {
+					receipt, checkErr := executeExactRelease(ctx, g, opts.Checkpoint)
+					if checkErr != nil || !receipt.Qualified || receipt.Mode != ModeContinuous {
+						return nil, err
+					}
+					boundaryVerified = true
+				}
+				continue
 			}
+			all = append(all, r)
 		}
-		all = append(all, resp.WorkflowRuns...)
 		next := hasNextLink(headers) && len(resp.WorkflowRuns) > 0
 		if opts.StopEarly != nil {
 			stop, stopErr := opts.StopEarly(resp.WorkflowRuns, next)
@@ -645,7 +681,7 @@ func (g *ghCLI) GetWorkflowRunAttempt(ctx context.Context, runID int64, attempt 
 	if err := json.Unmarshal(body, &run); err != nil {
 		return rawWorkflowRun{}, fmt.Errorf("decode workflow run %d attempt %d: %w", runID, attempt, err)
 	}
-	if run.Path != ".github/workflows/"+mainCIWorkflowFile || run.ID != runID || run.RunAttempt != attempt || !hex40Pattern.MatchString(run.HeadSHA) {
+	if !consistentResult(run.Status, run.Conclusion) || run.Path != ".github/workflows/"+mainCIWorkflowFile || run.ID != runID || run.RunAttempt != attempt || !hex40Pattern.MatchString(run.HeadSHA) {
 		return rawWorkflowRun{}, errors.New("inconsistent main-ci attempt")
 	}
 	return run, validateManagedIdentity(run)
@@ -676,7 +712,7 @@ func (g *ghCLI) ListRunJobs(ctx context.Context, runID int64, attempt int) ([]ra
 		}
 		total = *resp.Total
 		for _, j := range resp.Jobs {
-			if j.Name == "" || seen[j.Name] || j.RunID != runID || j.RunAttempt != attempt || !hex40Pattern.MatchString(j.HeadSHA) || (j.Status == "completed" && j.Conclusion == "") {
+			if j.Name == "" || seen[j.Name] || j.RunID != runID || j.RunAttempt != attempt || !hex40Pattern.MatchString(j.HeadSHA) || !consistentResult(j.Status, j.Conclusion) {
 				return nil, errors.New("incomplete or inconsistent attempt jobs")
 			}
 			seen[j.Name] = true
@@ -744,7 +780,7 @@ func (g *ghCLI) ListOpenIncidents(ctx context.Context, label string) ([]Incident
 
 func (g *ghCLI) CreateIncident(ctx context.Context, title, body, label string) (IncidentSummary, error) {
 	endpoint := fmt.Sprintf("repos/%s/issues", g.repo)
-	respBody, _, _, err := g.api(ctx, "-X", "POST", endpoint, "-f", "title="+title, "-f", "body="+body, "-f", "labels[]="+label)
+	respBody, _, _, err := g.write(ctx, "POST", endpoint, "-f", "title="+title, "-f", "body="+body, "-f", "labels[]="+label)
 	if err != nil {
 		return IncidentSummary{}, err
 	}
@@ -761,13 +797,13 @@ func (g *ghCLI) CreateIncident(ctx context.Context, title, body, label string) (
 
 func (g *ghCLI) UpdateIncident(ctx context.Context, number int, body string) error {
 	endpoint := fmt.Sprintf("repos/%s/issues/%d", g.repo, number)
-	_, _, _, err := g.api(ctx, "-X", "PATCH", endpoint, "-f", "body="+body)
+	_, _, _, err := g.write(ctx, "PATCH", endpoint, "-f", "body="+body)
 	return err
 }
 
 func (g *ghCLI) CommentIncident(ctx context.Context, number int, body string) error {
 	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments", g.repo, number)
-	_, _, _, err := g.api(ctx, "-X", "POST", endpoint, "-f", "body="+body)
+	_, _, _, err := g.write(ctx, "POST", endpoint, "-f", "body="+body)
 	return err
 }
 
@@ -778,13 +814,13 @@ func (g *ghCLI) CloseIncident(ctx context.Context, number int, comment string) e
 		}
 	}
 	endpoint := fmt.Sprintf("repos/%s/issues/%d", g.repo, number)
-	_, _, _, err := g.api(ctx, "-X", "PATCH", endpoint, "-f", "state=closed")
+	_, _, _, err := g.write(ctx, "PATCH", endpoint, "-f", "state=closed")
 	return err
 }
 
 func (g *ghCLI) DispatchMainCI(ctx context.Context, ref string) error {
 	endpoint := fmt.Sprintf("repos/%s/actions/workflows/%s/dispatches", g.repo, mainCIWorkflowFile)
-	_, _, _, err := g.api(ctx, "-X", "POST", endpoint, "-f", "ref="+ref)
+	_, _, _, err := g.write(ctx, "POST", endpoint, "-f", "ref="+ref)
 	return err
 }
 

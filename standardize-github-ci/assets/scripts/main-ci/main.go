@@ -171,6 +171,7 @@ func executeClassify(ctx context.Context, gh GitHubClient, params ClassifyExecPa
 			in.OpenIncidents = []IncidentSummary{{Number: 0, Title: "incident query failed"}}
 		}
 		runOpts := runListOptsForAnchor(in.VerifiedSHA, ancestry)
+		runOpts.Checkpoint = in.VerifiedSHA
 		if rawRuns, runsErr := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, runOpts); runsErr == nil {
 			runs, hErr := hydrateAuthoritativeRuns(ctx, gh, rawRuns, in.VerifiedSHA, params.HeadSHA, aheadSet, aheadComplete, ancestry)
 			if hErr != nil {
@@ -377,7 +378,9 @@ func executeStatus(ctx context.Context, gh GitHubClient, params StatusExecParams
 			}
 			aheadComplete = true
 		}
-		rawRuns, runsErr := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, runListOptsForAnchor(params.HeadSHA, ancestry))
+		opts := runListOptsForAnchor(params.HeadSHA, ancestry)
+		opts.Checkpoint = verifiedSHA
+		rawRuns, runsErr := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, opts)
 		if runsErr != nil {
 			listRunsErr = runsErr
 			runsUnavailable = true
@@ -426,6 +429,14 @@ func executeStatus(ctx context.Context, gh GitHubClient, params StatusExecParams
 		}
 	}
 
+	// Honor supersession observed during the history read, even if a
+	// subsequent read at the write boundary lags behind that observation.
+	if params.CurrentRunID > 0 && len(runsForSHA(rawAuthRuns, params.HeadSHA)) > 0 {
+		current := assessCheckpoint(rawAuthRuns, params.HeadSHA)
+		if !current.selected || current.run.ID != params.CurrentRunID || current.run.RunAttempt != effectiveAttempt {
+			return StatusDecision{Action: StatusNoOp, Reason: "superseded during publication"}, nil
+		}
+	}
 	decision, err := EvaluateStatus(StatusInput{
 		Event:                   params.Event,
 		Ref:                     params.Ref,
@@ -714,7 +725,9 @@ func executeHealth(ctx context.Context, gh GitHubClient, now time.Time, grace ti
 		in.UnverifiedCommits = -1
 	}
 
-	rawRuns, err := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, runListOptsForAnchor(verifiedSHA, ancestry))
+	opts := runListOptsForAnchor(verifiedSHA, ancestry)
+	opts.Checkpoint = verifiedSHA
+	rawRuns, err := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, opts)
 	if err != nil {
 		return HealthReport{State: HealthUnknown, MainSHA: mainSHA, VerifiedSHA: verifiedSHA, Reason: fmt.Sprintf("list workflow runs: %v", err)}
 	}
@@ -727,7 +740,7 @@ func executeHealth(ctx context.Context, gh GitHubClient, now time.Time, grace ti
 
 	// Fetch main's commit timestamp only when no authoritative run has
 	// registered for main yet (needed solely for the registration grace window).
-	if len(incidents) == 0 && verifiedSHA != "" && !strings.EqualFold(verifiedSHA, mainSHA) && len(runsForSHA(hydrated, mainSHA)) == 0 {
+	if len(incidents) == 0 && verifiedSHA != "" && len(runsForSHA(hydrated, mainSHA)) == 0 {
 		commitTime, timeErr := gh.GetCommitTime(ctx, mainSHA)
 		if timeErr != nil || commitTime.IsZero() {
 			return HealthReport{State: HealthUnknown, MainSHA: mainSHA, VerifiedSHA: verifiedSHA, Reason: "cannot establish registration grace"}

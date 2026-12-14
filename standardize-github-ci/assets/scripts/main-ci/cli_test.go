@@ -257,7 +257,7 @@ func TestExecuteHealthDocsOnlyAndReleaseVerify(t *testing.T) {
 		runs: []rawWorkflowRun{
 			{ID: 200, RunAttempt: 1, Event: "push", HeadSHA: shaA, HeadBranch: "main", Status: "completed", Conclusion: "success", CreatedAt: t0},
 			{
-				ID:           201,
+				RunAttempt: 1, ID: 201,
 				DisplayTitle: "main-ci / continuous / " + shaC,
 				HeadSHA:      shaC,
 				HeadBranch:   "main",
@@ -285,6 +285,11 @@ func TestExecuteHealthDocsOnlyAndReleaseVerify(t *testing.T) {
 					jobs = append(jobs, rawJob{Name: lane, Status: "completed", Conclusion: "skipped"})
 				}
 				jobs = append(jobs, rawJob{Name: "report-status", Status: "completed", Conclusion: "success"})
+				for i := range jobs {
+					jobs[i].RunID = 201
+					jobs[i].RunAttempt = 1
+					jobs[i].HeadSHA = shaC
+				}
 				return jobs
 			}(),
 			202: allSuccessJobs("skipped"),
@@ -940,8 +945,8 @@ func TestMissingRetryTimingPreservesFailureInStatusAndHydratesReusableJobNames(t
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if dec.Action != StatusRecordFailure || len(gh.createdIssues) != 1 {
-		t.Fatalf("missing/stale attempt-2 timing must record failure rather than no-op: dec=%+v created=%v", dec, gh.createdIssues)
+	if dec.Action != StatusNoOp || len(gh.createdIssues) != 0 {
+		t.Fatalf("unconfirmed attempt 2 cannot publish over a different selected run: dec=%+v created=%v", dec, gh.createdIssues)
 	}
 }
 
@@ -1145,7 +1150,7 @@ func TestStatusDoesNotFakeRunStartedAtFromCreatedAtAgainstRetry(t *testing.T) {
 	anc := linearAncestry(shaA, shaB)
 
 	// case 1: current initial attempt 10 has NO RunStartedAt (only CreatedAt
-	// before run 11's successful retry attempt 2). Failure MUST still record failure.
+	// before run 11's successful retry attempt 2). Do not allow stale writes.
 	lanesFail := allLanes("success")
 	lanesFail["main-race"] = "failure"
 	gh := &fakeGH{
@@ -1177,8 +1182,8 @@ func TestStatusDoesNotFakeRunStartedAtFromCreatedAtAgainstRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if dec.Action != StatusRecordFailure {
-		t.Fatalf("untimed initial failure must record failure against competing retry pass, got %+v", dec)
+	if dec.Action != StatusNoOp || len(gh.createdIssues) != 0 {
+		t.Fatalf("superseded failure must not publish over selected retry, got %+v", dec)
 	}
 
 	// case 2: current initial attempt 12 has NO RunStartedAt (only CreatedAt

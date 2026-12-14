@@ -64,6 +64,7 @@ type WorkflowRun struct {
 	MinLaneStartedAt       time.Time // earliest StartedAt across all successful validation lanes (separate from workflow RunStartedAt)
 	URL                    string
 	Authoritative          bool   // continuous main run (push on main, or workflow_dispatch on main without release_commit)
+	DocsConfirmed          bool   // classifier and reporter passed, every configured lane explicitly skipped
 	ExecutedMatrix         bool   // all configured validation lanes actually ran (not docs-only skipped)
 	MatrixAllSucceeded     bool   // all configured validation lanes ran and concluded success
 	AnyLaneFailed          bool   // classify or any validation lane concluded failure/timed_out/action_required/startup_failure
@@ -588,16 +589,91 @@ func assessCheckpoint(runs []WorkflowRun, sha string) checkpointEvidence {
 	return checkpointEvidence{run: best, selected: true, verified: isFreshCompletedHealthyComprehensive(best) && best.ReportStatusConclusion == "success" && !best.AnyLaneFailed}
 }
 
+// Activity can identify a candidate, but only this decision issues a key.
+// Errors, incomplete receipts and conflicting evidence have no candidate.
+type recoveryKind uint8
+
+const (
+	recoveryNone recoveryKind = iota
+	recoveryAbsence
+	recoveryCancellation
+	recoveryFailure
+	recoveryIncident
+)
+
+type recoveryEvidence struct {
+	kind    recoveryKind
+	failure WorkflowRun
+}
+
+func (e recoveryEvidence) key(in HealthInput, report HealthReport, checkpoint checkpointEvidence) string {
+	if e.kind == recoveryNone {
+		return ""
+	}
+	incident := report.Incident
+	if incident != nil && (len(in.OpenIncidents) != 1 || !incident.valid()) {
+		return ""
+	}
+	switch e.kind {
+	case recoveryAbsence, recoveryCancellation:
+		if report.State != HealthUnknown || incident != nil || report.VerifiedSHA == "" {
+			return ""
+		}
+		runs := sortedAuthoritativeRuns(in.Runs)
+		if report.VerifiedSHA != report.MainSHA && !checkpoint.verified && len(runsForSHA(runs, report.VerifiedSHA)) != 0 {
+			return ""
+		}
+		tip := assessCheckpoint(runs, report.MainSHA)
+		if e.kind == recoveryAbsence {
+			if len(runsForSHA(runs, report.MainSHA)) != 0 {
+				return ""
+			}
+		} else if !tip.selected || tip.run.Status != "completed" || tip.run.Conclusion != conclusionCanceled || tip.run.AnyLaneFailed {
+			return ""
+		}
+		return "unknown"
+	case recoveryFailure:
+		failed := e.failure
+		selected := assessCheckpoint(in.Runs, failed.HeadSHA)
+		if report.State != HealthRed || !selected.selected || selected.run.ID != failed.ID || selected.run.RunAttempt != failed.RunAttempt {
+			return ""
+		}
+		if incident != nil && (incident.FailedSHA != failed.HeadSHA || incident.RunID != failed.ID || incident.Attempt != failed.RunAttempt) {
+			return ""
+		}
+		return failed.HeadSHA
+	case recoveryIncident:
+		if report.State != HealthRed || incident == nil || in.Ancestry == nil {
+			return ""
+		}
+		// With expired history, never override a conflicting retained identity.
+		for _, r := range in.Runs {
+			if r.ID == incident.RunID || (r.Authoritative && r.HeadSHA == incident.FailedSHA) {
+				return ""
+			}
+		}
+		onBranch, err := in.Ancestry(incident.FailedSHA, report.MainSHA)
+		if err != nil || !onBranch {
+			return ""
+		}
+		if report.VerifiedSHA != "" {
+			inRange, err := in.Ancestry(report.VerifiedSHA, incident.FailedSHA)
+			if err != nil || !inRange {
+				return ""
+			}
+		}
+		return incident.FailedSHA
+	}
+	return ""
+}
+
 // EvaluateHealth resolves trunk health from commit ancestry, authoritative run
 // outcomes, reporter integrity, registration grace, and open incidents.
 func EvaluateHealth(in HealthInput) HealthReport {
 	checkpoint := assessCheckpoint(in.Runs, in.VerifiedSHA)
-	report := evaluateActivity(in, checkpoint)
-	// Only confirmed absence can authorize a missing-coverage exception.
-	// Conflicting checkpoint receipts cannot be treated as absent.
-	if report.RecoveryKey == "unknown" && !checkpoint.verified && len(runsForSHA(sortedAuthoritativeRuns(in.Runs), report.VerifiedSHA)) > 0 {
-		report.RecoveryKey = ""
-	}
+	var recovery recoveryEvidence
+	report := evaluateActivity(in, checkpoint, &recovery)
+	report.RecoveryKey = recovery.key(in, report, checkpoint)
 	if (report.State == HealthGreen || report.State == HealthPending) && !checkpoint.verified {
 		report.State = HealthUnknown
 		report.Reason = "cannot establish a unique complete receipt at ci/green"
@@ -605,7 +681,7 @@ func EvaluateHealth(in HealthInput) HealthReport {
 	return report
 }
 
-func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthReport {
+func evaluateActivity(in HealthInput, checkpoint checkpointEvidence, recovery *recoveryEvidence) HealthReport {
 	grace := in.RegistrationGrace
 	if grace <= 0 {
 		grace = DefaultRegistrationGrace
@@ -714,9 +790,7 @@ func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthRepor
 		latest := unresolved[0]
 		report.AuthoritativeRunID = latest.ID
 		report.State = HealthRed
-		if firstIncident == nil || len(in.OpenIncidents) == 1 && firstIncident.valid() && firstIncident.FailedSHA == latest.HeadSHA {
-			report.RecoveryKey = latest.HeadSHA
-		}
+		*recovery = recoveryEvidence{kind: recoveryFailure, failure: latest}
 		report.Reason = fmt.Sprintf("unresolved authoritative failure on run %d at %s", latest.ID, shortSHA(latest.HeadSHA))
 		return report
 	}
@@ -724,36 +798,7 @@ func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthRepor
 	// 4. Open ci:main-red incident keeps trunk red even if old run history aged out.
 	if firstIncident != nil {
 		report.State = HealthRed
-		// The incident can outlive its Actions history. Bind an exception
-		// only to a unique, validated failure on the live branch. An extant
-		// conflicting run or a newer verified descendant disallows recovery.
-		if len(in.OpenIncidents) == 1 && firstIncident.valid() && in.Ancestry != nil {
-			failed := firstIncident.FailedSHA
-			onBranch, err := in.Ancestry(failed, report.MainSHA)
-			if err != nil {
-				report.State = HealthUnknown
-				report.Reason = "cannot verify incident ancestry"
-				return report
-			}
-			inRange := report.VerifiedSHA == ""
-			if !inRange {
-				inRange, err = in.Ancestry(report.VerifiedSHA, failed)
-				if err != nil {
-					report.State = HealthUnknown
-					report.Reason = "cannot verify incident range"
-					return report
-				}
-			}
-			if onBranch && inRange && len(runsForSHA(authRuns, failed)) == 0 {
-				report.RecoveryKey = failed
-				for _, r := range authRuns {
-					if r.ID == firstIncident.RunID {
-						report.RecoveryKey = ""
-						break
-					}
-				}
-			}
-		}
+		recovery.kind = recoveryIncident
 		if latest := latestRunForSHA(authRuns, report.MainSHA); latest != nil {
 			report.AuthoritativeRunID = latest.ID
 		}
@@ -804,7 +849,7 @@ func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthRepor
 					report.UnverifiedCommits = 0
 				}
 				report.State = HealthUnknown
-				report.RecoveryKey = "unknown"
+				recovery.kind = recoveryCancellation
 				report.Reason = fmt.Sprintf("authoritative run %d for main %s was canceled without a provably newer replacement", c.ID, shortSHA(report.MainSHA))
 				return report
 			}
@@ -834,7 +879,7 @@ func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthRepor
 
 	// 7. Exact match: main == ci/green (with no unresolved failure, open
 	// incident, active replacement, or unreplaced cancellation at main).
-	if strings.EqualFold(report.MainSHA, report.VerifiedSHA) {
+	if len(headRuns) > 0 && strings.EqualFold(report.MainSHA, report.VerifiedSHA) {
 		report.UnverifiedCommits = 0
 		report.AuthoritativeRunID = checkpoint.run.ID
 		report.State = HealthGreen
@@ -848,7 +893,7 @@ func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthRepor
 	if in.DocsOnlySinceVerified {
 		if tip := assessCheckpoint(headRuns, report.MainSHA); tip.selected {
 			r := tip.run
-			if r.Status == "completed" && r.Conclusion == "success" && r.ReportStatusConclusion == "success" {
+			if r.DocsConfirmed && !r.AnyLaneFailed && r.Status == "completed" && r.Conclusion == "success" && r.ReportStatusConclusion == "success" {
 				report.AuthoritativeRunID = r.ID
 				report.State = HealthGreen
 				report.Reason = fmt.Sprintf("docs-only changes since ci/green %s verified by run %d", shortSHA(report.VerifiedSHA), r.ID)
@@ -884,7 +929,9 @@ func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthRepor
 		report.AuthoritativeRunID = active.ID
 	}
 	report.State = HealthUnknown
-	report.RecoveryKey = "unknown"
+	if !in.MainHeadCommitTime.IsZero() && now.Sub(in.MainHeadCommitTime) > grace {
+		recovery.kind = recoveryAbsence
+	}
 	report.Reason = fmt.Sprintf("no authoritative main-ci run registered for main %s beyond %s grace", shortSHA(report.MainSHA), grace)
 	return report
 }

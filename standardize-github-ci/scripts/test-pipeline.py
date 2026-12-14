@@ -323,10 +323,19 @@ case "$3" in
   repos/example/project/git/ref/heads/*) printf '{"object":{"sha":"%s"}}' "$GITHUB_SHA" ;;
   repos/example/project/contents/.github/ci-pipeline.json?ref="$GITHUB_SHA") cat .github/ci-pipeline.json ;;
   repos/example/project/issues\?*) echo '[]' ;;
+  repos/example/project/compare/*)
+    printf '{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":"%s"}]}' "$GITHUB_SHA" ;;
   repos/example/project/actions/runs/123/attempts/1) cat run.json ;;
   repos/example/project/actions/runs/123/attempts/1/jobs\?*) cat jobs.json ;;
   repos/example/project/actions/workflows/main-ci.yml/runs\?*)
-    printf '{"total_count":1,"workflow_runs":[%s]}' "$(cat run.json)" ;;
+    if [[ -f competing.json && -f checked ]]; then
+      printf '{"total_count":2,"workflow_runs":[%s,%s]}' "$(cat competing.json)" "$(cat run.json)"
+    elif [[ -f legacy.json && $3 != *head_sha=* ]]; then
+      printf '{"total_count":2,"workflow_runs":[%s,%s]}' "$(cat run.json)" "$(cat legacy.json)"
+    else
+      if [[ -f competing.json ]]; then touch checked; fi
+      printf '{"total_count":1,"workflow_runs":[%s]}' "$(cat run.json)"
+    fi ;;
   -X)
     [[ "$*" == "api --include -X POST repos/example/project/git/refs -f ref=refs/heads/ci/green -f sha=$GITHUB_SHA" ]]
     touch published
@@ -356,7 +365,14 @@ esac
         self.call("bash", "-c", jobs["classify"]["steps"][-1]["run"], env=env)
         self.assertIn("run_matrix=true", output.read_text().splitlines())
         env["RUN_MATRIX"] = "true"
-        self.call("bash", "-c", jobs["report-status"]["steps"][-1]["run"], env=env)
+        publish = jobs["report-status"]["steps"][-1]["run"]
+        competing = self.root / "competing.json"
+        competing.write_text(json.dumps(dict(run, id=124, status="queued", created_at="2026-01-01T00:01:00Z")))
+        self.call("bash", "-c", publish, env=env, rc=1)
+        self.assertTrue((self.root / "checked").exists())
+        self.assertFalse((self.root / "published").exists())
+        competing.unlink()
+        self.call("bash", "-c", publish, env=env)
         self.assertTrue((self.root / "published").exists())
         run.update(status="completed", conclusion="success")
         records.append(dict(records[0], name="report-status"))
@@ -365,6 +381,17 @@ esac
         env.update(GITHUB_EVENT_NAME="merge_group", CI_GROUP_BASE=sha)
         self.call("./scripts/main-ci-health.sh", "--guard", env=env)
         self.call("./scripts/main-ci-health.sh", "--exact", sha, env=env)
+
+        # An old title is tolerable only behind a complete new-generation checkpoint.
+        legacy = self.root / "legacy.json"
+        previous = self.call("git", "rev-parse", "HEAD^")
+        legacy.write_text(json.dumps(dict(run, id=122, display_title="main-ci", head_sha=previous)))
+        self.call("./scripts/main-ci-health.sh", "--guard", env=env)
+        legacy.write_text(json.dumps(dict(run, id=122, display_title="main-ci")))
+        self.call("./scripts/main-ci-health.sh", "--guard", env=env, rc=1)
+        legacy.write_text(json.dumps(dict(run, id=122, display_title="main-ci", head_sha=previous)))
+        (self.root / "jobs.json").write_text(json.dumps({"total_count": 0, "jobs": []}))
+        self.call("./scripts/main-ci-health.sh", "--guard", env=env, rc=1)
 
     def test_eligibility(self):
         fake = self.root / "gh"

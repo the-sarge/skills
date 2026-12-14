@@ -558,7 +558,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				UnverifiedCommits:        1,
 				Runs: []WorkflowRun{
 					verified(shaA),
-					{ID: 3, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: baseTime, Authoritative: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
+					{ID: 3, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: baseTime, Authoritative: true, DocsConfirmed: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
 				},
 				Ancestry: anc,
 				Now:      baseTime.Add(5 * time.Minute),
@@ -753,9 +753,9 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				UnverifiedCommits:        1,
 				Runs: []WorkflowRun{
 					verified(shaB),
-					{ID: 20, HeadSHA: shaC, Status: "completed", Conclusion: "success", CreatedAt: baseTime, Authoritative: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
+					{ID: 20, HeadSHA: shaC, Status: "completed", Conclusion: "success", CreatedAt: baseTime, Authoritative: true, DocsConfirmed: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
 					{ID: 21, HeadSHA: shaC, Status: "completed", Conclusion: conclusionCanceled, CreatedAt: baseTime.Add(5 * time.Minute), Authoritative: true},
-					{ID: 22, HeadSHA: shaC, Status: "completed", Conclusion: "success", CreatedAt: baseTime.Add(6 * time.Minute), Authoritative: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
+					{ID: 22, HeadSHA: shaC, Status: "completed", Conclusion: "success", CreatedAt: baseTime.Add(6 * time.Minute), Authoritative: true, DocsConfirmed: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
 				},
 				Ancestry: anc,
 				Now:      baseTime.Add(10 * time.Minute),

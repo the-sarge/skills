@@ -8,6 +8,41 @@ import (
 	"strings"
 )
 
+// The reporter can observe new same-revision work while it reads history
+// and prepares writes. Recheck at each mutation, including incident closure
+// after ref readback. The remote API cannot atomically couple those calls.
+func (g *ghCLI) write(ctx context.Context, args ...string) ([]byte, int, string, error) {
+	if g.publisher == nil {
+		return nil, 0, "", errors.New("unverified publisher")
+	}
+	history, err := g.ListWorkflowRuns(ctx, mainCIWorkflowFile, RunListOptions{HeadSHA: g.publisher.HeadSHA})
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if !selectedRun(history, *g.publisher) {
+		return nil, 0, "", errors.New("superseded before publication")
+	}
+	return g.api(ctx, append([]string{"-X"}, args...)...)
+}
+
+// Successful documentation coverage requires the entire planned job set.
+func docsReceipt(run rawWorkflowRun, jobs []rawJob) bool {
+	if run.Event != "push" || len(jobs) != len(ValidationLanes)+2 {
+		return false
+	}
+	byName := indexJobsByName(jobs)
+	if len(byName) != len(jobs) || !byName["classify"].successFor(run) || !byName["report-status"].successFor(run) {
+		return false
+	}
+	for _, name := range ValidationLanes {
+		j := byName[name]
+		if j.Status != "completed" || j.Conclusion != "skipped" || j.failed() || j.RunID != run.ID || j.RunAttempt != run.RunAttempt || j.HeadSHA != run.HeadSHA {
+			return false
+		}
+	}
+	return true
+}
+
 // Use job records from this exact attempt for both publication and qualification.
 // The reporter itself is still running at publication time.
 func checkLanes(run rawWorkflowRun, jobs []rawJob) error {
@@ -45,14 +80,17 @@ func (g *ghCLI) checkPublication(ctx context.Context, event, ref, head string, i
 	if !selectedRun(history, current) {
 		return errors.New("superseded or unconfirmed reporting attempt")
 	}
-	if classify != "success" || !matrix || hasAnyCanceledLane(lanes) || hasAnyFailedLane(lanes) {
-		return nil
+	if classify == "success" && matrix && !hasAnyCanceledLane(lanes) && !hasAnyFailedLane(lanes) {
+		jobs, err := g.ListRunJobs(ctx, id, attempt)
+		if err != nil {
+			return err
+		}
+		if err := checkLanes(current, jobs); err != nil {
+			return err
+		}
 	}
-	jobs, err := g.ListRunJobs(ctx, id, attempt)
-	if err != nil {
-		return err
-	}
-	return checkLanes(current, jobs)
+	g.publisher = &current
+	return nil
 }
 
 func currentRun(r rawWorkflowRun, event, head string, id int64, attempt int) bool {
@@ -68,7 +106,7 @@ func selectedRun(history []rawWorkflowRun, current rawWorkflowRun) bool {
 	}
 	checkpoint := assessCheckpoint(runs, current.HeadSHA)
 	selected := checkpoint.run
-	return checkpoint.selected && selected.ID == current.ID && selected.RunAttempt == current.RunAttempt && selected.CreatedAt.Equal(current.CreatedAt) && selected.RunStartedAt.Equal(current.RunStartedAt)
+	return checkpoint.selected && selected.Status == current.Status && selected.ID == current.ID && selected.RunAttempt == current.RunAttempt && selected.CreatedAt.Equal(current.CreatedAt) && selected.RunStartedAt.Equal(current.RunStartedAt)
 }
 
 func allowGroup(ctx context.Context, r HealthReport) bool {
