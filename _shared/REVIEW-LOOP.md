@@ -9,12 +9,23 @@ Repositories supply **facts**: the certification command (`task preflight` when 
 - Do the work in a branch, divided into multiple PRs if needed, using TDD where appropriate. Open every PR as a draft (`gh pr create --draft`); the required CI workflow skips drafts, so no `ci-*` job runs during the draft phase (the workflow starts and every job is skipped).
 - Give each PR a declared representation domain, guarantee level, artifact classification, terminating evidence plan, and review-round budget before review begins.
 
+## Validation timing
+
+Assign each planned check to the stage where its result is needed. Follow explicit user, repository and approved contract requirements, including any required earlier timing. When timing is unspecified, use these defaults even if the plan lists all commands together under “Validation”.
+
+- **Before RAS**, run the agreed characterization and focused behavior tests, including affected consumers, tags and concurrency paths. Complete required formatting, vet, lint and static checks during implementation and preparation.
+- **During review**, run focused regressions for accepted fixes and any checks required for that review or verification. Carry checks scheduled for later stages forward as pending.
+- **At final local certification**, run planned package-wide and repository-wide suites and stress gates on the final candidate. Count a check already covered by the repository's certification command once for the same head, base and configuration.
+- **Hosted CI** runs at the stages defined by the repository. Distinguish required pre-merge checks from any post-merge validation.
+
+Run a broad suite or stress gate earlier only when required or when focused checks cannot resolve a specific risk before the next decision. Record that requirement or risk in the plan or review history. An early run does not waive final certification. Preserve the approved scope, evidence budget and all required checks.
+
 ## For each PR
 
 1. Run one fully briefed fresh review.
 2. Independently disposition every substantive finding, and fix and verify only accepted `fix-now` findings. Decide whether a [replacement review](#bounded-review-algorithm) is owed once, for the whole accepted fix set from the initial review.
-3. Finish when the terminating evidence plan and review budget are satisfied with no unresolved `stop-for-decision` finding. Do not make reviewer exhaustion a completion criterion.
-4. Push the final candidate, run slice-specific stress checks, and run the repository's local exact-head certification.
+3. Finish review when the evidence due through review and the review budget are satisfied with no unresolved `stop-for-decision` finding. Do not make reviewer exhaustion a completion criterion.
+4. Push the final candidate and complete [exact-head local certification](#exact-head-local-certification-and-hosted-ci), including the remaining planned local checks.
 5. Mark the PR ready (`gh pr ready`) so the required `ci-*` jobs run on that same head, then wait until the latest `ci` run started after marking the PR ready (or by a later push) on the exact live head has completed with conclusion `success` and every `ci-*` job in it reports `success` rather than `skipped` (`gh run list --workflow ci.yml --commit <head> --json databaseId,createdAt,status,conclusion`, then `gh run view <id> --json jobs`); see [hosted CI](#exact-head-local-certification-and-hosted-ci).
 6. If the repository declares a post-merge CI health query, check it per [post-merge CI health](#post-merge-ci-health-opt-in), then merge that exact head with `gh pr merge --squash --match-head-commit <head>`.
 7. **Only after that merge is on the default branch**, record the completion account with the [`dev-journal`](../dev-journal/SKILL.md) skill without RAS. **NEVER draft or reserve the journal account before the main work has merged.** That skill defines journal completion and journal-pending.
@@ -35,7 +46,7 @@ The pass is complete when all four reports are recorded, lint and static checks 
 
 The implementing agent does all fixing and judging; RAS is used only to supply review and verification evidence. Never hand fixing to an auto-fixer. Do not use `ras review-fix` or `ras review-loop`.
 
-RAS findings, severities, `Fix First` labels, required actions, and verification judgments are evidence, not instructions. The implementing agent must inspect the code and accepted work contract before any edit. Completion means the declared terminating evidence plan has been met, the allowed fresh-review budget is complete, and no independently dispositioned `stop-for-decision` finding remains. A `defer` or `reject` finding does not hold the loop open merely because RAS called it blocking or verification reports it still open.
+RAS findings, severities, `Fix First` labels, required actions, and verification judgments are evidence, not instructions. The implementing agent must inspect the code and accepted work contract before any edit. Review completion means the [evidence due through review](#validation-timing) has been supplied, the allowed fresh-review budget is complete, and no independently dispositioned `stop-for-decision` finding remains. A `defer` or `reject` finding does not hold the loop open merely because RAS called it blocking or verification reports it still open.
 
 ## Review briefing
 
@@ -45,7 +56,7 @@ Brief every review of an engineering contract with:
 - The supported input domain, representation owner, and universal/canonical-subset/example-level guarantee.
 - Material artifact classes.
 - Contract ceilings and non-goals, including named regressions that discharge a criterion.
-- The terminating evidence plan and its mutation, operational, platform, and review-round budgets.
+- The terminating evidence plan with [validation timing](#validation-timing) and its mutation, operational, platform, and review-round budgets.
 - The [validation evidence and reviewer instructions](#validation-ownership) for this candidate.
 - Whether the review is initial or replacement, plus settled findings and their linked run IDs and head SHAs.
 
@@ -53,7 +64,7 @@ Ask for contract-relevant behavioral failures inside the declared representation
 
 ### Validation ownership
 
-The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial and replacement review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Keep the required checks and their timing unchanged.
+The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial and replacement review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Use the [validation schedule](#validation-timing) to identify when outstanding checks are due.
 
 Preflight reviewers inspect the pinned diff and supplied evidence read-only. For every initial and replacement RAS review, put the following instructions in the operator prompt outside the quoted contract. Keep them in the source prompt because `ras verify` reuses it.
 
@@ -139,7 +150,7 @@ bounded review:
 
   inner fix loop:
     fix only the accepted in-contract semantic family at its enforcement owner
-    run the accepted evidence plan
+    run focused regressions for the fixes and any other checks due at this stage
     push the branch update
     verify the source review through the invoking workflow's required verification skill at the exact pushed head
     independently disposition unresolved and new verification observations
@@ -171,7 +182,7 @@ This applies to every deferred finding, including ones a verification run still 
 
 ## Exact-head local certification and hosted CI
 
-After the bounded review and terminating evidence plan are complete, run every slice-specific stress command, push the final candidate, and verify the worktree is clean. If the repository exposes `task preflight`, run it and retain its exact head/base receipt; otherwise run and record the repository's documented local equivalents against the exact pushed SHA. Any change to the candidate or its base invalidates that receipt: certify the new head before marking it ready or merging. A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
+After bounded review, push the final candidate and verify the worktree is clean. On that exact head and base, complete all local evidence due under [validation timing](#validation-timing), including every planned stress gate. If the repository exposes `task preflight`, run it and retain its exact head/base receipt; otherwise run and record the repository's documented local equivalents against the exact pushed SHA. Any change to the candidate or its base invalidates that receipt: certify the new head before marking it ready or merging. A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
 
 Mark the PR ready only when local certification passes and its head is still the live PR head. Under the portfolio CI standard the required workflow runs on `pull_request` and skips drafts, so `gh pr ready` is the request for hosted CI: it starts the required `ci-*` jobs on the exact live head. Wait until the latest `ci` run started after marking the PR ready (or by a later push) on the exact live head has completed with conclusion `success` and every `ci-*` job in it reports `success` rather than `skipped` (`gh run list --workflow ci.yml --commit <head> --json databaseId,createdAt,status,conclusion`, then `gh run view <id> --json jobs`). Confirm the head has not moved (`gh pr view --json headRefOid`), check any declared [post-merge CI health](#post-merge-ci-health-opt-in), and merge with `gh pr merge --squash --match-head-commit <head>`. A push after ready re-runs CI on the new head; that is expected, and the new head needs its own green checks and whatever review the candidate-change rule above requires. If the default branch advances, GitHub blocks the merge until the branch is updated, which re-runs CI. Hosted CI remains authoritative for clean-runner, operating-system, architecture, secret, and service boundaries that local execution cannot reproduce. A repository may split hosted CI into a fast pre-merge gate (`ci.yml`) and an asynchronous post-merge validation workflow on the default branch; pre-merge integration waits on `ci.yml`'s required `ci-*` jobs.
 
