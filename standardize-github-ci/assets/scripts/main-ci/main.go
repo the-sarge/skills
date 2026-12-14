@@ -727,7 +727,7 @@ func executeHealth(ctx context.Context, gh GitHubClient, now time.Time, grace ti
 
 	// Fetch main's commit timestamp only when no authoritative run has
 	// registered for main yet (needed solely for the registration grace window).
-	if verifiedSHA != "" && !strings.EqualFold(verifiedSHA, mainSHA) && len(runsForSHA(hydrated, mainSHA)) == 0 {
+	if len(incidents) == 0 && verifiedSHA != "" && !strings.EqualFold(verifiedSHA, mainSHA) && len(runsForSHA(hydrated, mainSHA)) == 0 {
 		commitTime, timeErr := gh.GetCommitTime(ctx, mainSHA)
 		if timeErr != nil || commitTime.IsZero() {
 			return HealthReport{State: HealthUnknown, MainSHA: mainSHA, VerifiedSHA: verifiedSHA, Reason: "cannot establish registration grace"}
@@ -735,19 +735,7 @@ func executeHealth(ctx context.Context, gh GitHubClient, now time.Time, grace ti
 		in.MainHeadCommitTime = commitTime
 	}
 
-	report := EvaluateHealth(in)
-	if report.State == HealthPending || (report.State == HealthGreen && verifiedSHA != mainSHA) {
-		// Pending work may follow an older verified checkpoint. Require its
-		// receipt, without waiting for the live tip to complete.
-		for _, r := range hydrated {
-			if r.HeadSHA == verifiedSHA && isFreshCompletedHealthyComprehensive(r) && r.ReportStatusConclusion == "success" {
-				return report
-			}
-		}
-		report.State = HealthUnknown
-		report.Reason = "cannot confirm previous checkpoint receipt"
-	}
-	return report
+	return EvaluateHealth(in)
 }
 
 // hydrateAuthoritativeRuns filters raw runs to authoritative runs, hydrates
@@ -972,11 +960,11 @@ func executeExactRelease(ctx context.Context, gh GitHubClient, targetSHA string)
 			runs = append(runs, r)
 		}
 	}
-	selected, ok := checkpointRun(runs, target)
+	checkpoint := assessCheckpoint(runs, target)
 	var matching []WorkflowRun
 	for _, raw := range history {
 		r := rawToWorkflowRun(raw)
-		if !(ok && selected.ID == raw.ID && selected.RunAttempt == r.RunAttempt) && !(r.IsReleaseVerify && r.VerifiedTargetSHA == target) {
+		if !(checkpoint.selected && checkpoint.run.ID == raw.ID && checkpoint.run.RunAttempt == r.RunAttempt) && !(r.IsReleaseVerify && r.VerifiedTargetSHA == target) {
 			continue
 		}
 		hydrated, err := hydrateRun(ctx, gh, raw)

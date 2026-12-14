@@ -417,7 +417,9 @@ func TestEvaluateStatus(t *testing.T) {
 func TestEvaluateHealthEdgeCases(t *testing.T) {
 	anc := linearAncestry(shaA, shaB, shaC, shaD, shaE)
 	baseTime := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-
+	verified := func(sha string) WorkflowRun {
+		return WorkflowRun{ID: 101, RunAttempt: 1, HeadSHA: sha, Status: "completed", Conclusion: "success", CreatedAt: baseTime.Add(-time.Hour), Authoritative: true, ExecutedMatrix: true, MatrixAllSucceeded: true, ReportStatusConclusion: "success"}
+	}
 	tests := []struct {
 		name      string
 		in        HealthInput
@@ -462,6 +464,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				VerifiedIsAncestorOfMain: true,
 				UnverifiedCommits:        2,
 				Runs: []WorkflowRun{
+					verified(shaA),
 					{ID: 1, HeadSHA: shaB, Status: "completed", Conclusion: conclusionCanceled, CreatedAt: baseTime, Authoritative: true},
 					{ID: 2, HeadSHA: shaC, Status: "queued", CreatedAt: baseTime.Add(time.Minute), Authoritative: true},
 				},
@@ -519,6 +522,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 		{
 			name: "7. main advances within registration grace before GitHub registers run -> pending",
 			in: HealthInput{
+				Runs:                     []WorkflowRun{verified(shaA)},
 				MainSHA:                  shaB,
 				MainHeadCommitTime:       baseTime.Add(9 * time.Minute),
 				VerifiedSHA:              shaA,
@@ -553,6 +557,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				DocsOnlySinceVerified:    true,
 				UnverifiedCommits:        1,
 				Runs: []WorkflowRun{
+					verified(shaA),
 					{ID: 3, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: baseTime, Authoritative: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
 				},
 				Ancestry: anc,
@@ -706,7 +711,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 			wantState: HealthUnknown,
 		},
 		{
-			name: "18. cancellation after comprehensive pass with active replacement -> pending",
+			name: "18. cancellation after comprehensive pass with active replacement at checkpoint -> unknown",
 			in: HealthInput{
 				MainSHA:                  shaB,
 				VerifiedSHA:              shaB,
@@ -719,7 +724,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				Ancestry: anc,
 				Now:      baseTime.Add(10 * time.Minute),
 			},
-			wantState: HealthPending,
+			wantState: HealthUnknown,
 		},
 		{
 			name: "19. unreplaced cancellation after inherited docs-only pass -> unknown",
@@ -747,6 +752,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 				DocsOnlySinceVerified:    true,
 				UnverifiedCommits:        1,
 				Runs: []WorkflowRun{
+					verified(shaB),
 					{ID: 20, HeadSHA: shaC, Status: "completed", Conclusion: "success", CreatedAt: baseTime, Authoritative: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
 					{ID: 21, HeadSHA: shaC, Status: "completed", Conclusion: conclusionCanceled, CreatedAt: baseTime.Add(5 * time.Minute), Authoritative: true},
 					{ID: 22, HeadSHA: shaC, Status: "completed", Conclusion: "success", CreatedAt: baseTime.Add(6 * time.Minute), Authoritative: true, ExecutedMatrix: false, ReportStatusConclusion: "success"},
@@ -901,6 +907,7 @@ func TestEvaluateHealthEdgeCases(t *testing.T) {
 		{
 			name: "30. exact grace boundary without registered run -> pending",
 			in: HealthInput{
+				Runs:                     []WorkflowRun{verified(shaA)},
 				MainSHA:                  shaB,
 				MainHeadCommitTime:       baseTime.Add(-2 * time.Minute),
 				VerifiedSHA:              shaA,
@@ -1032,7 +1039,7 @@ func TestEvaluateExactRelease(t *testing.T) {
 				MainSHA:                shaE,
 				TargetIsAncestorOfMain: true,
 				Runs: []WorkflowRun{
-					{ID: 10, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: t0, Authoritative: true, ExecutedMatrix: true, MatrixAllSucceeded: true},
+					{ID: 10, HeadSHA: shaB, Status: "completed", Conclusion: "success", CreatedAt: t0, Authoritative: true, ExecutedMatrix: true, MatrixAllSucceeded: true, ReportStatusConclusion: "success"},
 				},
 			},
 			wantQualified: true,

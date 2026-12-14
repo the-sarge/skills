@@ -61,33 +61,14 @@ func currentRun(r rawWorkflowRun, event, head string, id int64, attempt int) boo
 		r.ID == id && r.RunAttempt == attempt && r.Status == "in_progress"
 }
 
-// Compare attempts before inspecting their result. A complete rerun can
-// supersede a failed dispatch, but a tied or untimed retry cannot claim it.
-func checkpointRun(runs []WorkflowRun, sha string) (WorkflowRun, bool) {
-	var best WorkflowRun
-	for _, r := range runs {
-		if r.Authoritative && r.HeadSHA == sha && (best.ID == 0 || provenNewerRunAttempt(r, best)) {
-			best = r
-		}
-	}
-	for _, r := range runs {
-		if !r.Authoritative || r.HeadSHA != sha || r.ID == best.ID && r.RunAttempt == best.RunAttempt {
-			continue
-		}
-		if !provenNewerRunAttempt(best, r) {
-			return WorkflowRun{}, false
-		}
-	}
-	return best, best.ID > 0
-}
-
 func selectedRun(history []rawWorkflowRun, current rawWorkflowRun) bool {
 	runs := make([]WorkflowRun, 0, len(history))
 	for _, r := range history {
 		runs = append(runs, rawToWorkflowRun(r))
 	}
-	selected, ok := checkpointRun(runs, current.HeadSHA)
-	return ok && selected.ID == current.ID && selected.RunAttempt == current.RunAttempt && selected.CreatedAt.Equal(current.CreatedAt)
+	checkpoint := assessCheckpoint(runs, current.HeadSHA)
+	selected := checkpoint.run
+	return checkpoint.selected && selected.ID == current.ID && selected.RunAttempt == current.RunAttempt && selected.CreatedAt.Equal(current.CreatedAt) && selected.RunStartedAt.Equal(current.RunStartedAt)
 }
 
 func allowGroup(ctx context.Context, r HealthReport) bool {

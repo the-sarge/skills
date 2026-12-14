@@ -557,9 +557,55 @@ type HealthReport struct {
 	Incident           *IncidentSummary `json:"incident"`
 }
 
+// One checkpoint decision for publishing, admission and automatic releases.
+// The publisher is still running. Readers additionally need a validated receipt.
+// Rank attempts before inspecting their results. No caller can search backwards
+// for a pass when the winner is absent, ambiguous, cancelled or incomplete.
+type checkpointEvidence struct {
+	run      WorkflowRun
+	selected bool
+	verified bool
+}
+
+func assessCheckpoint(runs []WorkflowRun, sha string) checkpointEvidence {
+	var best WorkflowRun
+	for _, r := range runs {
+		if r.Authoritative && r.HeadSHA == sha && (best.ID == 0 || provenNewerRunAttempt(r, best)) {
+			best = r
+		}
+	}
+	if best.ID == 0 {
+		return checkpointEvidence{}
+	}
+	for _, r := range runs {
+		if !r.Authoritative || r.HeadSHA != sha || r.ID == best.ID && r.RunAttempt == best.RunAttempt {
+			continue
+		}
+		if !provenNewerRunAttempt(best, r) {
+			return checkpointEvidence{}
+		}
+	}
+	return checkpointEvidence{run: best, selected: true, verified: isFreshCompletedHealthyComprehensive(best) && best.ReportStatusConclusion == "success" && !best.AnyLaneFailed}
+}
+
 // EvaluateHealth resolves trunk health from commit ancestry, authoritative run
 // outcomes, reporter integrity, registration grace, and open incidents.
 func EvaluateHealth(in HealthInput) HealthReport {
+	checkpoint := assessCheckpoint(in.Runs, in.VerifiedSHA)
+	report := evaluateActivity(in, checkpoint)
+	// Only confirmed absence can authorize a missing-coverage exception.
+	// Conflicting checkpoint receipts cannot be treated as absent.
+	if report.RecoveryKey == "unknown" && !checkpoint.verified && len(runsForSHA(sortedAuthoritativeRuns(in.Runs), report.VerifiedSHA)) > 0 {
+		report.RecoveryKey = ""
+	}
+	if (report.State == HealthGreen || report.State == HealthPending) && !checkpoint.verified {
+		report.State = HealthUnknown
+		report.Reason = "cannot establish a unique complete receipt at ci/green"
+	}
+	return report
+}
+
+func evaluateActivity(in HealthInput, checkpoint checkpointEvidence) HealthReport {
 	grace := in.RegistrationGrace
 	if grace <= 0 {
 		grace = DefaultRegistrationGrace
@@ -668,7 +714,9 @@ func EvaluateHealth(in HealthInput) HealthReport {
 		latest := unresolved[0]
 		report.AuthoritativeRunID = latest.ID
 		report.State = HealthRed
-		report.RecoveryKey = latest.HeadSHA
+		if firstIncident == nil || len(in.OpenIncidents) == 1 && firstIncident.valid() && firstIncident.FailedSHA == latest.HeadSHA {
+			report.RecoveryKey = latest.HeadSHA
+		}
 		report.Reason = fmt.Sprintf("unresolved authoritative failure on run %d at %s", latest.ID, shortSHA(latest.HeadSHA))
 		return report
 	}
@@ -676,6 +724,36 @@ func EvaluateHealth(in HealthInput) HealthReport {
 	// 4. Open ci:main-red incident keeps trunk red even if old run history aged out.
 	if firstIncident != nil {
 		report.State = HealthRed
+		// The incident can outlive its Actions history. Bind an exception
+		// only to a unique, validated failure on the live branch. An extant
+		// conflicting run or a newer verified descendant disallows recovery.
+		if len(in.OpenIncidents) == 1 && firstIncident.valid() && in.Ancestry != nil {
+			failed := firstIncident.FailedSHA
+			onBranch, err := in.Ancestry(failed, report.MainSHA)
+			if err != nil {
+				report.State = HealthUnknown
+				report.Reason = "cannot verify incident ancestry"
+				return report
+			}
+			inRange := report.VerifiedSHA == ""
+			if !inRange {
+				inRange, err = in.Ancestry(report.VerifiedSHA, failed)
+				if err != nil {
+					report.State = HealthUnknown
+					report.Reason = "cannot verify incident range"
+					return report
+				}
+			}
+			if onBranch && inRange && len(runsForSHA(authRuns, failed)) == 0 {
+				report.RecoveryKey = failed
+				for _, r := range authRuns {
+					if r.ID == firstIncident.RunID {
+						report.RecoveryKey = ""
+						break
+					}
+				}
+			}
+		}
 		if latest := latestRunForSHA(authRuns, report.MainSHA); latest != nil {
 			report.AuthoritativeRunID = latest.ID
 		}
@@ -758,12 +836,7 @@ func EvaluateHealth(in HealthInput) HealthReport {
 	// incident, active replacement, or unreplaced cancellation at main).
 	if strings.EqualFold(report.MainSHA, report.VerifiedSHA) {
 		report.UnverifiedCommits = 0
-		receipt, ok := checkpointRun(headRuns, report.MainSHA)
-		if !ok || !isFreshCompletedHealthyComprehensive(receipt) || receipt.ReportStatusConclusion != "success" {
-			report.Reason = "verified ref has no complete current validation receipt"
-			return report
-		}
-		report.AuthoritativeRunID = receipt.ID
+		report.AuthoritativeRunID = checkpoint.run.ID
 		report.State = HealthGreen
 		report.Reason = fmt.Sprintf("main %s matches verified ci/green", shortSHA(report.MainSHA))
 		return report
@@ -773,7 +846,8 @@ func EvaluateHealth(in HealthInput) HealthReport {
 	// green only when a completed successful authoritative run exists at main
 	// (with every cancellation already proven replaced above).
 	if in.DocsOnlySinceVerified {
-		if r, ok := checkpointRun(headRuns, report.MainSHA); ok {
+		if tip := assessCheckpoint(headRuns, report.MainSHA); tip.selected {
+			r := tip.run
 			if r.Status == "completed" && r.Conclusion == "success" && r.ReportStatusConclusion == "success" {
 				report.AuthoritativeRunID = r.ID
 				report.State = HealthGreen
@@ -886,21 +960,24 @@ func EvaluateExactRelease(in ExactReleaseInput) ExactReleaseReport {
 		return rep
 	}
 
+	checkpoint := assessCheckpoint(in.Runs, target)
+	if checkpoint.verified {
+		r := checkpoint.run
+		rep.Qualified = true
+		rep.RunID = r.ID
+		rep.RunAttempt = r.RunAttempt
+		rep.RunURL = r.URL
+		rep.Mode = ModeContinuous
+		rep.Reason = fmt.Sprintf("qualified by continuous main-ci run %d (all configured lanes passed)", r.ID)
+		return rep
+	}
+	// Explicit verification has a separate identity. Managed deployments
+	// obtain that evidence from verify-ci.yml via verifyDispatch.
 	runs := append([]WorkflowRun(nil), in.Runs...)
-	selected, hasSelection := checkpointRun(in.Runs, target)
 	sortRunsNewestFirst(runs)
 	for _, r := range runs {
 		if r.Status != "completed" || r.Conclusion != "success" || !r.ExecutedMatrix || !r.MatrixAllSucceeded {
 			continue
-		}
-		if r.Authoritative && hasSelection && r.ID == selected.ID && r.RunAttempt == selected.RunAttempt && strings.EqualFold(effectiveRunSHA(r), target) {
-			rep.Qualified = true
-			rep.RunID = r.ID
-			rep.RunAttempt = r.RunAttempt
-			rep.RunURL = r.URL
-			rep.Mode = ModeContinuous
-			rep.Reason = fmt.Sprintf("qualified by continuous main-ci run %d (all configured lanes passed)", r.ID)
-			return rep
 		}
 		if r.IsReleaseVerify && strings.EqualFold(r.VerifiedTargetSHA, target) {
 			rep.Qualified = true

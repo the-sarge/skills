@@ -64,6 +64,9 @@ func newGHCLI(ctx context.Context, expected string, landed bool) (*ghCLI, error)
 		(expected != "" && !strings.EqualFold(repo, expected)) {
 		return nil, errors.New("expected a github.com origin matching the requested repository")
 	}
+	if strings.EqualFold(os.Getenv("GITHUB_ACTIONS"), "true") && !strings.EqualFold(repo, os.Getenv("GITHUB_REPOSITORY")) {
+		return nil, errors.New("Actions repository does not match checkout origin")
+	}
 	g := &ghCLI{repo: repo}
 	data, _, _, err := g.api(ctx, "repos/"+repo)
 	if err != nil {
@@ -193,7 +196,7 @@ func (j rawJob) stepPassed(name string) bool {
 }
 
 func (j rawJob) successFor(r rawWorkflowRun) bool {
-	return j.Status == "completed" && j.Conclusion == "success" && j.HeadSHA == r.HeadSHA &&
+	return !j.failed() && j.Status == "completed" && j.Conclusion == "success" && j.HeadSHA == r.HeadSHA &&
 		j.RunID == r.ID && j.RunAttempt == r.RunAttempt &&
 		(r.RunAttempt == 1 || (!r.RunStartedAt.IsZero() && !j.StartedAt.Before(r.RunStartedAt)))
 }

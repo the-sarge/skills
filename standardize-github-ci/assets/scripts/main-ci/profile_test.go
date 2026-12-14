@@ -44,6 +44,7 @@ func TestManagedPendingAfterFailure(t *testing.T) {
 		failed                           bool
 		want                             HealthState
 	}{
+		{"failed Task during cleanup", "in_progress", "", "", false, HealthRed},
 		{"waiting sibling", "waiting", "", "", true, HealthRed},
 		{"pending sibling", "pending", "", "", true, HealthRed},
 		{"queued sibling", "queued", "", "", true, HealthRed},
@@ -72,6 +73,9 @@ func TestManagedPendingAfterFailure(t *testing.T) {
 					{ID: 2, RunAttempt: 1, Event: "push", HeadSHA: shaB, HeadBranch: "trunk", Status: tc.status, Conclusion: tc.conclusion},
 				},
 				jobsByRun: map[int64][]rawJob{1: allSuccessJobs("success"), 2: {{Name: "main-api", Conclusion: lane}, {Name: "main-ui", Status: tc.status}, {Name: "report-status", Conclusion: tc.report}}},
+			}
+			if tc.name == "failed Task during cleanup" {
+				gh.jobsByRun[2][0] = rawJob{Name: "main-api", Status: "in_progress", Steps: []rawStep{{Name: "Checkout " + shaB, Conclusion: "success"}, {Name: "Task", Conclusion: "failure"}}}
 			}
 			if tc.name == "unreadable ancestry" {
 				gh.compares[shaB+"..."+shaC] = CompareResult{}
@@ -108,6 +112,25 @@ func TestGroupRecovery(t *testing.T) {
 	t.Setenv("CI_MAIN_RECOVERY", shaB+":unknown:"+shaA)
 	if allowGroup(ctx, r) {
 		t.Fatal("wrong tree admitted")
+	}
+	incident := IncidentSummary{Number: 123, Title: incidentTitle, RunID: 42, Attempt: 1, FailedSHA: shaA}
+	input := HealthInput{MainSHA: shaB, OpenIncidents: []IncidentSummary{incident}, Ancestry: linearAncestry(shaA, shaB, shaC)}
+	hold := EvaluateHealth(input)
+	if hold.State != HealthRed || hold.RecoveryKey != shaA || allowGroup(ctx, hold) {
+		t.Fatal(hold)
+	}
+	t.Setenv("CI_MAIN_RECOVERY", shaB+":"+shaA+":"+shaC)
+	if !allowGroup(ctx, hold) {
+		t.Fatal("lost exact recovery after history expiry")
+	}
+	input.OpenIncidents[0].FailedSHA = shaC
+	if got := EvaluateHealth(input); got.RecoveryKey != "" {
+		t.Fatal("future failure authorized", got)
+	}
+	input.OpenIncidents[0] = incident
+	input.Runs = []WorkflowRun{{ID: 42, HeadSHA: shaB, Authoritative: true, Status: "queued"}}
+	if got := EvaluateHealth(input); got.RecoveryKey != "" {
+		t.Fatal("conflicting evidence authorized", got)
 	}
 	if !allowGroup(ctx, HealthReport{MainSHA: shaB, State: HealthPending}) {
 		t.Fatal("genuine pending rejected")
@@ -224,6 +247,17 @@ func TestIncompleteAPIResponses(t *testing.T) {
 			t.Fatalf("accepted ambiguous history %s", s)
 		}
 	}
+	for _, title := range []string{"null", `""`, `"main-ci / continuous / ` + shaC + `"`, `"main-ci / diagnostic / test"`, `"main-ci / continuous / ` + shaB + `"`} {
+		t.Setenv("RESPONSE", fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"path":".github/workflows/main-ci.yml","id":44,"run_attempt":1,"event":"workflow_dispatch","head_branch":"trunk","head_sha":"%s","display_title":%s,"name":"main-ci","created_at":"2026-01-01T00:00:00Z","status":"completed","conclusion":"failure"}]}`, shaB, title))
+		runs, err := gh.ListWorkflowRuns(ctx, mainCIWorkflowFile, RunListOptions{})
+		if title == `"main-ci / continuous / `+shaB+`"` {
+			if err != nil || len(runs) != 1 || !rawToWorkflowRun(runs[0]).Authoritative {
+				t.Fatal("valid dispatch rejected", err)
+			}
+		} else if err == nil {
+			t.Fatalf("accepted malformed dispatch %s", title)
+		}
+	}
 	for _, files := range []struct {
 		items string
 		docs  bool
@@ -293,5 +327,46 @@ func TestMissingRegistrationRequiresReadableTime(t *testing.T) {
 		if got.State != tc.want || got.RecoveryKey != tc.key {
 			t.Fatalf("%+v: %+v", tc, got)
 		}
+	}
+}
+
+func TestCheckpointBeforeAndAfterNextPush(t *testing.T) {
+	useProfile(t)
+	ctx := context.Background()
+	now := time.Now()
+	t.Setenv("GITHUB_EVENT_NAME", "merge_group")
+	t.Setenv("CI_GROUP_BASE", shaC)
+	t.Setenv("CI_MAIN_RECOVERY", "")
+	old := rawWorkflowRun{ID: 10, RunAttempt: 1, HeadBranch: "trunk", Event: "push", HeadSHA: shaA, Status: "completed", Conclusion: "success", CreatedAt: now.Add(-time.Hour)}
+	tip := rawWorkflowRun{ID: 12, RunAttempt: 1, HeadBranch: "trunk", Event: "push", HeadSHA: shaC, Status: "queued", CreatedAt: now}
+	for _, tc := range []struct {
+		name, conclusion string
+		tied, allow      bool
+	}{
+		{"new receipt", "success", false, true},
+		{"cancelled", conclusionCanceled, false, false},
+		{"ambiguous", "success", true, false},
+		{"failed", "failure", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			latest := old
+			latest.ID, latest.Conclusion = 11, tc.conclusion
+			if !tc.tied {
+				latest.CreatedAt = now.Add(-time.Minute)
+			}
+			gh := &fakeGH{refs: map[string]string{"trunk": shaC, "ci/green": shaA},
+				compares: map[string]CompareResult{shaA + "..." + shaC: {Status: "ahead", Commits: []string{shaC}, TotalCommits: 1}},
+				runs:     []rawWorkflowRun{tip, latest, old}, jobsByRun: map[int64][]rawJob{10: allSuccessJobs("success"), 11: allSuccessJobs("success")}}
+			health := executeHealth(ctx, gh, now, 0)
+			exact, err := executeExactRelease(ctx, gh, shaA)
+			if err != nil || (health.State == HealthPending) != tc.allow || allowGroup(ctx, health) != tc.allow || exact.Qualified != tc.allow {
+				t.Fatalf("pending=%+v exact=%+v err=%v", health, exact, err)
+			}
+			gh.refs["trunk"] = shaA
+			gh.runs = gh.runs[1:]
+			if (executeHealth(ctx, gh, now, 0).State == HealthGreen) != tc.allow {
+				t.Fatal("same checkpoint changed verdict after push")
+			}
+		})
 	}
 }

@@ -798,7 +798,7 @@ case "${TEST_ADAPTER_MODE:?}" in
     if [[ "$endpoint" == *"&page=1" ]]; then
       printf 'HTTP/2 200\r\nlink: <https://api.github.com/x?page=2>; rel="next"\r\n\r\n{"total_count":2,"workflow_runs":[{"run_attempt":1,"path":".github/workflows/main-ci.yml","id":200,"display_title":"main-ci / diagnostic / feat","head_sha":"%s","head_branch":"feat","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-10T00:00:00Z"}]}' "` + shaX + `"
     else
-      printf 'HTTP/2 200\r\n\r\n{"total_count":2,"workflow_runs":[{"run_attempt":1,"path":".github/workflows/main-ci.yml","id":150,"display_title":"main-ci / release-verify / %s","head_sha":"%s","head_branch":"main","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-09T00:00:00Z"}]}' "` + shaB + `" "` + shaC + `"
+      printf 'HTTP/2 200\r\n\r\n{"total_count":2,"workflow_runs":[{"run_attempt":1,"path":".github/workflows/main-ci.yml","id":150,"display_title":"main-ci / continuous / %s","head_sha":"%s","head_branch":"main","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-12-09T00:00:00Z"}]}' "` + shaC + `" "` + shaC + `"
     fi
     ;;
   cap)
@@ -1459,8 +1459,8 @@ func TestRetryHistoryWalkStopsAtInterveningHealthyRecovery(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 
 	// Active attempt 3 has a completed healthy full-lane attempt 2; attempt 1 is
-	// unavailable/missing. Walking backward MUST stop at attempt 2 and return
-	// pending/0 rather than failing on superseded attempt 1.
+	// unavailable. Stop walking at attempt 2, but hold admission while
+	// the selected checkpoint attempt itself is being retried.
 	gh := &fakeGH{
 		refs: map[string]string{
 			"main":     shaB,
@@ -1481,8 +1481,8 @@ func TestRetryHistoryWalkStopsAtInterveningHealthyRecovery(t *testing.T) {
 	}
 
 	rep := executeHealth(context.Background(), gh, t0.Add(20*time.Minute), DefaultRegistrationGrace)
-	if rep.State != HealthPending || rep.AuthoritativeRunID != 200 {
-		t.Fatalf("history walk must stop at healthy recovery attempt 2 and return pending, got %+v", rep)
+	if rep.State != HealthUnknown || rep.AuthoritativeRunID != 200 || !strings.Contains(rep.Reason, "receipt") {
+		t.Fatalf("expected a hold on attempt 3 after reaching recovery at attempt 2, got %+v", rep)
 	}
 }
 
@@ -1892,7 +1892,7 @@ func TestSuccessfulPartialRetryCannotSupplyCurrentReceipt(t *testing.T) {
 	// Fresh full retry of run 11 (attempt 2) following an initial recovery of
 	// an untimed initial failure (run 10 attempt 1, and also while run 10 is
 	// actively retrying at attempt 2) MUST retain run 11 attempt 1 so health
-	// stays green/pending instead of regressing to red.
+	// avoids a stale red result. An active retry at the checkpoint holds until confirmed.
 	ghUntimedComp := &fakeGH{
 		refs: map[string]string{"main": shaB, "ci/green": shaB},
 		runs: []rawWorkflowRun{
@@ -1915,7 +1915,7 @@ func TestSuccessfulPartialRetryCannotSupplyCurrentReceipt(t *testing.T) {
 	// Same scenario while run 10 is actively retrying at attempt 2 -> pending (not red).
 	ghUntimedComp.runs[1] = rawWorkflowRun{ID: 10, RunAttempt: 2, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "in_progress", CreatedAt: t0, RunStartedAt: t0.Add(12 * time.Minute)}
 	ghUntimedComp.attempts[runAttemptKey{runID: 10, attempt: 1}] = rawWorkflowRun{ID: 10, RunAttempt: 1, DisplayTitle: "main-ci / continuous / " + shaB, HeadSHA: shaB, HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", CreatedAt: t0}
-	if repPend := executeHealth(context.Background(), ghUntimedComp, t0.Add(15*time.Minute), DefaultRegistrationGrace); repPend.State != HealthPending {
-		t.Fatalf("fresh full retry of run 11 must stay pending while untimed run 10 is actively retrying, got %+v", repPend)
+	if repPend := executeHealth(context.Background(), ghUntimedComp, t0.Add(15*time.Minute), DefaultRegistrationGrace); repPend.State != HealthUnknown {
+		t.Fatalf("run 11 cannot supply a receipt for the later retry of run 10, got %+v", repPend)
 	}
 }

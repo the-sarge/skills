@@ -99,6 +99,16 @@ type rawJob struct {
 	StartedAt  time.Time `json:"started_at"`
 }
 
+func validateManagedIdentity(r rawWorkflowRun) error {
+	if r.HeadBranch != defaultBranch {
+		return nil
+	}
+	if (r.Event != "push" && r.Event != "workflow_dispatch") || r.DisplayTitle != "main-ci / continuous / "+r.HeadSHA {
+		return errors.New("unrecognized default-branch main-ci run")
+	}
+	return nil
+}
+
 // parseRunTitle extracts execution mode and target SHA from main-ci.yml's
 // run-name convention while strictly requiring exact HeadBranch == defaultBranch and
 // matching GitHub event so unmerged branches, case-variant refs, or malformed
@@ -199,6 +209,19 @@ func minLaneStartedAt(jobByName map[string]rawJob) (time.Time, bool) {
 	return minStart, !minStart.IsZero()
 }
 
+// Job conclusions can lag mandatory steps while the runner performs cleanup.
+func (j rawJob) failed() bool {
+	if isFailureConclusion(j.Conclusion) {
+		return true
+	}
+	for _, s := range j.Steps {
+		if isFailureConclusion(s.Conclusion) {
+			return true
+		}
+	}
+	return false
+}
+
 // hydrateRun populates ExecutedMatrix, MatrixAllSucceeded, AnyLaneFailed,
 // ReportStatusConclusion, and MinLaneStartedAt from the exact attempt's jobs
 // without mutating the genuine workflow RunStartedAt timestamp.
@@ -224,11 +247,11 @@ func hydrateRun(ctx context.Context, gh GitHubClient, raw rawWorkflowRun) (Workf
 	allSuccess := true
 	anyFailed := false
 	for _, j := range jobs {
-		if strings.HasPrefix(normalizeJobName(j.Name), "main-") && isFailureConclusion(j.Conclusion) {
+		if strings.HasPrefix(normalizeJobName(j.Name), "main-") && j.failed() {
 			anyFailed = true
 		}
 	}
-	if cls, ok := jobByName["classify"]; ok && isFailureConclusion(cls.Conclusion) {
+	if cls, ok := jobByName["classify"]; ok && cls.failed() {
 		anyFailed = true
 	}
 	for _, lane := range ValidationLanes {
@@ -249,7 +272,7 @@ func hydrateRun(ctx context.Context, gh GitHubClient, raw rawWorkflowRun) (Workf
 		}
 	}
 	run.ExecutedMatrix = allPresent && !anySkipped
-	run.MatrixAllSucceeded = allPresent && allSuccess
+	run.MatrixAllSucceeded = allPresent && allSuccess && !anyFailed
 	// A copied lane from a prior attempt cannot qualify this attempt.
 	if raw.Path != "" && run.MatrixAllSucceeded {
 		if err := checkLanes(raw, jobs); err != nil || !jobByName["report-status"].successFor(raw) {
@@ -258,7 +281,7 @@ func hydrateRun(ctx context.Context, gh GitHubClient, raw rawWorkflowRun) (Workf
 	}
 	run.AnyLaneFailed = anyFailed
 	if rep, ok := jobByName["report-status"]; ok {
-		if isActiveStatus(raw.Status) && isFailureConclusion(rep.Conclusion) {
+		if isActiveStatus(raw.Status) && rep.failed() {
 			return WorkflowRun{}, errors.New("active attempt has a failed reporter")
 		}
 		run.ReportStatusConclusion = rep.Conclusion
@@ -573,7 +596,7 @@ func (g *ghCLI) ListWorkflowRuns(ctx context.Context, workflowFile string, opts 
 			return nil, errors.New("incomplete workflow list")
 		}
 		total = *resp.Total
-		for i, r := range resp.WorkflowRuns {
+		for _, r := range resp.WorkflowRuns {
 			if r.ID <= 0 || seen[r.ID] || r.RunAttempt < 1 || !hex40Pattern.MatchString(r.HeadSHA) || (opts.HeadSHA != "" && r.HeadSHA != opts.HeadSHA) || r.CreatedAt.IsZero() || r.Event == "" || r.HeadBranch == "" ||
 				(!isActiveStatus(r.Status) && (r.Status != "completed" || r.Conclusion == "")) {
 				return nil, errors.New("incomplete or inconsistent workflow record")
@@ -582,9 +605,10 @@ func (g *ghCLI) ListWorkflowRuns(ctx context.Context, workflowFile string, opts 
 			if r.Path != ".github/workflows/"+workflowFile {
 				return nil, errors.New("workflow identity mismatch")
 			}
-			// Managed release receipts come only from verify-ci.yml via --run.
-			if _, rel, _ := parseRunTitle(r); rel {
-				resp.WorkflowRuns[i].Event = "excluded"
+			// Generated diagnostics run in verify-ci.yml. A dispatch on this
+			// branch with an unknown identity must never disappear as unrelated.
+			if err := validateManagedIdentity(r); err != nil {
+				return nil, err
 			}
 		}
 		all = append(all, resp.WorkflowRuns...)
@@ -621,7 +645,10 @@ func (g *ghCLI) GetWorkflowRunAttempt(ctx context.Context, runID int64, attempt 
 	if err := json.Unmarshal(body, &run); err != nil {
 		return rawWorkflowRun{}, fmt.Errorf("decode workflow run %d attempt %d: %w", runID, attempt, err)
 	}
-	return run, nil
+	if run.Path != ".github/workflows/"+mainCIWorkflowFile || run.ID != runID || run.RunAttempt != attempt || !hex40Pattern.MatchString(run.HeadSHA) {
+		return rawWorkflowRun{}, errors.New("inconsistent main-ci attempt")
+	}
+	return run, validateManagedIdentity(run)
 }
 
 func (g *ghCLI) ListRunJobs(ctx context.Context, runID int64, attempt int) ([]rawJob, error) {

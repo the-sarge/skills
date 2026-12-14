@@ -4,6 +4,8 @@
 # unknown, blank/valid --exact, and jq-free build/mktemp error paths using a
 # stubbed gh binary (no network access).
 set -euo pipefail
+# Keep the host runner's Actions identity out of the simulated repository.
+export GITHUB_ACTIONS=true GITHUB_REPOSITORY=example/project
 
 repo_root="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/main-ci-health-test.XXXXXX")"
@@ -156,6 +158,9 @@ if [[ "$(printf '%s' "$red_inc_out" | jq -r '.incident.number')" != "999" ]]; th
   exit 1
 fi
 
+GITHUB_REPOSITORY=example/other run_case green 2 unknown --guard >/dev/null
+GITHUB_REPOSITORY=example/other run_case green 2 "" --exact aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/dev/null
+GITHUB_ACTIONS=false GITHUB_REPOSITORY=example/other run_case green 0 green >/dev/null
 run_case unknown 2 unknown >/dev/null
 run_case green 0 "" --exact aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/dev/null
 run_case red-run 1 "" --exact bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb >/dev/null
