@@ -8,7 +8,7 @@ description: >-
 
 Drive an existing PR through the review phase of the shared [review-loop protocol](../_shared/REVIEW-LOOP.md). The current agent owns judgment and edits; RAS supplies review and verification evidence.
 
-This skill stops when the shared bounded review algorithm finishes against the declared evidence plan and review-round budget. It does not merge the PR, run final certification or hosted CI, update trackers, append the development journal, or perform release cleanup.
+This skill stops when the shared bounded review algorithm finishes against the [evidence due through review](../_shared/REVIEW-LOOP.md#validation-timing) and review-round budget. It does not merge the PR, run final certification or hosted CI, update trackers, append the development journal, or perform release cleanup.
 
 ## Before running
 
@@ -24,8 +24,8 @@ This skill stops when the shared bounded review algorithm finishes against the d
 1. Follow `ras-review` to run each review requested by the shared [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm), passing the accepted work contract through `--prompt-file` as its guidance requires.
 2. Inspect the cited code and apply the baseline's finding-disposition policy to every substantive item.
 3. If any item is `stop-for-decision`, preserve the branch, report the evidence and required choice, and stop before editing.
-4. If there are no `fix-now` items, report `defer` and `reject` items, apply the baseline's low/nit policy, and finish against the declared evidence plan.
-5. For each `fix-now` item, follow the baseline's semantic finding-family and contract-closure policies, implement the smallest complete in-bound fix, and run the accepted evidence plan.
+4. If there are no `fix-now` items, report `defer` and `reject` items, apply the baseline's low/nit policy, complete the checks due through review and report what remains for later stages.
+5. For each `fix-now` item, follow the baseline's semantic finding-family and contract-closure policies, implement the smallest complete in-bound fix, and run focused regressions plus any other checks due for that fix before verification.
 6. Run `git diff --check`, commit and push the fixes, and confirm `git rev-parse HEAD` equals the live PR head.
 7. Follow `ras-verify` with the prior review run ID and exact 40-character pushed head, then disposition its output through the shared algorithm.
 8. Continue, replace the review, or stop exactly as the shared algorithm and approach-stop policy require; do not create local loop rules.

@@ -60,6 +60,8 @@ Work inside the briefing's supported input domain and non-goals; a claim the con
 
 ## Rules for every reviewer
 
+Assess the supplied validation evidence against the pinned candidate. Report gaps and concrete counterexamples from the code. Leave execution of tests and checks to the implementing agent, even when the quoted plan lists commands.
+
 Every reviewer reads the repository only at the candidate SHA (`git show <sha>:<path>`, `git grep -n <term> <sha>`), never the working tree, makes no edits, and reports each finding as:
 
 1. **Counterexample or violation:** the concrete input, state sequence, or quoted rule, and the wrong outcome.

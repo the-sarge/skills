@@ -33,6 +33,7 @@ Their briefs live in [BRIEFS.md](BRIEFS.md). This skill prepares the candidate, 
 Issue all four subagent calls together and wait for every one. Where the harness caps concurrent subagents below four, start the rest as slots free, each in a fresh context with the same inputs. Each prompt carries:
 
 - the pinned SHAs, the diff command, and the commit list;
+- the [validation evidence](../_shared/REVIEW-LOOP.md#validation-ownership) for those revisions, including the lint results from step 2;
 - the reviewer's own brief from [BRIEFS.md](BRIEFS.md);
 - the [rules for every reviewer](BRIEFS.md#rules-for-every-reviewer).
 
