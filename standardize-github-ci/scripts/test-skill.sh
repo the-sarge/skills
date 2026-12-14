@@ -2020,6 +2020,222 @@ reject_retired_wording \
   -e 'repeat every review, certification' -e 'repeat review, local certification' \
   -e 'repeat every gate required by the repository protocol'
 
+# --- post-merge CI health signal (opt-in)
+# A non-required default-branch push workflow calling purpose-named targets conforms
+# under both the direct standard and the merge-queue variant; wrong, multi-branch,
+# or unfiltered branch pushes deviate with WF-PUSH-BRANCH when checkable without
+# guessing an unknown offline default branch.
+write_main_ci_wf() { # dest_dir push_block
+  local dir="$1" push_block="$2"
+  cat > "$dir/.github/workflows/main-ci.yml" <<YAML
+name: main-ci
+on:
+$push_block
+  workflow_dispatch:
+concurrency:
+  group: main-ci-authoritative
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  main-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: task main-race
+YAML
+  git -C "$dir" add .github/workflows/main-ci.yml
+  git -C "$dir" commit -qm main-ci
+}
+
+set_origin_head_main() { # repo_dir
+  local dir="$1" head_sha
+  head_sha="$(git -C "$dir" rev-parse HEAD)"
+  git -C "$dir" update-ref refs/remotes/origin/main "$head_sha"
+  git -C "$dir" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+}
+
+postmerge="$tmp/postmerge-main-ci"
+make_conformant_repo "$postmerge"
+set_origin_head_main "$postmerge"
+write_main_ci_wf "$postmerge" '  push:
+    branches:
+      - main'
+run_audit "$postmerge"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant (direct):
+$out"
+printf '%s\n' "$out" | grep -Fq 'manual check: confirm `main-ci.yml` (`push.branches: [main]`)' \
+  || fail "audit: single-branch post-merge workflow must report manual declaration/purpose check (direct):
+$out"
+
+postmerge_mq="$tmp/postmerge-main-ci-variant"
+make_variant_repo "$postmerge_mq" "$filled_wf" "$filled_policy"
+set_origin_head_main "$postmerge_mq"
+write_main_ci_wf "$postmerge_mq" '  push:
+    branches:
+      - main'
+run_audit "$postmerge_mq"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant (merge-queue variant):
+$out"
+
+for mode in direct variant; do
+  bad_branch="$tmp/postmerge-wrong-branch-$mode"
+  if test "$mode" = direct; then
+    make_conformant_repo "$bad_branch"
+  else
+    make_variant_repo "$bad_branch" "$filled_wf" "$filled_policy"
+  fi
+  set_origin_head_main "$bad_branch"
+  write_main_ci_wf "$bad_branch" '  push:
+    branches:
+      - develop'
+  run_audit "$bad_branch"; out="$audit_out"
+  test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+    || fail "audit: wrong single push branch [develop] must fail with WF-PUSH-BRANCH ($mode, rc=$audit_rc):
+$out"
+  # An ambient exported default_branch variable must never override origin/HEAD.
+  default_branch=develop run_audit "$bad_branch"; out="$audit_out"
+  test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+    || fail "audit: exported default_branch env var must not override origin/HEAD ($mode, rc=$audit_rc):
+$out"
+
+  multi_branch="$tmp/postmerge-multi-branch-$mode"
+  if test "$mode" = direct; then
+    make_conformant_repo "$multi_branch"
+  else
+    make_variant_repo "$multi_branch" "$filled_wf" "$filled_policy"
+  fi
+  set_origin_head_main "$multi_branch"
+  write_main_ci_wf "$multi_branch" '  push:
+    branches:
+      - main
+      - feature'
+  run_audit "$multi_branch"; out="$audit_out"
+  test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+    || fail "audit: multi-branch push [main, feature] must fail with WF-PUSH-BRANCH ($mode, rc=$audit_rc):
+$out"
+done
+
+unfiltered_push="$tmp/postmerge-unfiltered-push"
+make_conformant_repo "$unfiltered_push"
+write_main_ci_wf "$unfiltered_push" '  push:'
+run_audit "$unfiltered_push"; out="$audit_out"
+test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+  || fail "audit: unfiltered push trigger must fail with WF-PUSH-BRANCH (rc=$audit_rc):
+$out"
+
+offline_unknown_default="$tmp/postmerge-offline-unknown-default"
+make_conformant_repo "$offline_unknown_default"
+write_main_ci_wf "$offline_unknown_default" '  push:
+    branches:
+      - develop'
+run_audit "$offline_unknown_default"; out="$audit_out"
+test "$audit_rc" -eq 0 && printf '%s\n' "$out" | grep -Fq 'manual check: confirm `main-ci.yml` (`push.branches: [develop]`)' \
+  || fail "audit: offline single-branch push without authoritative default branch must not guess main and must emit manual check (rc=$audit_rc):
+$out"
+
+# Filter-pattern metacharacters (+, leading !) must be rejected even when
+# matching origin/HEAD, while non-leading ! (literal main!) stays accepted.
+for bad_pat in 'main+' 'mai+n' 'release/v1+' '!main'; do
+  pat_repo="$tmp/postmerge-pattern-$(printf '%s' "$bad_pat" | tr '/+!' '___')"
+  make_conformant_repo "$pat_repo"
+  write_main_ci_wf "$pat_repo" "  push:
+    branches:
+      - '$bad_pat'"
+  run_audit "$pat_repo"; out="$audit_out"
+  test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+    || fail "audit: filter pattern '$bad_pat' must fail with WF-PUSH-BRANCH offline (rc=$audit_rc):
+$out"
+done
+
+match_plus="$tmp/postmerge-matching-plus"
+make_conformant_repo "$match_plus"
+plus_head="$(git -C "$match_plus" rev-parse HEAD)"
+git -C "$match_plus" update-ref refs/remotes/origin/release/v1+ "$plus_head"
+git -C "$match_plus" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/release/v1+
+write_main_ci_wf "$match_plus" "  push:
+    branches:
+      - 'release/v1+'"
+run_audit "$match_plus"; out="$audit_out"
+test "$audit_rc" -eq 3 && printf '%s\n' "$out" | grep -Fq '`WF-PUSH-BRANCH`' \
+  || fail "audit: filter pattern 'release/v1+' must fail with WF-PUSH-BRANCH even when matching origin/HEAD (rc=$audit_rc):
+$out"
+
+literal_bang="$tmp/postmerge-literal-bang"
+make_conformant_repo "$literal_bang"
+write_main_ci_wf "$literal_bang" "  push:
+    branches:
+      - 'main!'"
+run_audit "$literal_bang"; out="$audit_out"
+test "$audit_rc" -eq 0 && printf '%s\n' "$out" | grep -Fq 'manual check: confirm `main-ci.yml` (`push.branches: [main!]`)' \
+  || fail "audit: literal branch 'main!' without authoritative default must pass with manual check (rc=$audit_rc):
+$out"
+bang_head="$(git -C "$literal_bang" rev-parse HEAD)"
+git -C "$literal_bang" update-ref 'refs/remotes/origin/main!' "$bang_head"
+git -C "$literal_bang" symbolic-ref refs/remotes/origin/HEAD 'refs/remotes/origin/main!'
+run_audit "$literal_bang"; out="$audit_out"
+test "$audit_rc" -eq 0 && printf '%s\n' "$out" | grep -Fq 'manual check: confirm `main-ci.yml` (`push.branches: [main!]`)' \
+  || fail "audit: literal branch 'main!' matching origin/HEAD must pass with manual check (rc=$audit_rc):
+$out"
+
+require_loop_rule 'any declared post-merge CI health query, verified base ref, and automated-incident OmniFocus exclusion'
+require_loop_rule 'check it per [post-merge CI health](#post-merge-ci-health-opt-in), then merge that exact head'
+require_loop_rule 'honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in)'
+require_loop_rule 'check any declared [post-merge CI health](#post-merge-ci-health-opt-in), and merge with `gh pr merge --squash --match-head-commit <head>`'
+require_loop_rule '### Post-merge CI health (opt-in)'
+require_loop_rule 'this contract applies independently of merge mode. Repositories that declare no post-merge CI health query skip it with no behavior change.'
+require_loop_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
+require_loop_rule 'Only a targeted fix-forward or revert PR resolving that failure (or an explicit operator override) may land while health is `red` or `unknown`.'
+require_loop_rule 'run the health query immediately before merging, keeping existing serialized merge turns and exact-head recertification rules unchanged.'
+require_loop_rule 'never introduce serialized local certification or recertification merely because another queued change landed first'
+require_loop_rule 'queue-mode integration owns enforcing red-trunk behavior and recovery for already-enqueued entries'
+require_loop_rule 'discover any repository-declared verified base ref from repository documentation or documented health query output, and resolve its revision when available; never invent a fallback ref'
+require_loop_rule 'omit those automated incident issues from OmniFocus mirroring (both orchestrated and standalone); ordinary follow-up issues created from them retain normal OmniFocus updates.'
+rg -Fq 'They may use `schedule`, `push: tags`, `workflow_dispatch`, or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`.' "$policy" \
+  || fail 'ci-policy.md: must permit default-branch push strictly for repository-declared post-merge validation'
+rg -Fq 'the audit reports `WF-PUSH-BRANCH`' "$policy" \
+  || fail 'ci-policy.md: must document WF-PUSH-BRANCH and its manual verification boundaries'
+rg -Fq 'check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in); `gh pr merge --squash --match-head-commit <head>`' "$policy" \
+  || fail 'ci-policy.md: authoritative direct path must check declared post-merge CI health before gh pr merge'
+rg -Fq 'check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) before admission; then admit the certified head with `mq enqueue`' "$policy" \
+  || fail 'ci-policy.md: authoritative queue path must check declared post-merge CI health before mq enqueue'
+rg -Fq 'or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`' "$migration" \
+  || fail 'migration.md: must permit default-branch push strictly for repository-declared post-merge validation'
+rg -Fq 'When `mq mode` (§9) reads `direct` or `direct variant`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`.' "$migration" \
+  || fail 'migration.md: direct merge step must check declared post-merge CI health before gh pr merge'
+rg -Fq 'then merge the policy activation PR, which renames `.github/merge-queue.pending.json` to `.github/merge-queue.json`.' "$migration" \
+  || fail 'migration.md: Forward activation merge must check declared post-merge CI health'
+rg -Fq 'then admit the canary PR with `mq enqueue` and follow it with `mq wait` to `merged`.' "$migration" \
+  || fail 'migration.md: Forward/reactivation canary admission must check declared post-merge CI health'
+rg -Fq 'Check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in) (holding on `red` or `unknown` unless a targeted recovery or explicit operator override applies). The coordinator admits the policy PR as the sole entry with `mq enqueue`, and follows it with `mq wait`.' "$migration" \
+  || fail 'migration.md: Policy change admission must check declared post-merge CI health'
+slice_skill="$repo_root/implement-architecture-slice/SKILL.md"
+rg -Fq 'explicitly selects a discovered verified base revision during a `red` or `unknown` post-merge CI health hold' "$slice_skill" \
+  || fail 'implement-architecture-slice/SKILL.md: must honor explicitly selected verified base revision for eligible fresh work during a hold'
+rg -Fq 'default-branch push for repository-declared post-merge validation' "$repo_root/standardize-github-ci/scripts/audit-ci.sh" \
+  || fail 'audit-ci.sh: WF-PR-TRIGGER remediation must mention default-branch push for repository-declared post-merge validation'
+orchestrate_skill="$repo_root/orchestrate-architecture-program/SKILL.md"
+orchestrate_workers="$repo_root/orchestrate-architecture-program/WORKERS.md"
+rg -Fq '[post-merge CI health](../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in)' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: must link post-merge CI health'
+rg -Fq 'and in direct mode serialize merge turns' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: merge-turn serialization must be scoped to direct mode'
+rg -Fq 'scoped narrowly to automatically managed CI incident issues' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: OmniFocus exclusion must be narrowly scoped to automated CI incident issues'
+rg -Fq 'keep merged status separate from post-merge verification and claim full post-merge verification complete only when the query returns `green` with evidence covering the program'\''s final merged commit' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: completion must require green covering final commit and keep merged status separate'
+rg -Fq 'report `pending` as awaiting validation of that commit, `red` as failed, and `unknown` as indeterminate, including the health output, linked incident if present, and recovery direction.' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: completion must distinguish pending, red, and unknown reporting rules with incident evidence and recovery direction'
+rg -Fq 'any declared post-merge CI health query and discovered verified base ref with its resolved revision' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate health query and discovered verified base ref with resolved revision'
+rg -Fq 'obtain its turn for direct-mode merges and for journal and shared status mutation (in both modes)' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: merge-turn prerequisite must be scoped to direct mode while preserving journal/status serialization in both modes'
+rg -Fq 'plus the pre-merge post-merge-CI health verdict, covered/verified revision, and linked incident when declared' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: completion receipt must tie health verdict to covered/verified revision and linked incident'
+rg -Fq 'any declared automated-incident OmniFocus exclusion' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate narrow OmniFocus exclusion'
+
 # New test sections belong above this line, under their own `# ---` marker;
 # nothing may follow `completed=1` but the success line.
 completed=1
