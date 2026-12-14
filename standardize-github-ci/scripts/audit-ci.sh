@@ -442,6 +442,7 @@ fi
 printf '## Other workflows\n\n'
 other_count=0
 release_workflow_count=0
+other_single_branch_pushes=""
 if test -d "$workflow_dir"; then
   while IFS= read -r wf_path; do
     test -n "$wf_path" || continue
@@ -461,6 +462,41 @@ if test -d "$workflow_dir"; then
     if printf '%s' "$owf" | jq -e '.on | if type=="string" then (.=="pull_request" or .=="pull_request_target") elif type=="array" then (index("pull_request")!=null or index("pull_request_target")!=null) elif type=="object" then (has("pull_request") or has("pull_request_target")) else false end' >/dev/null 2>&1; then
       deviate WF-PR-TRIGGER "$rel: only ci.yml may use pull_request or pull_request_target; move this workflow to schedule, push tags, workflow_dispatch, or default-branch push for repository-declared post-merge validation"
     fi
+    # Non-required branch-push workflows are permitted only as push.branches targeting the single default branch
+    # for repository-declared post-merge validation. Tag-only pushes remain release workflows (WF-RELEASE-GATE).
+    push_kind="$(printf '%s' "$owf" | jq -r '
+      .on |
+      if type=="string" then
+        if .=="push" then "unfiltered" else "none" end
+      elif type=="array" then
+        if index("push")!=null then "unfiltered" else "none" end
+      elif type=="object" and has("push") then
+        if (.push|type)!="object" then "unfiltered"
+        elif (.push | (has("tags") or has("tags-ignore")) and (has("branches")|not) and (has("branches-ignore")|not)) then "tag-only"
+        elif (.push | has("branches-ignore")) then "branches-ignore"
+        elif (.push | (has("branches")|not)) then "unfiltered"
+        elif (.push.branches|type)!="array" or (.push.branches|length)!=1 or (.push.branches[0]|type)!="string" or (.push.branches[0]=="") then "non-single"
+        elif (.push.branches[0] | test("[*?\\[!\\\\\\t\\r\\n]")) then "glob"
+        else "single:" + .push.branches[0]
+        end
+      else "none"
+      end' 2>/dev/null || printf 'none')"
+    case "$push_kind" in
+      none | tag-only) ;;
+      unfiltered | branches-ignore | non-single | glob)
+        deviate WF-PUSH-BRANCH "$rel: non-required branch-push workflow must restrict push.branches to a single literal default branch for repository-declared post-merge validation (found $push_kind)"
+        ;;
+      single:*)
+        push_branch="${push_kind#single:}"
+        printf -- '  - manual check: confirm `%s` (`push.branches: [%s]`) is repository-declared post-merge validation on the default branch\n' "$base_name" "$push_branch"
+        if test -z "$other_single_branch_pushes"; then
+          other_single_branch_pushes="$(printf '%s\t%s' "$rel" "$push_branch")"
+        else
+          other_single_branch_pushes="$other_single_branch_pushes
+$(printf '%s\t%s' "$rel" "$push_branch")"
+        fi
+        ;;
+    esac
     # `task ci` / `task ci-<lane>` are the PR merge gate: they classify against a PR merge base (absent on a tag or
     # schedule) and are deliberately the fast path. A non-required workflow must call a purpose-named target instead
     # (for example `task release-gate` or `task nightly`) so it does not silently inherit the narrower gate.
@@ -702,6 +738,24 @@ if test "$rules_configured" -eq 1; then
   esac
 fi
 printf '\n'
+
+if test -n "$other_single_branch_pushes"; then
+  authoritative_default_branch="${default_branch:-}"
+  if test -z "$authoritative_default_branch"; then
+    origin_head="$(git -C "$repo_root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    case "$origin_head" in
+      origin/?*) authoritative_default_branch="${origin_head#origin/}" ;;
+    esac
+  fi
+  if test -n "$authoritative_default_branch"; then
+    while IFS=$'\t' read -r push_rel push_branch; do
+      test -n "$push_rel" || continue
+      if test "$push_branch" != "$authoritative_default_branch"; then
+        deviate WF-PUSH-BRANCH "$push_rel: push.branches targets \`$push_branch\`, not the default branch \`$authoritative_default_branch\`; non-required branch-push workflows are permitted only on the default branch for repository-declared post-merge validation"
+      fi
+    done <<< "$other_single_branch_pushes"
+  fi
+fi
 
 # --- deviations
 printf '## Deviations\n\n'
