@@ -21,6 +21,7 @@ Use `ras verify` when the user wants RAS to check whether a changed PR head or l
 5. For consideration verification, do not pass `--head`; RAS uses stored source metadata and document fingerprints.
 6. Check `.ras/config.yaml`, then `~/.config/ras/config.yaml` if verifier agent, model profile, or source identity behavior matters.
 7. When verification belongs to an engineering review loop, recover the source review's accepted contract and findings required by the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing). Verification is scoped to those accepted findings; it is not a fresh review.
+8. For PR verification, apply [validation ownership](../_shared/REVIEW-LOOP.md#validation-ownership) to the fixes. Record relevant check results against the pushed revision. Verifiers inherit the source review's operator prompt, including its original evidence. Keep updated results with the fix record and never credit an earlier run to a changed head.
 
 ## Run Pattern
 

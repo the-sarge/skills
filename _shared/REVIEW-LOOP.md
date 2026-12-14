@@ -46,9 +46,18 @@ Brief every review of an engineering contract with:
 - Material artifact classes.
 - Contract ceilings and non-goals, including named regressions that discharge a criterion.
 - The terminating evidence plan and its mutation, operational, platform, and review-round budgets.
+- The [validation evidence and reviewer instructions](#validation-ownership) for this candidate.
 - Whether the review is initial or replacement, plus settled findings and their linked run IDs and head SHAs.
 
 Ask for contract-relevant behavioral failures inside the declared representation domain. Do not generically request alternate syntax spellings, concrete mutants, repeated hosted runs, platform cross-products, or recursive validation of verification aids unless the accepted contract owns and budgets that evidence.
+
+### Validation ownership
+
+The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial and replacement review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Keep the required checks and their timing unchanged.
+
+Preflight reviewers inspect the pinned diff and supplied evidence read-only. For every initial and replacement RAS review, put the following instructions in the operator prompt outside the quoted contract. Keep them in the source prompt because `ras verify` reuses it.
+
+> During review and verification, the implementing agent owns the validation commands in the plan. Assess the evidence against the revision it covers. Leave routine checks to that agent, including checks still running or scheduled for a later stage. Independently trace suspected defects, construct counterexamples and run focused tests as needed. Run a full package suite, stress gate or repository-wide check only when a specific suspected defect requires it and narrower evidence cannot resolve it. Explain why and stay within the approved evidence budget.
 
 ## Automated-fixer safety policy
 
