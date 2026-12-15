@@ -277,15 +277,13 @@ now() {
   printf '%s\n' "$v"
 }
 
-mq_lock_mkdir() { # <dir> — exclusive directory creation (prefer GNU mkdir; O_CREAT|O_EXCL guard fallback)
-  if command -v gnumkdir >/dev/null 2>&1; then
-    gnumkdir "$1" 2>/dev/null
-    return $?
-  fi
-  # When gnumkdir is absent, guard against Ubuntu 26.04 uutils mkdir false-success races
-  # (uutils/coreutils#13970) using Bash's kernel O_CREAT|O_EXCL noclobber file creation.
+mq_lock_mkdir() { # <dir>
+  local creator=mkdir
+  if command -v gnumkdir >/dev/null 2>&1; then creator=gnumkdir; fi
+  # PATH can differ between contenders. Both creators must take the same
+  # exclusive guard before a uutils mkdir can report false success.
   (set -C; printf '%s\n' "$$" >"${1}.excl") 2>/dev/null || return 1
-  if [ -e "$1" ] || ! mkdir "$1" 2>/dev/null || [ ! -d "$1" ]; then
+  if [ -e "$1" ] || ! "$creator" "$1" 2>/dev/null || [ ! -d "$1" ]; then
     rm -f "${1}.excl" 2>/dev/null || true
     return 1
   fi
@@ -432,6 +430,7 @@ mq_check_identity() { # <repo> <node-id> <command> <PR response>
     elif $cmd != "enqueue" then "ok"
     elif ($head.id | node_id | not) or ($head.nameWithOwner | repo_name | not) then "unknown"
     elif ($head.id == $id) != ($head.nameWithOwner | same_name) then "unknown"
+    elif $head.id != $id and (.errors | length > 0) then "unknown"
     elif $head.id != $id then "fork"
     else "ok" end' <<<"$4" 2>/dev/null) || verdict=unknown
   case $verdict in
@@ -448,10 +447,11 @@ mq_read_pr() { # <out-var> <repo> <pr> [<node-id> <command>] -> returns 0 on ok,
   printf -v "$_rp_out" '%s' ''
   gh_call _rp_body api graphql -f "query=$MQ_PR_QUERY" -f "owner=$_rp_owner" -f "name=$_rp_name" -F "number=$_rp_pr"
   [ "$MQ_ERR" = ok ] && mq_one_json "$_rp_body" || return 1
+  # Partial GraphQL data may already identify a different repository.
+  if [ -n "${4:-}" ]; then mq_check_identity "$2" "$4" "$5" "$_rp_body"; fi
   if jq -e 'type != "object" or (has("errors") and (.errors | length > 0)) or (.data.repository.pullRequest | type != "object")' >/dev/null 2>&1 <<<"$_rp_body"; then
     return 1
   fi
-  if [ -n "${4:-}" ]; then mq_check_identity "$2" "$4" "$5" "$_rp_body"; fi
   _rp_pr_json=$(jq -c '.data.repository.pullRequest' <<<"$_rp_body") || return 1
   printf -v "$_rp_out" '%s' "$_rp_pr_json"
 }
@@ -1275,6 +1275,7 @@ mq_pid_confirmed_dead() { # <pid>
 }
 
 mq_watch_lock_release() {
+  trap '' INT TERM
   local lock_dir mtx i j
   for ((j=${#_MQ_LOCK_DIRS[@]}-1; j>=0; j--)); do
     lock_dir=${_MQ_LOCK_DIRS[j]}
@@ -1298,8 +1299,14 @@ mq_watch_lock_acquire() { # <folded spelling or namespaced opaque ID> <pr> <head
   mtx="${lock_dir}.mtx"
   mkdir -p "$lock_parent" || die 2 "wait: cannot create watcher lock directory $lock_parent"
 
+  # Defer handled cancellation until the mutex is released and the PID lock
+  # is registered for EXIT cleanup, including during confirmed-dead recovery.
+  local pending_signal=0
+  trap 'pending_signal=130' INT
+  trap 'pending_signal=143' TERM
   # Serialize lock acquisition and confirmed-dead reclaim with a short-lived local mutex (C-009).
   while ! mq_lock_mkdir "$mtx"; do
+    if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
     mtx_tries=$((mtx_tries + 1))
     if [ "$mtx_tries" -ge 40 ]; then
       printf 'mq: wait: watcher lock mutex %s busy; escalate without starting a second watcher\n' "$mtx" >&2
@@ -1330,6 +1337,9 @@ mq_watch_lock_acquire() { # <folded spelling or namespaced opaque ID> <pr> <head
   fi
   _MQ_LOCK_DIRS+=("$lock_dir")
   mq_lock_rmdir "$mtx"
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
 }
 
 # Verify merged closure evidence (Refinement 3 + Corrections 1 & 4).

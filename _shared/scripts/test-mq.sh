@@ -15,6 +15,15 @@ t=$(mktemp -d "${TMPDIR:-/tmp}/test-mq.XXXXXX")
 completed=0
 cleanup() {
   local cleanup_rc=$?
+  # A setup error may arrive after the first watcher started but before its
+  # hold marker exists. Release every sandbox and join before removing it.
+  if [ "$completed" != 1 ]; then
+    local state
+    for state in "$t"/s/*/state; do
+      if [ -d "$state" ]; then : >"$state/release-wait-locked" || true; fi
+    done
+    wait || true
+  fi
   rm -rf "$t"
   if [ "$cleanup_rc" -eq 0 ] && [ "$completed" -ne 1 ]; then
     printf 'FAIL test-mq.sh exited prematurely before final verdict\n' >&2
@@ -741,9 +750,9 @@ start_watcher() { # <sandbox> <spelling> [infer]
   ) >"$SB_DIR/out" 2>"$SB_DIR/err" &
 }
 
-watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race|independent>
+watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race|renamed|independent>
   local a="$1-a" b="$1-b" watch_root="$t/$1" pa pb poll ra=0 rb=0 ready=0
-  local winner loser
+  local winner loser refusal='another watcher .*already active'
   start_watcher "$a" "$2"
   pa=$!
   if [ "$4" != race ]; then
@@ -781,6 +790,8 @@ watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race
     return
   fi
   if [ "$4" = independent ] && [ "$ra,$rb" = 11,11 ]; then
+    assert_calls "$a" mergeQueueEntry 1
+    assert_calls "$b" mergeQueueEntry 1
     ok "$1"
     return
   elif [ "$4" != independent ] && [ "$ra,$rb" = 11,20 ]; then
@@ -792,8 +803,9 @@ watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race
     return
   fi
   assert_calls "$winner" 'mergeQueueEntry' 1
-  if grep -Eq 'another watcher .*already active' "$t/s/$loser/err" &&
-     { [ ! -s "$t/s/$loser/calls.log" ] ||
+  if [ "$4" = race ]; then refusal="$refusal|watcher lock mutex .* busy"; fi
+  if grep -Eq "$refusal" "$t/s/$loser/err" &&
+     { { [ "$4" != renamed ] && [ ! -s "$t/s/$loser/calls.log" ]; } ||
        { [ "$4" != duplicate ] && grep -Eq '^gh api repos/[^/]+/[^/]+$' "$t/s/$loser/calls.log" &&
          [ "$(wc -l <"$t/s/$loser/calls.log")" -eq 1 ]; }; }; then
     ok "$1"
@@ -806,7 +818,7 @@ watch_pair wait_case o/r O/R duplicate
 watch_pair wait_alias_second o/r o/old alias
 watch_pair wait_alias_first o/old o/r alias
 watch_pair wait_alias_race o/old o/r race
-watch_pair wait_between_renames o/r o/new alias
+watch_pair wait_between_renames o/r o/new renamed
 watch_pair wait_distinct o/r other/r independent
 
 for cmd in wait enqueue; do
@@ -820,6 +832,14 @@ for cmd in wait enqueue; do
     run_mq -d "$(sc_dir "$n")" -e 'unreadable repository metadata' "$n" 20 '^$' -- "$cmd" 7 --head "$SHA_HEAD" "${args[@]}"
   done
 done
+
+sc_init wait_partial_identity
+sc_file wait_partial_identity repo.json "$repo_json"
+sc_file wait_partial_identity partial.json '{"data":{"repository":{"id":"R_2","nameWithOwner":"o/r","pullRequest":null}},"errors":[{"message":"not found"}]}'
+sc_call wait_partial_identity 'api repos/o/r' repo.json
+sc_call wait_partial_identity 'api graphql *mergeQueueEntry*number=7' partial.json
+run_mq -d "$(sc_dir wait_partial_identity)" -e 'repository identity' wait_partial_identity 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_partial_identity '^sleep ' 0
 
 # 4f. Queue removals (after observing live queue entry): failed_checks (10), manual withdrawal (16), head changed (12).
 sc_init wait_removed_10
@@ -1942,6 +1962,29 @@ else
 fi
 assert_calls concurrent_clock '^sleep 1$' 20
 
+# TERM during stale recovery must not strand the acquired mutex.
+sc_init wait_term
+rc=0
+run_sourced_mq wait_term "$(sc_dir wait_term)" '
+  dir="$XDG_STATE_HOME/mq-watch/$(mq_sha256_str o/r)/pr-7-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.lock"
+  mkdir -p "$dir"
+  echo 999999 >"$dir/pid"
+  cat() {
+    if [ "$1" = "$dir/pid" ] && [ ! -f "$MQ_TEST_STATE/interrupted" ]; then
+      : >"$MQ_TEST_STATE/interrupted"
+      kill -TERM "$$"
+    fi
+    command cat "$@"
+  }
+  cmd_wait 7 --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --repo o/r
+' || rc=$?
+if [ "$rc" = 143 ] && [ -f "$SB_STATE/interrupted" ] && [ ! -s "$SB_CALLS" ] &&
+   [ -z "$(find "$SB_HOME" -name '*.mtx*' -print)" ]; then
+  ok wait_term
+else
+  not_ok wait_term "exit=$rc $(find "$SB_HOME" -name '*.mtx*' -print)"
+fi
+
 # 10d. mq_lock_mkdir prefers gnumkdir across all 5 exclusive lock sites (acquire/release mtx, fresh lock, stale reclaim, clock lock).
 make_sandbox wait_prefers_gnumkdir_shim
 shim_bin="$SB_BIN"
@@ -1975,7 +2018,7 @@ rc=0
 ) >"$SB_DIR/out" 2>"$SB_DIR/err" || rc=$?
 rmtx_hits=$(grep -Ec '\.lock\.mtx$' "$gnumkdir_log" || true)
 rlock_hits=$(grep -Ec '\.lock$' "$gnumkdir_log" || true)
-if [ "$rc" -eq 0 ] && [ "$rmtx_hits" -eq 4 ] && [ "$rlock_hits" -eq 3 ]; then
+if [ "$rc" -eq 0 ] && [ "$rmtx_hits" -eq 4 ] && [ "$rlock_hits" -eq 2 ]; then
   ok wait_reclaim_prefers_gnumkdir_invoked
 else
   not_ok wait_reclaim_prefers_gnumkdir_invoked "rc=$rc mtx_hits=$rmtx_hits lock_hits=$rlock_hits log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
@@ -2009,6 +2052,25 @@ if [ "\${1:-}" = -p ]; then exec "$real_mkdir" "\$@"; fi
 exit 0
 EOF
 chmod +x "$uutils_bin/mkdir"
+# A GNU caller arrives while the fallback is inside a false-success mkdir.
+if run_sourced_mq mixed_lock "$readers_dir" "PATH=\"$uutils_bin\"; "'
+  mkdir() {
+    (
+      gnumkdir() { "'"$real_mkdir"'" "$@"; }
+      : >"$MQ_TEST_STATE/attempted"
+      if mq_lock_mkdir "$1"; then : >"$MQ_TEST_STATE/second-owner"; fi
+    )
+    command mkdir "$1"
+  }
+  mq_lock_mkdir "$MQ_TEST_STATE/shared"
+  mq_lock_rmdir "$MQ_TEST_STATE/shared"
+  [ -e "$MQ_TEST_STATE/attempted" ] && [ ! -e "$MQ_TEST_STATE/second-owner" ]
+'; then
+  ok mixed_lock
+else
+  not_ok mixed_lock "GNU caller bypassed the fallback guard"
+fi
+
 # Exercise the held directory with no GNU companion and a false-success mkdir.
 if run_sourced_mq fake_gh_uutils "$readers_dir" "PATH=\"$uutils_bin\"; . \"\$MQ_TEST_SCENARIO/readers.sh\" normal" &&
    [ "$(cat "$SB_DIR/out")" = 20 ] && [ "$(cat "$SB_STATE/remaining")" = 0 ] &&
