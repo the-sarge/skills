@@ -363,6 +363,7 @@ check_rejected_identity() {
   assert_calls "$n" 'enqueuePullRequest' 0
 }
 check_rejected_identity enq_fork '.data.repository.pullRequest.headRepository={id:"R_2",nameWithOwner:"fork/r"}' 15
+check_rejected_identity enq_managed_fork '.data.repository.pullRequest.headRepository={id:"R_2",nameWithOwner:"jane_corp/r"}' 15
 check_rejected_identity enq_target_conflict '.data.repository.id="R_2"' 20
 check_rejected_identity enq_head_conflict '.data.repository.pullRequest.headRepository.id="R_2"' 20
 check_rejected_identity enq_head_missing 'del(.data.repository.pullRequest.headRepository.id)' 20
@@ -841,6 +842,26 @@ sc_call wait_partial_identity 'api graphql *mergeQueueEntry*number=7' partial.js
 run_mq -d "$(sc_dir wait_partial_identity)" -e 'repository identity' wait_partial_identity 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
 assert_calls wait_partial_identity '^sleep ' 0
 
+sc_init wait_head_conflict
+sc_file wait_head_conflict repo.json "$repo_json"
+sc_file wait_head_conflict conflict.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1 | jq '.data.repository.pullRequest.headRepository.id="R_2"')"
+sc_call wait_head_conflict 'api repos/o/r' repo.json
+sc_call wait_head_conflict 'api graphql *mergeQueueEntry*number=7' conflict.json
+run_mq -d "$(sc_dir wait_head_conflict)" -e 'repository identity' wait_head_conflict 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_head_conflict '^sleep ' 0
+
+# An execution error is a failed observation. A closed request may have lost its head repository.
+sc_init wait_transient
+sc_file wait_transient repo.json "$repo_json"
+sc_file wait_transient error.json '{"data":null,"errors":[{"type":"INTERNAL","message":"temporarily unavailable"}]}'
+sc_file wait_transient closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0 | jq '.data.repository.pullRequest.headRepository=null')"
+sc_call wait_transient 'api repos/o/r' repo.json
+sc_call wait_transient 'api graphql *mergeQueueEntry*number=7' error.json
+sc_call wait_transient 'api graphql *mergeQueueEntry*number=7' closed.json
+run_mq -d "$(sc_dir wait_transient)" wait_transient 11 '^closed ' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_transient '^sleep 120$' 1
+assert_calls wait_transient 'mergeQueueEntry' 2
+
 # 4f. Queue removals (after observing live queue entry): failed_checks (10), manual withdrawal (16), head changed (12).
 sc_init wait_removed_10
 sc_file wait_removed_10 repo.json "$repo_json"
@@ -903,27 +924,35 @@ run_mq -d "$(sc_dir status_queue_table)" status_queue_table 0 "^1 7 AWAITING_CHE
 
 # --- 6. Additional edge-case regressions (Corrections 3 & 4) --------------------------
 # 6a. PR checks pending then completed -> sleeps 120s then admits.
-setup_enq_base enq_pr_wait_then_admit "$base_plain"
-sc_file enq_pr_wait_then_admit runs-prog.json "$(mk_pr_runs in_progress null)"
-sc_call enq_pr_wait_then_admit 'api repos/o/r' repo.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
-sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
-sc_call enq_pr_wait_then_admit 'api graphql *timelineItems*number=7' tl.json
-sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
-sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
-sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
-sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
-sc_call enq_pr_wait_then_admit 'api graphql *mergeQueueEntry*number=7' pr.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
-sc_call enq_pr_wait_then_admit 'api graphql *timelineItems*number=7' tl.json
-sc_call enq_pr_wait_then_admit 'api graphql *enqueuePullRequest*' enq.json
-run_mq -C "$co_plain" -d "$(sc_dir enq_pr_wait_then_admit)" enq_pr_wait_then_admit 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
-assert_calls enq_pr_wait_then_admit '^sleep 120$' 1
-assert_calls enq_pr_wait_then_admit 'enqueuePullRequest' 1
+check_pending_admission() {
+  local n=$1 reread=$2
+  setup_enq_base "$n" "$base_plain"
+  if [ "$reread" = error.json ]; then
+    sc_file "$n" error.json "$(jq '.data.repository.pullRequest.headRepository=null | .errors=[{type:"INTERNAL"}]' "$(sc_dir "$n")/pr.json")"
+  fi
+  sc_file "$n" runs-prog.json "$(mk_pr_runs in_progress null)"
+  sc_call "$n" 'api repos/o/r' repo.json
+  sc_call "$n" 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+  sc_call "$n" 'api graphql *pullRequest*number=7' pr.json
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+  sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+  sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
+  sc_call "$n" 'api graphql *pullRequest*number=7' "$reread"
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+  sc_call "$n" "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' pr.json
+  sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+  sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+  sc_call "$n" 'api graphql *enqueuePullRequest*' enq.json
+  run_mq -C "$co_plain" -d "$(sc_dir "$n")" "$n" 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+  assert_calls "$n" '^sleep 120$' 1
+  assert_calls "$n" 'enqueuePullRequest' 1
+}
+check_pending_admission enq_pr_wait_then_admit pr.json
+check_pending_admission enq_transient error.json
 
 # 6b. Missing assessed-base commit in local git fails closed BEFORE polling (exit 20, zero sleeps/mutations; C-019).
 setup_enq_base enq_missing_base_commit_20 "$SHA_BASE2"
@@ -1984,6 +2013,49 @@ if [ "$rc" = 143 ] && [ -f "$SB_STATE/interrupted" ] && [ ! -s "$SB_CALLS" ] &&
 else
   not_ok wait_term "exit=$rc $(find "$SB_HOME" -name '*.mtx*' -print)"
 fi
+
+# Isolate each watcher in a new process group. Interrupt the creator after
+# mkdir succeeds or the releaser before rmdir, never the test runner.
+check_group_term() {
+  local n="wait_group_term_$1" real tool=$1 pid rc=0
+  sc_init "$n"
+  sc_file "$n" repo.json "$repo_json"
+  sc_file "$n" closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
+  sc_call "$n" 'api repos/o/r' repo.json
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' closed.json
+  make_sandbox "$n"
+  if [ "$tool" = gnumkdir ]; then real=$(command -v mkdir); else real=$(command -v rmdir); fi
+  cat >"$SB_BIN/$tool" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ "$operation" = gnumkdir ]; then "$real" "$@"; fi
+if [[ $1 = *.mtx ]] && [ ! -f "$MQ_TEST_STATE/sent" ]; then
+  : >"$MQ_TEST_STATE/sent"
+  kill -TERM -- "-$watch_group"
+fi
+if [ "$operation" = rmdir ]; then "$real" "$@"; fi
+SH
+  chmod +x "$SB_BIN/$tool"
+  set -m
+  env PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
+    MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_STATE="$SB_STATE" \
+    MQ_TEST_SCENARIO="$(sc_dir "$n")" MQ_TEST_CALLS="$SB_CALLS" real="$real" operation="$tool" \
+    "$BASH" -c 'export watch_group=$$; exec "$@"' _ "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r \
+    >"$SB_DIR/out" 2>"$SB_DIR/err" &
+  pid=$!
+  set +m
+  wait "$pid" || rc=$?
+  if [ "$rc" != 143 ] || [ ! -f "$SB_STATE/sent" ] || [ -s "$SB_CALLS" ] ||
+     [ -n "$(find "$SB_HOME" -name '*.lock*' -print)" ]; then
+    not_ok "$n" "exit=$rc $(cat "$SB_DIR/err") $(find "$SB_HOME" -name '*.lock*' -print)"
+    return
+  fi
+  rm "$SB_BIN/$tool"
+  run_mq -d "$(sc_dir "$n")" "$n" 11 '^closed ' -- wait 7 --head "$SHA_HEAD" --repo o/r
+  assert_calls "$n" 'mergeQueueEntry' 1
+}
+check_group_term gnumkdir
+check_group_term rmdir
 
 # 10d. mq_lock_mkdir prefers gnumkdir across all 5 exclusive lock sites (acquire/release mtx, fresh lock, stale reclaim, clock lock).
 make_sandbox wait_prefers_gnumkdir_shim

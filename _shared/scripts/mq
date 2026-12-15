@@ -277,22 +277,28 @@ now() {
   printf '%s\n' "$v"
 }
 
-mq_lock_mkdir() { # <dir>
+# Let only the short filesystem operations finish on group INT/TERM. The
+# watcher handles cancellation once the operation has a definitive outcome.
+mq_lock_mkdir() ( # <dir>
+  trap '' INT TERM
   local creator=mkdir
   if command -v gnumkdir >/dev/null 2>&1; then creator=gnumkdir; fi
   # PATH can differ between contenders. Both creators must take the same
   # exclusive guard before a uutils mkdir can report false success.
-  (set -C; printf '%s\n' "$$" >"${1}.excl") 2>/dev/null || return 1
+  set -C
+  printf '%s\n' "$$" 2>/dev/null >"${1}.excl" || return 1
+  set +C
   if [ -e "$1" ] || ! "$creator" "$1" 2>/dev/null || [ ! -d "$1" ]; then
     rm -f "${1}.excl" 2>/dev/null || true
     return 1
   fi
-}
+)
 
-mq_lock_rmdir() { # <dir> — release a directory lock created by mq_lock_mkdir
+mq_lock_rmdir() ( # <dir> — release a directory lock created by mq_lock_mkdir
+  trap '' INT TERM
   rmdir "$1" 2>/dev/null || true
   rm -f "${1}.excl" 2>/dev/null || true
-}
+)
 
 mq_sleep() { # <seconds>
   local s=${1:-} t tries=0
@@ -329,7 +335,7 @@ mq_backoff() { # <prev-seconds> -> prints next (120 -> 240 -> 480 -> 600)
 # Use the requested name only for the lookup. GitHub owns the canonical spelling
 # and opaque, case-sensitive node ID, including after a repository rename.
 MQ_IDENTITY_JQ='
-  def repo_name: type == "string" and test("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+\\z")
+  def repo_name: type == "string" and test("^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+\\z")
     and (endswith("/.") or endswith("/..") | not);
   def node_id: type == "string" and test("^[!-~]+\\z");'
 
@@ -420,26 +426,6 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 GQL
 
-# A name and ID must agree. Only a consistent, distinct head identifies a fork.
-mq_check_identity() { # <repo> <node-id> <command> <PR response>
-  local verdict
-  verdict=$(jq -er --arg name "$1" --arg id "$2" --arg cmd "$3" "$MQ_IDENTITY_JQ"'
-    .data.repository as $target | $target.pullRequest.headRepository as $head |
-    def same_name: (. | ascii_downcase) == ($name | ascii_downcase);
-    if $target.id != $id or ($target.nameWithOwner | same_name | not) then "unknown"
-    elif $cmd != "enqueue" then "ok"
-    elif ($head.id | node_id | not) or ($head.nameWithOwner | repo_name | not) then "unknown"
-    elif ($head.id == $id) != ($head.nameWithOwner | same_name) then "unknown"
-    elif $head.id != $id and (.errors | length > 0) then "unknown"
-    elif $head.id != $id then "fork"
-    else "ok" end' <<<"$4" 2>/dev/null) || verdict=unknown
-  case $verdict in
-    ok) return 0 ;;
-    fork) printf 'refused: fork-pr: head repository %s != %s\n' "$(jq -r '.data.repository.pullRequest.headRepository.nameWithOwner' <<<"$4")" "$1"; exit 15 ;;
-    *) die 20 "$3: incomplete or conflicting repository identity for $1" ;;
-  esac
-}
-
 mq_read_pr() { # <out-var> <repo> <pr> [<node-id> <command>] -> returns 0 on ok, 1 on unreadable
   local _rp_out=$1 _rp_repo=$2 _rp_pr=$3 _rp_owner _rp_name _rp_body _rp_pr_json
   _rp_owner=${_rp_repo%/*}
@@ -447,12 +433,33 @@ mq_read_pr() { # <out-var> <repo> <pr> [<node-id> <command>] -> returns 0 on ok,
   printf -v "$_rp_out" '%s' ''
   gh_call _rp_body api graphql -f "query=$MQ_PR_QUERY" -f "owner=$_rp_owner" -f "name=$_rp_name" -F "number=$_rp_pr"
   [ "$MQ_ERR" = ok ] && mq_one_json "$_rp_body" || return 1
-  # Partial GraphQL data may already identify a different repository.
-  if [ -n "${4:-}" ]; then mq_check_identity "$2" "$4" "$5" "$_rp_body"; fi
-  if jq -e 'type != "object" or (has("errors") and (.errors | length > 0)) or (.data.repository.pullRequest | type != "object")' >/dev/null 2>&1 <<<"$_rp_body"; then
-    return 1
-  fi
-  _rp_pr_json=$(jq -c '.data.repository.pullRequest' <<<"$_rp_body") || return 1
+  # Conflicting evidence survives a partial GraphQL failure. Without a
+  # contradiction, only the caller decides whether a failed read can retry.
+  local cmd=${5:-status}
+  _rp_pr_json=$(jq -cer --arg name "$2" --arg id "${4:-}" --arg cmd "$cmd" "$MQ_IDENTITY_JQ"'
+    def same_name: type == "string" and (ascii_downcase == ($name | ascii_downcase));
+    def complete: (.id | node_id) and (.nameWithOwner | repo_name);
+    .data.repository as $target | $target.pullRequest as $pr | $pr.headRepository as $head |
+    if $cmd != "status" and (
+      ($target.id != null and $target.id != $id) or
+      ($target.nameWithOwner != null and ($target.nameWithOwner | same_name | not)) or
+      ($head.id != null and $head.nameWithOwner != null and
+        (($head.id == $id) != ($head.nameWithOwner | same_name)))
+    ) then "conflict"
+    elif (.errors | length > 0) then "failed"
+    elif $cmd != "status" and ($target | complete | not) then "incomplete"
+    elif ($pr | type) != "object" then "failed"
+    elif $cmd == "status" or ($cmd == "wait" and $head == null) then $pr
+    elif ($head | complete | not) then "incomplete"
+    elif $cmd == "enqueue" and $head.id != $id then "fork"
+    else $pr end' <<<"$_rp_body" 2>/dev/null) || _rp_pr_json=incomplete
+  case $_rp_pr_json in
+    failed) return 1 ;;
+    conflict|incomplete) die 20 "$cmd: incomplete or conflicting repository identity for $2" ;;
+    fork)
+      printf 'refused: fork-pr: head repository %s != %s\n' "$(jq -r '.data.repository.pullRequest.headRepository.nameWithOwner' <<<"$_rp_body")" "$2"
+      exit 15 ;;
+  esac
   printf -v "$_rp_out" '%s' "$_rp_pr_json"
 }
 
@@ -1325,7 +1332,7 @@ mq_watch_lock_acquire() { # <folded spelling or namespaced opaque ID> <pr> <head
       mq_lock_rmdir "$mtx"
       die 20 "wait: another watcher (pid $existing_pid) is already active or liveness is uncertain for $1#$2@$3"
     fi
-    if ! rm -rf "$lock_dir" "$lock_dir.excl" || ! mq_lock_mkdir "$lock_dir"; then
+    if ! (trap '' INT TERM; rm -rf "$lock_dir" "$lock_dir.excl") || ! mq_lock_mkdir "$lock_dir"; then
       mq_lock_rmdir "$mtx"
       die 20 "wait: could not recreate watcher lock $lock_dir"
     fi
