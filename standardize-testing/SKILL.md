@@ -16,7 +16,7 @@ Select the narrowest mode the operator explicitly authorized. Default to `audit`
 | --- | --- | --- |
 | `audit` or ambiguous request | Inspect read-only (including with incomplete records) and report findings, unknowns, and effective practices | None |
 | `plan` | Recommend the minimal evidence-backed change set (or no change) without edits | None |
-| `apply` with approval missing, ambiguous, stale, for another target, or not covering the requested scope | Stop immediately without writes and report the approval gap or mismatch | None |
+| `apply` with approval or baseline missing, ambiguous, stale, for another target, mismatched with the workflow's starting sources, or not covering the requested scope | Stop immediately without writes and report the approval or baseline mismatch | None |
 | `apply` with matching operator approval covering the requested scope for this target | Route only the requested portion of the approved scope into the target repository's existing authorized workflow (or stop without writes if a requested subset cannot be separated from unrequested dependencies) | Through target workflow only |
 | `verify` | Inspect current adoption, missing planned remediations, staleness, and drift without making repairs | None |
 
@@ -73,10 +73,10 @@ State explicitly:
 Verify before routing that the operator has given explicit approval in the current session context for a plan that:
 
 1. Names **this exact target repository**.
-2. Matches the **current target revision and sources** (including any material working-tree baseline, not superseded by intervening changes or contradicted by current product guarantees).
+2. Matches the **current target revision and sources** (including any material working-tree baseline, not superseded by intervening changes or contradicted by current product guarantees) **and** matches the starting sources the selected target workflow will actually use.
 3. Covers the **requested scope**.
 
-If approval or baseline evidence is missing, incomplete, ambiguous, stale, for another target, or does not cover the requested scope, stop immediately with zero writes, state the specific mismatch, and offer `audit` or `plan`.
+If approval or baseline evidence is missing, incomplete, ambiguous, stale, for another target, does not cover the requested scope, or if the selected workflow's starting sources differ from the approved baseline (or cannot be established), stop immediately with zero writes, state the specific mismatch, and offer `audit` or `plan`.
 
 When matching approval is confirmed, route only the requested portion of the approved scope into the target repository's existing authorized development workflow (preserving its branch/worktree, TDD, review, certification, and merge rules) without widening scope or writing outside that workflow. If the operator requests a subset of an approved plan that cannot be separated cleanly from unrequested dependencies in that plan, stop immediately with zero writes and explain the dependency instead of expanding scope.
 
@@ -88,7 +88,7 @@ Inspect a repository read-only without making repairs against a known plan, prio
 
 1. Target repository, inspected revision, and discovered testing-contract pointers (or `none`).
 2. Adoption status (present, missing, partial, or `unknown` when baseline evidence is unavailable) across every known planned or existing remediation — direct test and fixture repairs, helper seams, mechanical checks, and testing contracts.
-3. Drift and staleness: reverted inline repairs, product behavior, ADRs, helper names, or fixtures that no longer match documented normative conditions (distinguishing illustrative-only examples from normative drift), plus any workflow noise or duplicated validation commands/incident chronology introduced into contracts.
+3. Drift and staleness: reverted inline repairs, product behavior, ADRs, helper names, or fixtures that no longer match documented normative conditions (distinguishing illustrative-only examples from normative drift), plus any workflow noise or validation commands or incident chronology present in testing contracts.
 4. Effective practices still holding with no repair needed, plus any coverage limitations or missing baseline evidence.
 
 **Complete when:** adoption status across all known remediation types, drift, staleness, and missing baseline evidence are reported accurately and zero files or remote state were modified.
