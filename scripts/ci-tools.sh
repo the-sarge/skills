@@ -75,27 +75,29 @@ sha256() { # file
   fi
 }
 
-# Ask Bash which executable would win once the stale cache entry is gone.
-# Exclude aliases of the version directory, preserving empty PATH elements
-# and the ordering of external tools (a wrong version still shadows a pin).
+# Let Bash expand each PATH component before comparing file identities.
+# Keep empty components and stop at the first external executable, even when
+# its version is wrong. One lookup per component avoids parsing line lists.
 external_tool() {
-  local rest="$PATH:" part search=''
+  local rest="$PATH:" part candidate resolved
   while test -n "$rest"; do
     part="${rest%%:*}"
     rest="${rest#*:}"
-    test "${part:-.}" -ef "$dir" && continue
-    # A symlink to the cache entry disappears with it. A hard link survives
-    # and must still block a later pin, even if reached through a symlink.
-    if test -L "${part:-.}/$bin" && test "${part:-.}/$bin" -ef "$dir/$bin" &&
-       perl -MCwd=abs_path -e '
-         my ($a, $b) = map { abs_path($_) } @ARGV;
-         exit !(defined $a && defined $b && $a eq $b);
-       ' -- "${part:-.}/$bin" "$dir/$bin"; then
-      continue
+    candidate="$(PATH="${part:-.}" type -P "$bin")" || continue
+    if test "$candidate" -ef "$dir/$bin"; then
+      # After cleanup this directory contains only one file. A symlink to
+      # that entry becomes dangling, but an external hard link survives.
+      resolved="$candidate"
+      if test -L "$candidate"; then
+        resolved="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0]) // exit 1' -- "$candidate")" || return 1
+      fi
+      test "${resolved%/*}" -ef "$dir" && continue
+      return 1
     fi
-    search="$search$part:"
+    printf '%s\n' "$candidate"
+    return 0
   done
-  test -n "$search" && PATH="${search%:}" type -P "$bin"
+  return 1
 }
 
 # Hold fd 9 only during the operation. Perl takes the kernel lock on the
@@ -172,7 +174,7 @@ ensure() {
   test "$ready" = 0 || return 0
   local onpath
   onpath="$(external_tool || true)"
-  if test -n "$onpath" && ! test "$onpath" -ef "$dir/$bin" && reports "$onpath" "$want"; then
+  if test -n "$onpath" && reports "$onpath" "$want"; then
     cache_transaction fallback 9<>"$lock"
     return 0
   fi

@@ -112,12 +112,29 @@ if install_tools "$prefix:$tools"; then fail 'accepted a fallback removed by lat
 ok 'a stray file in a sibling cache directory cannot supply the pin'
 
 mkdir "$t/alias"
-ln -s "$dir/actionlint" "$t/alias/actionlint"
+# Exercise filesystem identity where case differences are aliases.
+target="$dir/actionlint"
+if test "$root/ActionLint-1.7.12/ActionLint" -ef "$target"; then
+  target="$root/ActionLint-1.7.12/ActionLint"
+fi
+ln -s "$target" "$t/alias/actionlint"
 rm -f "$t/downloads"
 search="$dir:$t/alias:$t/pin:$tools"
 install_tools "$search" || fail 'a link to the stale file hid the pin'
 test ! -e "$t/downloads" && test "$(resolve "$search")" = "$t/pin/actionlint"$'\n1.7.12' || fail 'alias shadowed pin'
 ok 'a symlink to the stale file gives way to the pin offline'
+
+stub "$dir/actionlint" stale
+# A link through a surviving hard link still shadows the later pin.
+ln "$dir/actionlint" "$t/other"
+ln -sf "$t/other" "$t/alias/actionlint"
+if install_tools "$search"; then fail 'skipped a surviving hard link'; fi
+rm -f "$t/downloads"
+# shellcheck disable=SC2088 # Bash expands this when looking up the executable.
+search='~/offline/actionlint-1.7.12:'"$t/pin:$tools"
+HOME="$t" install_tools "$search" || fail 'Bash-expanded cache path hid the pin'
+test ! -e "$t/downloads" && test "$(HOME="$t" resolve "$search")" = "$t/pin/actionlint"$'\n1.7.12' || fail 'tilde shadowed pin'
+ok 'Bash-expanded stale directory gives way to the pin'
 
 stub "$dir/actionlint" stale
 stub "$t/wrong/actionlint" 1.7.12
@@ -165,7 +182,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
 unset CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT
-git init -q
+git init -q --template=
 commit_fixture() {
   git add . &&
     git -c user.name=test -c user.email=test@example.org commit -qm fixture &&
