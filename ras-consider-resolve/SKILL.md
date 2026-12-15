@@ -28,14 +28,15 @@ Before invoking the fixer, separate document edits from decisions about the docu
 4. Check that `ras` is available with `command -v ras`.
 5. Check `.ras/config.yaml`, then `~/.config/ras/config.yaml` when decision method, fixer command, model profile, loop caps, gate categories, or environment inheritance matter.
 6. For an engineering contract, recover the fields required by the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) and keep resolution scoped to independently accepted findings.
+7. If a configured command will make engineering decisions, check its own prompt (`consider.resolve.decision_method.prompt`) or equivalent context before starting or resuming. Confirm it applies the [decision rules](#decision-file-rules) with access to the accepted contract and relevant earlier fixes on every round. If that context is missing, pause and report what's missing. Leave the operator's configuration intact.
 
 ## Full Resolution
 
-Start a new resolution:
+For a new engineering resolution, pass the [consideration briefing](../ras-consider/SKILL.md#run-pattern) in `--prompt-file`, with findings and remedies guidance outside the quoted contract. RAS reuses this prompt for fresh consideration and verification. The decision command receives its own prompt and packet.
 
 ```bash
-ras consider-resolve docs/prd/feature-prd.md --kind prd
-ras consider-resolve docs/design.md --kind design --context file:README.md
+ras consider-resolve docs/prd/feature-prd.md --kind prd --prompt-file ./consider-prompt.md
+ras consider-resolve docs/design.md --kind design --context file:README.md --prompt-file ./consider-prompt.md
 ```
 
 Manual decision mode normally stops in `waiting_for_decisions` and prints:
@@ -100,6 +101,8 @@ Abort releases the active target key and keeps the result worktree available for
 Decision files are Markdown with exactly one fenced JSON block. The JSON must match the active `run_id`, `resolve_id`, and `packet_fingerprint`; every actionable packet finding needs exactly one decision; `address` requires `fixer_instruction`; `reject` and `defer` require `reason`; `needs_human` must not include either field.
 
 Do not invent decisions. If a finding is a product or scope choice the user has not made, leave it as `needs_human` or ask the user before amending the file.
+
+When drafting engineering decisions, apply [finding disposition](../_shared/REVIEW-LOOP.md#finding-disposition). For `address`, give the fixer the smallest correction that satisfies the accepted obligation.
 
 Rejected and deferred findings are durable decisions, not ignored text. Apply the shared [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) to any replacement consideration, mapping its dispositions to this workflow's decision vocabulary.
 

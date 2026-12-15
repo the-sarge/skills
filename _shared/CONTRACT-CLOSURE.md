@@ -90,7 +90,7 @@ Operational and platform evidence has the same finite boundary:
 
 ## Close an accepted review finding as a family
 
-After a substantive finding has the `fix-now` disposition, translate it through this chain before editing:
+After [finding disposition](REVIEW-LOOP.md#finding-disposition) assigns `fix-now`, follow this chain before editing. Derive the family from the original obligation and exclude stronger guarantees implied only by the proposed remedy.
 
 `observed example → accepted invariant → in-contract semantic sibling family → enforcement owner → regression evidence`
 
