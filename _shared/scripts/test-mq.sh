@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for _shared/scripts/mq. Offline: every gh call goes to the sequenced fake
-# (testdata/mq/fake-gh) and every sleep to the fake clock, so nothing reaches the
-# network or waits on the wall clock. Runs under macOS /bin/bash 3.2 and Linux bash;
+# (testdata/mq/fake-gh) and mq sleeps use the fake clock. Harness
+# synchronization uses real sleeps. Runs under macOS /bin/bash 3.2 and Linux bash;
 # mq and the fake run under the same interpreter as this script ($BASH).
 #
 # Harness:
@@ -461,7 +461,7 @@ expect_reader_failure() {
   local name="fake_gh_reader_$1" detail="$t/harness.detail"
   expect_harness_failure "$name" "$2" -s -d "$readers_dir" "$name" 0 '^20$' -- \
     ". \"\$MQ_TEST_SCENARIO/readers.sh\" $1"
-  if [ "$(<"$t/s/$name/out")" != 19 ] || [ -s "$t/s/$name/fake/errors" ] || grep -q 'did not both contend' "$detail"; then
+  if [ "$(<"$t/s/$name/out")" != 19 ] || [ -s "$t/s/$name/fake/errors" ] || grep -Eq 'overlap unconfirmed|fake gh: cannot list unconsumed lines' "$detail"; then
     not_ok "$name: expected only the injected failure" "$detail"
   elif [ "$1" = startup ]; then
     if ! grep -Eq 'unconsumed: line 1: .* \(1 left\)$' "$detail"; then
@@ -483,7 +483,7 @@ expect_harness_failure fake_gh_rejects_unconsumed_line 'unconsumed: line 3: api 
 expect_harness_failure fake_gh_rejects_excess_repeat 'fake gh: unexpected call: api repos/o/r/pulls/1$' \
   -s -d "$data/fake_gh_rejects_unconsumed_repeat" fake_gh_rejects_excess_repeat 0 '^ok ok ok transport$' -- \
   'r=; for i in 1 2 3 4; do gh_call x api repos/o/r/pulls/1; r="$r $MQ_ERR"; done; echo $r'
-if grep -Eq 'unconsumed:|step 1:' "$t/harness.detail"; then
+if grep -Eq 'unconsumed:|cannot list unconsumed lines|step 1:' "$t/harness.detail"; then
   not_ok "expected only an excess call after three successes" "$t/harness.detail"
 fi
 expect_harness_failure fake_gh_rejects_unconsumed_repeat 'unconsumed: line 1: .* \(1 left\)$' \

@@ -15,8 +15,8 @@ reader() {
       ;;
   esac
   gh_call body api repos/o/r/pulls/1
-  if [ "$id:$fault" = 2:missing ]; then return 0; fi
   if [ "$MQ_ERR" = ok ] && [ "$MQ_HTTP" = 200 ] && [ "$body" = '{"number":1,"title":"a"}' ]; then
+    if [ "$id:$fault" = 2:missing ]; then return 0; fi
     echo ok
   else
     echo failed
@@ -30,7 +30,7 @@ reader() {
 stages="$MQ_TEST_STATE/readers"
 mkdir "$stages"
 # Hold the real lock until two distinct fakes have tried to acquire it.
-# The bound only prevents a hung test when a reader never starts.
+# Bound synchronization even when readers fail before acquisition.
 lock="$MQ_TEST_STATE/lock"
 mkdir "$lock"
 trap 'rmdir "$lock" 2>/dev/null || true' EXIT
@@ -43,8 +43,13 @@ for first in 1 5 9 13 17; do
   done
   if [ "$first" = 1 ]; then
     for ((poll=0; poll<200; poll++)); do
-      if [ -s "$stages/1" ] && [ -s "$stages/2" ] &&
-        [ "$(<"$stages/1")" = contended ] && [ "$(<"$stages/2")" = contended ]; then
+      contenders=0
+      for marker in "$stages"/*; do
+        if [ -s "$marker" ] && [ "$(<"$marker")" = contended ]; then
+          contenders=$((contenders + 1))
+        fi
+      done
+      if [ "$contenders" -ge 2 ]; then
         overlap=1
         break
       fi
@@ -52,7 +57,7 @@ for first in 1 5 9 13 17; do
     done
     rmdir "$lock"
     trap - EXIT
-    if [ "$overlap" = 0 ]; then echo 'readers 1 and 2 did not both contend for the lock' >&2; fi
+    if [ "$overlap" = 0 ]; then echo 'overlap unconfirmed: fewer than two contenders observed before release' >&2; fi
   fi
   for ((i=first; i<first+4; i++)); do
     rc=0
