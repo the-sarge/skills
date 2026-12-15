@@ -15,6 +15,15 @@ t=$(mktemp -d "${TMPDIR:-/tmp}/test-mq.XXXXXX")
 completed=0
 cleanup() {
   local cleanup_rc=$?
+  # A setup error may arrive after the first watcher started but before its
+  # hold marker exists. Release every sandbox and join before removing it.
+  if [ "$completed" != 1 ]; then
+    local state
+    for state in "$t"/s/*/state; do
+      if [ -d "$state" ]; then : >"$state/release-wait-locked" || true; fi
+    done
+    wait || true
+  fi
   rm -rf "$t"
   if [ "$cleanup_rc" -eq 0 ] && [ "$completed" -ne 1 ]; then
     printf 'FAIL test-mq.sh exited prematurely before final verdict\n' >&2
@@ -155,6 +164,7 @@ SHA_BASE2=2222222222222222222222222222222222222222
 SHA_HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 SHA_HEAD2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 SHA_LANDED=cccccccccccccccccccccccccccccccccccccccc
+repo_json='{"default_branch":"main","full_name":"o/r","node_id":"R_1"}'
 RUN_PR=48700000101
 RUN_MG=48700000202
 
@@ -207,7 +217,7 @@ mk_pr_json() { # <state> <draft> <head> <base> <queued:0|1> [landed] [mergedAt] 
   if [ "$ar" = 1 ]; then amr='{"enabledAt":"2026-12-14T09:59:00Z"}'; fi
   if [ -n "$la" ]; then mc='{"oid":"'"$la"'"}'; fi
   if [ -n "$ma" ]; then mat='"'"$ma"'"'; fi
-  printf '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"%s","isDraft":%s,"headRefOid":"%s","headRefName":"feat/x","baseRefName":"%s","mergeable":"%s","mergedAt":%s,"mergeCommit":%s,"headRepository":{"nameWithOwner":"%s"},"autoMergeRequest":%s,"mergeQueueEntry":%s}}}}' \
+  printf '{"data":{"repository":{"id":"R_1","nameWithOwner":"o/r","pullRequest":{"id":"PR_7","state":"%s","isDraft":%s,"headRefOid":"%s","headRefName":"feat/x","baseRefName":"%s","mergeable":"%s","mergedAt":%s,"mergeCommit":%s,"headRepository":{"id":"R_1","nameWithOwner":"%s"},"autoMergeRequest":%s,"mergeQueueEntry":%s}}}}' \
     "$st" "$dr" "$hd" "$ba" "$mb" "$mat" "$mc" "$hr" "$amr" "$mqe"
 }
 
@@ -294,7 +304,7 @@ run_mq -d "$(sc_dir mode_unreadable_500)" -e 'unreadable branch rules' mode_unre
 setup_enq_base() { # <name> <base_sha> [extra_req_check]
   local n=$1 bsha=$2 extra=${3:-}
   sc_init "$n"
-  sc_file "$n" repo.json '{"default_branch":"main"}'
+  sc_file "$n" repo.json "$repo_json"
   sc_file "$n" rules.json "$(mk_rules_queue "$extra")"
   sc_file "$n" pr.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
   sc_file "$n" branch.json '{"commit":{"sha":"'"$bsha"'"}}'
@@ -310,22 +320,78 @@ setup_enq_base() { # <name> <base_sha> [extra_req_check]
 co_plain="$t/co-plain"
 mk_repo_git "$co_plain"
 base_plain=$MK_BASE_SHA
-setup_enq_base enq_plain_ok "$base_plain"
-sc_call enq_plain_ok 'api repos/o/r' repo.json
-sc_call enq_plain_ok 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
-sc_call enq_plain_ok 'api graphql *pullRequest*number=7' pr.json
-sc_call enq_plain_ok 'api repos/o/r/branches/main' branch.json
-sc_call enq_plain_ok 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
-sc_call enq_plain_ok 'api graphql *timelineItems*number=7' tl.json
-sc_call enq_plain_ok "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
-sc_call enq_plain_ok "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
-sc_call enq_plain_ok 'api repos/o/r/branches/main' branch.json
-sc_call enq_plain_ok 'api graphql *mergeQueueEntry*number=7' pr.json
-sc_call enq_plain_ok 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
-sc_call enq_plain_ok 'api graphql *timelineItems*number=7' tl.json
-sc_call enq_plain_ok 'api graphql *enqueuePullRequest*' enq.json
-run_mq -C "$co_plain" -d "$(sc_dir enq_plain_ok)" enq_plain_ok 0 "^admitted pr=7 head=$SHA_HEAD entry=MQE_new1 position=1\$" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
-assert_calls enq_plain_ok 'enqueuePullRequest' 1
+check_admission() {
+  local n=$1 spelling=$2
+  shift 2
+  setup_enq_base "$n" "$base_plain"
+  sc_call "$n" "api repos/$spelling" repo.json
+  sc_call "$n" 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+  sc_call "$n" 'api graphql *pullRequest*number=7' pr.json
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+  sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+  sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+  sc_call "$n" "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' pr.json
+  sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+  sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+  sc_call "$n" "api graphql *enqueuePullRequest*id=PR_7 -f head=$SHA_HEAD" enq.json
+  run_mq -C "$co_plain" -d "$(sc_dir "$n")" "$n" 0 "^admitted pr=7 head=$SHA_HEAD entry=MQE_new1 position=1\$" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain" "$@"
+  assert_calls "$n" 'enqueuePullRequest' 1
+}
+
+check_admission enq_plain_ok o/r
+check_admission enq_case O/R --repo O/R
+check_admission enq_alias o/old --repo o/old --base main
+git -C "$co_plain" remote set-url origin git@github.com:o/old.git
+check_admission enq_origin_alias o/old
+git -C "$co_plain" remote set-url origin https://github.com/o/r.git
+
+check_rejected_identity() {
+  local n=$1 filter=$2 rc=$3
+  setup_enq_base "$n" "$base_plain"
+  sc_call "$n" 'api repos/o/old' repo.json
+  sc_call "$n" 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+  sc_file "$n" changed.json "$(jq -c "$filter" "$(sc_dir "$n")/pr.json")"
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' changed.json
+  if [ "$rc" = 15 ]; then
+    run_mq -d "$(sc_dir "$n")" "$n" 15 '^refused: fork-pr' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain" --repo o/old
+  else
+    run_mq -d "$(sc_dir "$n")" -e 'repository identity' "$n" 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain" --repo o/old
+  fi
+  assert_calls "$n" 'enqueuePullRequest' 0
+}
+check_rejected_identity enq_fork '.data.repository.pullRequest.headRepository={id:"R_2",nameWithOwner:"fork/r"}' 15
+check_rejected_identity enq_managed_fork '.data.repository.pullRequest.headRepository={id:"R_2",nameWithOwner:"jane_corp/r"}' 15
+check_rejected_identity enq_target_conflict '.data.repository.id="R_2"' 20
+check_rejected_identity enq_head_conflict '.data.repository.pullRequest.headRepository.id="R_2"' 20
+check_rejected_identity enq_head_missing 'del(.data.repository.pullRequest.headRepository.id)' 20
+
+# The last eligibility read must still identify the same repository.
+setup_enq_base enq_changed_identity "$base_plain"
+sc_file enq_changed_identity changed.json "$(jq -c '.data.repository.id="R_2"' "$(sc_dir enq_plain_ok)/pr.json")"
+sed '/ jobs.json$/q' "$(sc_dir enq_plain_ok)/calls" >"$(sc_dir enq_changed_identity)/calls"
+sc_call enq_changed_identity 'api graphql *mergeQueueEntry*number=7' changed.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_changed_identity)" -e 'repository identity' enq_changed_identity 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_changed_identity 'enqueuePullRequest' 0
+
+# Unsettled jobs remain pending until the original 180-minute deadline.
+n=enq_jobs_never_settle
+setup_enq_base "$n" "$base_plain"
+sc_file "$n" jobs.json '{"total_count":0,"jobs":[]}'
+sc_call "$n" 'api repos/o/r' repo.json
+sc_call "$n" 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call "$n" 'api graphql *mergeQueueEntry*number=7' 'pr.json*91'
+sc_call "$n" 'api repos/o/r/branches/main' 'branch.json*91'
+sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 'runs.json*90'
+sc_call "$n" "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" 'jobs.json*90'
+run_mq -C "$co_plain" -d "$(sc_dir "$n")" -e 'timed out waiting for post-ready' "$n" 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls "$n" '^sleep 120$' 90
+assert_calls "$n" 'enqueuePullRequest' 0
+assert_json "$n" state/clock '. == 1796094000'
 
 # 3b. Trusted-base health check from nested subdirectory: green admits, verifies env vars, ignores dirty worktree!
 co_health="$t/co-health-green"
@@ -491,7 +557,7 @@ mk_ci_yml_contents() { # [with_health:0|1]
 
 # 4a. Normal merged verification (identical ancestry, ci-required + ci-health both pass).
 sc_init wait_merged_identical
-sc_file wait_merged_identical repo.json '{"default_branch":"main"}'
+sc_file wait_merged_identical repo.json "$repo_json"
 sc_file wait_merged_identical pr-live.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_merged_identical pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_merged_identical comp.json '{"status":"identical"}'
@@ -514,7 +580,7 @@ assert_calls wait_merged_identical '^sleep 120$' 1
 
 # 4b. Correction 1: another PR lands on main before verification (compare/{landed}...main -> ahead)!
 sc_init wait_merged_ahead_another_pr_landed
-sc_file wait_merged_ahead_another_pr_landed repo.json '{"default_branch":"main"}'
+sc_file wait_merged_ahead_another_pr_landed repo.json "$repo_json"
 sc_file wait_merged_ahead_another_pr_landed pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_merged_ahead_another_pr_landed comp.json '{"status":"ahead","ahead_by":2,"behind_by":0}'
 sc_file wait_merged_ahead_another_pr_landed rules.json "$(mk_rules_queue ci-health)"
@@ -532,9 +598,35 @@ sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/contents/.github/work
 sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_merged_ahead_another_pr_landed)" wait_merged_ahead_another_pr_landed 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
+# Explicit null means GitHub reports an unavailable head. Omission is incomplete.
+merged_scenario=$(sc_dir wait_merged_ahead_another_pr_landed)
+for field in absent missing_id unavailable; do
+  n="wait_merged_head_$field"
+  sc_init "$n"
+  case $field in
+    absent) edit='del(.headRepository)' ;;
+    missing_id) edit='del(.headRepository.id)' ;;
+    unavailable) edit='.headRepository=null' ;;
+  esac
+  if [ "$field" = unavailable ]; then
+    cp "$merged_scenario"/* "$(sc_dir "$n")/"
+  else
+    sc_file "$n" repo.json "$repo_json"
+    sc_call "$n" 'api repos/o/r' repo.json
+    sc_call "$n" 'api graphql *pullRequest*number=7' pr-merged.json
+  fi
+  sc_file "$n" pr-merged.json "$(jq ".data.repository.pullRequest |= ($edit)" "$merged_scenario/pr-merged.json")"
+  if [ "$field" = unavailable ]; then
+    run_mq -d "$(sc_dir "$n")" "$n" 0 '^merged ' -- wait 7 --head "$SHA_HEAD" --repo o/r
+  else
+    run_mq -d "$(sc_dir "$n")" -e 'repository identity' "$n" 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+    assert_calls "$n" '/compare/|/actions/' 0
+  fi
+done
+
 # Compare diverged/behind must fail closed (13).
 sc_init wait_merged_diverged_13
-sc_file wait_merged_diverged_13 repo.json '{"default_branch":"main"}'
+sc_file wait_merged_diverged_13 repo.json "$repo_json"
 sc_file wait_merged_diverged_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_merged_diverged_13 comp.json '{"status":"diverged"}'
 sc_call wait_merged_diverged_13 'api repos/o/r' repo.json
@@ -544,7 +636,7 @@ run_mq -d "$(sc_dir wait_merged_diverged_13)" wait_merged_diverged_13 13 '^merge
 
 # 4c. Correction 4: temporarily incomplete GitHub state settles on subsequent poll -> exit 0!
 sc_init wait_incomplete_then_verified
-sc_file wait_incomplete_then_verified repo.json '{"default_branch":"main"}'
+sc_file wait_incomplete_then_verified repo.json "$repo_json"
 sc_file wait_incomplete_then_verified pr-nomc.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 '' '')"
 sc_file wait_incomplete_then_verified pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_incomplete_then_verified comp.json '{"status":"ahead"}'
@@ -578,7 +670,7 @@ run_mq -d "$(sc_dir wait_incomplete_then_verified)" wait_incomplete_then_verifie
 # 4d. Retroactive rerun protection: post-merge rerun cannot rescue failed attempt 1 (13),
 #     post-merge rerun does not break green attempt 1 (0), pre-merge rerun escalates (13).
 sc_init wait_post_merge_rerun_cannot_rescue_13
-sc_file wait_post_merge_rerun_cannot_rescue_13 repo.json '{"default_branch":"main"}'
+sc_file wait_post_merge_rerun_cannot_rescue_13 repo.json "$repo_json"
 sc_file wait_post_merge_rerun_cannot_rescue_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_post_merge_rerun_cannot_rescue_13 comp.json '{"status":"identical"}'
 sc_file wait_post_merge_rerun_cannot_rescue_13 rules.json "$(mk_rules_queue)"
@@ -593,7 +685,7 @@ sc_call wait_post_merge_rerun_cannot_rescue_13 "api repos/o/r/actions/runs/$RUN_
 run_mq -d "$(sc_dir wait_post_merge_rerun_cannot_rescue_13)" wait_post_merge_rerun_cannot_rescue_13 13 '^merged-unverified .*detail=attempt 1 .* failure' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_post_merge_rerun_after_green_ok
-sc_file wait_post_merge_rerun_after_green_ok repo.json '{"default_branch":"main"}'
+sc_file wait_post_merge_rerun_after_green_ok repo.json "$repo_json"
 sc_file wait_post_merge_rerun_after_green_ok pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_post_merge_rerun_after_green_ok comp.json '{"status":"identical"}'
 sc_file wait_post_merge_rerun_after_green_ok rules.json "$(mk_rules_queue)"
@@ -614,7 +706,7 @@ sc_call wait_post_merge_rerun_after_green_ok "api repos/o/r/actions/runs/$RUN_MG
 run_mq -d "$(sc_dir wait_post_merge_rerun_after_green_ok)" wait_post_merge_rerun_after_green_ok 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_pre_merge_rerun_13
-sc_file wait_pre_merge_rerun_13 repo.json '{"default_branch":"main"}'
+sc_file wait_pre_merge_rerun_13 repo.json "$repo_json"
 sc_file wait_pre_merge_rerun_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_pre_merge_rerun_13 comp.json '{"status":"identical"}'
 sc_file wait_pre_merge_rerun_13 rules.json "$(mk_rules_queue)"
@@ -632,7 +724,7 @@ run_mq -d "$(sc_dir wait_pre_merge_rerun_13)" wait_pre_merge_rerun_13 13 '^merge
 
 # Skipped required task step must fail closed (13).
 sc_init wait_skipped_task_13
-sc_file wait_skipped_task_13 repo.json '{"default_branch":"main"}'
+sc_file wait_skipped_task_13 repo.json "$repo_json"
 sc_file wait_skipped_task_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_skipped_task_13 comp.json '{"status":"identical"}'
 sc_file wait_skipped_task_13 rules.json "$(mk_rules_queue)"
@@ -650,44 +742,181 @@ sc_call wait_skipped_task_13 "api repos/o/r/contents/.github/workflows/ci.yml?re
 sc_call wait_skipped_task_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_skipped_task_13)" wait_skipped_task_13 13 '^merged-unverified .* failed verification \(fail:exec-step-skipped' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
-# 4e. Correction 4: replacement session encountering a surviving local watcher -> exit 20, zero gh calls (even case-variant repo)!
-sc_init wait_surviving_watcher_lock
-sc_file wait_surviving_watcher_lock repo.json '{"default_branch":"main"}'
-sc_file wait_surviving_watcher_lock pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
-sc_call wait_surviving_watcher_lock 'api repos/o/r' repo.json
-sc_call wait_surviving_watcher_lock 'api graphql *pullRequest*number=7' pr-closed.json
-make_sandbox wait_surviving_watcher_lock
-(
-  PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
-    MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_HOLD_AT=wait-locked \
-    MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir wait_surviving_watcher_lock)" MQ_TEST_CALLS="$SB_CALLS" \
-    "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r
-) >"$SB_DIR/w1.out" 2>"$SB_DIR/w1.err" &
-w1_pid=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [ -f "$SB_STATE/held-wait-locked" ] && break
-  sleep 0.05
+# 4e. Each watcher has private responses and logs but shares the host lock root.
+start_watcher() { # <sandbox> <spelling> <explicit|infer> <mode>
+  local n=$1 spelling=$2 meta=$repo_json closed opts=(--repo "$2")
+  make_sandbox "$n"
+  sc_init "$n"
+  closed=$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)
+  if [ "$spelling" = o/new ]; then
+    # Rename between lookups. The spelling locks are disjoint, only the node ID matches.
+    meta='{"default_branch":"main","full_name":"o/new","node_id":"R_1"}'
+    closed=$(jq -c '.data.repository.nameWithOwner="o/new"' <<<"$closed")
+  elif [ "$spelling" = other/r ]; then
+    meta='{"default_branch":"main","full_name":"other/r","node_id":"R_2"}'
+    closed=$(jq -c '.data.repository |= (.id="R_2" | .nameWithOwner="other/r")' <<<"$closed")
+  fi
+  sc_file "$n" repo.json "$meta"
+  sc_file "$n" closed.json "$closed"
+  sc_call "$n" "api repos/$spelling" repo.json
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' closed.json
+  if [ "$4" = race ]; then
+    # Block each first gh call inside the lookup. Both spelling locks must
+    # be held before either caller can resolve the shared identity.
+    mv "$SB_BIN/gh" "$SB_BIN/gh-real"
+    cat >"$SB_BIN/gh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+: >"$MQ_TEST_STATE/looking-up"
+while [ ! -f "$MQ_TEST_STATE/release-lookup" ] && [ ! -f "$MQ_TEST_STATE/release-wait-locked" ]; do sleep 0.02; done
+exec gh-real "$@"
+SH
+    chmod +x "$SB_BIN/gh"
+  fi
+  if [ "$3" = infer ]; then
+    git -C "$SB_DIR/cwd" init -q
+    git -C "$SB_DIR/cwd" remote add origin "https://github.com/$spelling.git"
+    opts=(--base main)
+  fi
+  (
+    cd "$SB_DIR/cwd"
+    rc=0
+    PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$watch_root" \
+      MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_HOLD_AT=wait-locked \
+      MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir "$n")" MQ_TEST_CALLS="$SB_CALLS" \
+      "$BASH" "$mq" wait 7 --head "$SHA_HEAD" "${opts[@]}" || rc=$?
+    echo "$rc" >"$SB_DIR/done"
+    exit "$rc"
+  ) >"$SB_DIR/out" 2>"$SB_DIR/err" &
+}
+
+watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race|renamed|independent>
+  local a="$1-a" b="$1-b" watch_root="$t/$1" pa pb poll ra=0 rb=0 ready=0
+  local overlap=1 winner loser refusal='another watcher .*already active'
+  start_watcher "$a" "$2" explicit "$4"
+  pa=$!
+  if [ "$4" != race ]; then
+    for ((poll=0; poll<200; poll++)); do
+      [ -f "$t/s/$a/state/held-wait-locked" ] && break
+      sleep 0.05
+    done
+  fi
+  start_watcher "$b" "$3" infer "$4"
+  pb=$!
+  if [ "$4" = race ]; then
+    overlap=0
+    for ((poll=0; poll<200; poll++)); do
+      if [ -f "$t/s/$a/state/looking-up" ] && [ -f "$t/s/$b/state/looking-up" ]; then
+        overlap=1
+        break
+      fi
+      if [ -f "$t/s/$a/state/held-wait-locked" ] || [ -f "$t/s/$b/state/held-wait-locked" ]; then break; fi
+      sleep 0.05
+    done
+    : >"$t/s/$a/state/release-lookup"
+    : >"$t/s/$b/state/release-lookup"
+  fi
+  # A refusal must occur while the winner is held. In a race either may win.
+  for ((poll=0; poll<200; poll++)); do
+    if [ -f "$t/s/$a/state/held-wait-locked" ] && [ -f "$t/s/$b/state/held-wait-locked" ]; then
+      if [ "$4" = independent ]; then ready=1; fi
+      break
+    elif [ -f "$t/s/$a/state/held-wait-locked" ] && [ -f "$t/s/$b/done" ]; then
+      ready=1
+      break
+    elif [ "$4" = race ] && [ -f "$t/s/$b/state/held-wait-locked" ] && [ -f "$t/s/$a/done" ]; then
+      ready=1
+      break
+    fi
+    sleep 0.05
+  done
+  : >"$t/s/$a/state/release-wait-locked"
+  : >"$t/s/$b/state/release-wait-locked"
+  wait "$pa" || ra=$?
+  wait "$pb" || rb=$?
+  if [ -n "$(find "$watch_root" -type f -print)" ]; then
+    not_ok "$1" "watcher left lock files behind"
+    return
+  fi
+  if [ "$overlap" != 1 ] || [ "$ready" != 1 ] || [ -s "$t/s/$a/state/errors" ] || [ -s "$t/s/$b/state/errors" ]; then
+    not_ok "$1" "overlap=$overlap ready=$ready exits=$ra,$rb $(cat "$t/s/$a/err" "$t/s/$b/err")"
+    return
+  fi
+  if [ "$4" = independent ] && [ "$ra,$rb" = 11,11 ]; then
+    assert_calls "$a" mergeQueueEntry 1
+    assert_calls "$b" mergeQueueEntry 1
+    ok "$1"
+    return
+  elif [ "$4" != independent ] && [ "$ra,$rb" = 11,20 ]; then
+    winner=$a loser=$b
+  elif [ "$4" = race ] && [ "$ra,$rb" = 20,11 ]; then
+    winner=$b loser=$a
+  else
+    not_ok "$1" "exits=$ra,$rb"
+    return
+  fi
+  assert_calls "$winner" 'mergeQueueEntry' 1
+  if [ "$4" = race ]; then refusal="$refusal|watcher lock mutex .* busy"; fi
+  if grep -Eq "$refusal" "$t/s/$loser/err" &&
+     { { [ "$4" != renamed ] && [ ! -s "$t/s/$loser/calls.log" ]; } ||
+       { [ "$4" != duplicate ] && grep -Eq '^gh api repos/[^/]+/[^/]+$' "$t/s/$loser/calls.log" &&
+         [ "$(wc -l <"$t/s/$loser/calls.log")" -eq 1 ]; }; }; then
+    ok "$1"
+  else
+    not_ok "$1" "unexpected loser $(cat "$t/s/$loser/err" "$t/s/$loser/calls.log")"
+  fi
+}
+watch_pair wait_exact o/old o/old duplicate
+watch_pair wait_case o/r O/R duplicate
+watch_pair wait_alias_second o/r o/old alias
+watch_pair wait_alias_first o/old o/r alias
+watch_pair wait_alias_race o/old o/r race
+watch_pair wait_between_renames o/r o/new renamed
+watch_pair wait_distinct o/r other/r independent
+
+for cmd in wait enqueue; do
+  for response in incomplete transport; do
+    n=identity_${cmd}_$response
+    sc_init "$n"
+    sc_file "$n" incomplete '{"full_name":"o/r","default_branch":"main"}'
+    sc_call "$n" 'api repos/o/old' "$response"
+    args=(--base main --repo o/old)
+    if [ "$cmd" = enqueue ]; then args+=(--assessed-base "$SHA_BASE"); fi
+    run_mq -d "$(sc_dir "$n")" -e 'unreadable repository metadata' "$n" 20 '^$' -- "$cmd" 7 --head "$SHA_HEAD" "${args[@]}"
+  done
 done
-w2_rc=0
-(
-  PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
-    MQ_SLEEP=fake MQ_TEST_NOW=1796083200 \
-    MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir wait_surviving_watcher_lock)" MQ_TEST_CALLS="$SB_CALLS" \
-    "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo O/R
-) >"$SB_DIR/w2.out" 2>"$SB_DIR/w2.err" || w2_rc=$?
-: >"$SB_STATE/release-wait-locked"
-w1_rc=0
-wait "$w1_pid" || w1_rc=$?
-if [ "$w2_rc" -eq 20 ] && grep -Eq 'another watcher \(pid [0-9]+\) is already active' "$SB_DIR/w2.err" && [ "$w1_rc" -eq 11 ]; then
-  ok wait_surviving_watcher_refused_20
-else
-  not_ok wait_surviving_watcher_refused_20 "w1_rc=$w1_rc w2_rc=$w2_rc w2_err=$(cat "$SB_DIR/w2.err")"
-fi
-assert_calls wait_surviving_watcher_lock '^gh api repos/o/r$' 1
+
+sc_init wait_partial_identity
+sc_file wait_partial_identity repo.json "$repo_json"
+sc_file wait_partial_identity partial.json '{"data":{"repository":{"id":"R_2","nameWithOwner":"o/r","pullRequest":null}},"errors":[{"message":"not found"}]}'
+sc_call wait_partial_identity 'api repos/o/r' repo.json
+sc_call wait_partial_identity 'api graphql *mergeQueueEntry*number=7' partial.json
+run_mq -d "$(sc_dir wait_partial_identity)" -e 'repository identity' wait_partial_identity 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_partial_identity '^sleep ' 0
+
+sc_init wait_head_conflict
+sc_file wait_head_conflict repo.json "$repo_json"
+sc_file wait_head_conflict conflict.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1 | jq '.data.repository.pullRequest.headRepository.id="R_2"')"
+sc_call wait_head_conflict 'api repos/o/r' repo.json
+sc_call wait_head_conflict 'api graphql *mergeQueueEntry*number=7' conflict.json
+run_mq -d "$(sc_dir wait_head_conflict)" -e 'repository identity' wait_head_conflict 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_head_conflict '^sleep ' 0
+
+# An execution error is a failed observation. A closed request may have lost its head repository.
+sc_init wait_transient
+sc_file wait_transient repo.json "$repo_json"
+sc_file wait_transient error.json '{"data":null,"errors":[{"type":"INTERNAL","message":"temporarily unavailable"}]}'
+sc_file wait_transient closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0 | jq '.data.repository.pullRequest.headRepository=null')"
+sc_call wait_transient 'api repos/o/r' repo.json
+sc_call wait_transient 'api graphql *mergeQueueEntry*number=7' error.json
+sc_call wait_transient 'api graphql *mergeQueueEntry*number=7' closed.json
+run_mq -d "$(sc_dir wait_transient)" wait_transient 11 '^closed ' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_transient '^sleep 120$' 1
+assert_calls wait_transient 'mergeQueueEntry' 2
 
 # 4f. Queue removals (after observing live queue entry): failed_checks (10), manual withdrawal (16), head changed (12).
 sc_init wait_removed_10
-sc_file wait_removed_10 repo.json '{"default_branch":"main"}'
+sc_file wait_removed_10 repo.json "$repo_json"
 sc_file wait_removed_10 pr-queued.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_removed_10 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_file wait_removed_10 tl.json "$(mk_tl_ready "$SHA_HEAD" ',{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-14T10:00:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T10:04:00Z","reason":"failed_checks","actor":{"login":"github-merge-queue"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}}')"
@@ -700,7 +929,7 @@ sc_call wait_removed_10 "api repos/o/r/actions/runs?event=merge_group&head_sha=$
 run_mq -d "$(sc_dir wait_removed_10)" wait_removed_10 10 "^removed pr=7 head=$SHA_HEAD reason=failed_checks group=$SHA_LANDED url=https://github.com/o/r/actions/runs/$RUN_MG\$" -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_withdrawn_16
-sc_file wait_withdrawn_16 repo.json '{"default_branch":"main"}'
+sc_file wait_withdrawn_16 repo.json "$repo_json"
 sc_file wait_withdrawn_16 pr-queued.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_withdrawn_16 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_file wait_withdrawn_16 tl.json "$(mk_tl_ready "$SHA_HEAD" ',{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-14T10:00:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T10:04:00Z","reason":"manual","actor":{"login":"the-sarge"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}}')"
@@ -711,7 +940,7 @@ sc_call wait_withdrawn_16 'api graphql *timelineItems*number=7' tl.json
 run_mq -d "$(sc_dir wait_withdrawn_16)" wait_withdrawn_16 16 "^withdrawn pr=7 head=$SHA_HEAD actor=the-sarge\$" -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_head_changed_12
-sc_file wait_head_changed_12 repo.json '{"default_branch":"main"}'
+sc_file wait_head_changed_12 repo.json "$repo_json"
 sc_file wait_head_changed_12 pr-moved.json "$(mk_pr_json OPEN false "$SHA_HEAD2" main 0)"
 sc_call wait_head_changed_12 'api repos/o/r' repo.json
 sc_call wait_head_changed_12 'api graphql *pullRequest*number=7' pr-moved.json
@@ -747,27 +976,43 @@ run_mq -d "$(sc_dir status_queue_table)" status_queue_table 0 "^1 7 AWAITING_CHE
 
 # --- 6. Additional edge-case regressions (Corrections 3 & 4) --------------------------
 # 6a. PR checks pending then completed -> sleeps 120s then admits.
-setup_enq_base enq_pr_wait_then_admit "$base_plain"
-sc_file enq_pr_wait_then_admit runs-prog.json "$(mk_pr_runs in_progress null)"
-sc_call enq_pr_wait_then_admit 'api repos/o/r' repo.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
-sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
-sc_call enq_pr_wait_then_admit 'api graphql *timelineItems*number=7' tl.json
-sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
-sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
-sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
-sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
-sc_call enq_pr_wait_then_admit 'api graphql *mergeQueueEntry*number=7' pr.json
-sc_call enq_pr_wait_then_admit 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
-sc_call enq_pr_wait_then_admit 'api graphql *timelineItems*number=7' tl.json
-sc_call enq_pr_wait_then_admit 'api graphql *enqueuePullRequest*' enq.json
-run_mq -C "$co_plain" -d "$(sc_dir enq_pr_wait_then_admit)" enq_pr_wait_then_admit 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
-assert_calls enq_pr_wait_then_admit '^sleep 120$' 1
-assert_calls enq_pr_wait_then_admit 'enqueuePullRequest' 1
+check_pending_admission() {
+  local n=$1 reread=$2
+  setup_enq_base "$n" "$base_plain"
+  if [ "$reread" = error.json ]; then
+    sc_file "$n" error.json "$(jq '.data.repository.pullRequest.headRepository=null | .errors=[{type:"INTERNAL"}]' "$(sc_dir "$n")/pr.json")"
+  fi
+  sc_file "$n" runs-prog.json "$(mk_pr_runs in_progress null)"
+  sc_call "$n" 'api repos/o/r' repo.json
+  sc_call "$n" 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+  sc_call "$n" 'api graphql *pullRequest*number=7' pr.json
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+  sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+  sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
+  sc_call "$n" 'api graphql *pullRequest*number=7' "$reread"
+  if [ "$reread" = absent.json ]; then
+    sc_file "$n" absent.json "$(jq '.data.repository.pullRequest=null' "$(sc_dir "$n")/pr.json")"
+    run_mq -C "$co_plain" -d "$(sc_dir "$n")" -e 'repository identity' "$n" 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+    assert_calls "$n" '^sleep 120$' 1
+    assert_calls "$n" 'enqueuePullRequest' 0
+    return
+  fi
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+  sc_call "$n" "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+  sc_call "$n" 'api repos/o/r/branches/main' branch.json
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' pr.json
+  sc_call "$n" 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+  sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
+  sc_call "$n" 'api graphql *enqueuePullRequest*' enq.json
+  run_mq -C "$co_plain" -d "$(sc_dir "$n")" "$n" 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+  assert_calls "$n" '^sleep 120$' 1
+  assert_calls "$n" 'enqueuePullRequest' 1
+}
+check_pending_admission enq_pr_wait_then_admit pr.json
+check_pending_admission enq_transient error.json
+check_pending_admission enq_absent_request absent.json
 
 # 6b. Missing assessed-base commit in local git fails closed BEFORE polling (exit 20, zero sleeps/mutations; C-019).
 setup_enq_base enq_missing_base_commit_20 "$SHA_BASE2"
@@ -797,7 +1042,7 @@ assert_calls enq_health_rev_mismatch 'enqueuePullRequest' 0
 
 # 6d. Job completed_at > mergedAt or Placeholder step present -> exit 13 (merged-unverified).
 sc_init wait_job_after_merge_13
-sc_file wait_job_after_merge_13 repo.json '{"default_branch":"main"}'
+sc_file wait_job_after_merge_13 repo.json "$repo_json"
 sc_file wait_job_after_merge_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_job_after_merge_13 comp.json '{"status":"identical"}'
 sc_file wait_job_after_merge_13 rules.json "$(mk_rules_queue)"
@@ -816,7 +1061,7 @@ sc_call wait_job_after_merge_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/j
 run_mq -d "$(sc_dir wait_job_after_merge_13)" wait_job_after_merge_13 13 '^merged-unverified .* failed verification \(fail:completed-after-merge' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_placeholder_step_13
-sc_file wait_placeholder_step_13 repo.json '{"default_branch":"main"}'
+sc_file wait_placeholder_step_13 repo.json "$repo_json"
 sc_file wait_placeholder_step_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_placeholder_step_13 comp.json '{"status":"identical"}'
 sc_file wait_placeholder_step_13 rules.json "$(mk_rules_queue)"
@@ -836,7 +1081,7 @@ run_mq -d "$(sc_dir wait_placeholder_step_13)" wait_placeholder_step_13 13 '^mer
 
 # 6e. Stale watcher lock from dead PID is cleaned safely.
 sc_init wait_stale_lock_cleaned
-sc_file wait_stale_lock_cleaned repo.json '{"default_branch":"main"}'
+sc_file wait_stale_lock_cleaned repo.json "$repo_json"
 sc_file wait_stale_lock_cleaned pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
 sc_call wait_stale_lock_cleaned 'api repos/o/r' repo.json
 sc_call wait_stale_lock_cleaned 'api graphql *pullRequest*number=7' pr-closed.json
@@ -861,7 +1106,7 @@ fi
 # --- 7. Preflight regressions (Spec & Counterexample findings) ------------------------
 # 7a. Persistent timeline failure in mq wait (after observing queued) escalates 20 after 30m with exponential backoff.
 sc_init wait_timeline_err_timeout_20
-sc_file wait_timeline_err_timeout_20 repo.json '{"default_branch":"main"}'
+sc_file wait_timeline_err_timeout_20 repo.json "$repo_json"
 sc_file wait_timeline_err_timeout_20 pr-queued.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_timeline_err_timeout_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_call wait_timeline_err_timeout_20 'api repos/o/r' repo.json
@@ -873,7 +1118,7 @@ assert_calls wait_timeline_err_timeout_20 '^sleep 600$' 2
 
 # 7b. Unparseable att2 timestamp fails closed (13), and queued post-merge rerun retries then passes (0).
 sc_init wait_att2_unparseable_13
-sc_file wait_att2_unparseable_13 repo.json '{"default_branch":"main"}'
+sc_file wait_att2_unparseable_13 repo.json "$repo_json"
 sc_file wait_att2_unparseable_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_att2_unparseable_13 comp.json '{"status":"identical"}'
 sc_file wait_att2_unparseable_13 rules.json "$(mk_rules_queue)"
@@ -890,7 +1135,7 @@ sc_call wait_att2_unparseable_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/2"
 run_mq -d "$(sc_dir wait_att2_unparseable_13)" wait_att2_unparseable_13 13 '^merged-unverified .* rerun before merge or has unparseable' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_att2_queued_then_post_merge_ok
-sc_file wait_att2_queued_then_post_merge_ok repo.json '{"default_branch":"main"}'
+sc_file wait_att2_queued_then_post_merge_ok repo.json "$repo_json"
 sc_file wait_att2_queued_then_post_merge_ok pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_att2_queued_then_post_merge_ok comp.json '{"status":"identical"}'
 sc_file wait_att2_queued_then_post_merge_ok rules.json "$(mk_rules_queue)"
@@ -932,7 +1177,7 @@ assert_calls enq_duplicate_open_pr_20 'enqueuePullRequest' 0
 
 # 7e. head_index == -1 (head missing from timeline) does not match older events.
 sc_init wait_missing_head_tl_ignores_stale_removal
-sc_file wait_missing_head_tl_ignores_stale_removal repo.json '{"default_branch":"main"}'
+sc_file wait_missing_head_tl_ignores_stale_removal repo.json "$repo_json"
 sc_file wait_missing_head_tl_ignores_stale_removal pr-queued.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_missing_head_tl_ignores_stale_removal pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_file wait_missing_head_tl_ignores_stale_removal tl.json '{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"PullRequestCommit","commit":{"oid":"'"$SHA_HEAD2"'"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T10:04:00Z","reason":"failed_checks","actor":{"login":"github-merge-queue"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}}]}}}}}'
@@ -944,7 +1189,7 @@ run_mq -d "$(sc_dir wait_missing_head_tl_ignores_stale_removal)" wait_missing_he
 
 # 7f. Same-head re-enqueue ignores earlier attempt's RemovedFromMergeQueueEvent before AddedToMergeQueueEvent.
 sc_init wait_reenqueue_ignores_prior_removal
-sc_file wait_reenqueue_ignores_prior_removal repo.json '{"default_branch":"main"}'
+sc_file wait_reenqueue_ignores_prior_removal repo.json "$repo_json"
 sc_file wait_reenqueue_ignores_prior_removal pr-queued.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_reenqueue_ignores_prior_removal pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_file wait_reenqueue_ignores_prior_removal pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
@@ -1023,9 +1268,20 @@ else
   not_ok wait_lock_eperm_preserved_20 "rc=$rc pid=$(cat "$eperm_lock/pid" 2>/dev/null || echo missing) calls=$(wc -l <"$SB_CALLS")"
 fi
 
+# A watcher from the prior version owns just the canonical spelling.
+sc_init wait_legacy_owner
+sc_file wait_legacy_owner repo.json "$repo_json"
+sc_call wait_legacy_owner 'api repos/o/old' repo.json
+make_sandbox wait_legacy_owner
+legacy="$SB_HOME/.local/state/mq-watch/$repo_hash/pr-7-$SHA_HEAD.lock"
+mkdir -p "$legacy"
+echo "$$" >"$legacy/pid"
+run_mq -d "$(sc_dir wait_legacy_owner)" -e 'another watcher' wait_legacy_owner 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/old
+if [ "$(cat "$legacy/pid")" = "$$" ]; then ok legacy_owner_preserved; else not_ok legacy_owner_preserved; fi
+
 # 8d. C-009: Three competing starters against a confirmed-dead stale lock -> at most one polls, other two exit 20.
 sc_init wait_three_starters_stale_lock
-sc_file wait_three_starters_stale_lock repo.json '{"default_branch":"main"}'
+sc_file wait_three_starters_stale_lock repo.json "$repo_json"
 sc_file wait_three_starters_stale_lock pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
 sc_call wait_three_starters_stale_lock 'api repos/o/r' repo.json
 sc_call wait_three_starters_stale_lock 'api graphql *mergeQueueEntry*number=7' pr-closed.json
@@ -1091,7 +1347,7 @@ assert_calls wait_three_starters_stale_lock '^gh api repos/o/r$' 1
 
 # 8e. C-011: Missing run_attempt retries then passes; invalid run_attempt or attempt identity mismatch fails 13.
 sc_init wait_att_missing_then_valid_0
-sc_file wait_att_missing_then_valid_0 repo.json '{"default_branch":"main"}'
+sc_file wait_att_missing_then_valid_0 repo.json "$repo_json"
 sc_file wait_att_missing_then_valid_0 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_att_missing_then_valid_0 comp.json '{"status":"identical"}'
 sc_file wait_att_missing_then_valid_0 rules.json "$(mk_rules_queue)"
@@ -1112,7 +1368,7 @@ sc_call wait_att_missing_then_valid_0 "api repos/o/r/actions/runs/$RUN_MG/attemp
 run_mq -d "$(sc_dir wait_att_missing_then_valid_0)" wait_att_missing_then_valid_0 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_att1_id_mismatch_13
-sc_file wait_att1_id_mismatch_13 repo.json '{"default_branch":"main"}'
+sc_file wait_att1_id_mismatch_13 repo.json "$repo_json"
 sc_file wait_att1_id_mismatch_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_att1_id_mismatch_13 comp.json '{"status":"identical"}'
 sc_file wait_att1_id_mismatch_13 rules.json "$(mk_rules_queue)"
@@ -1127,7 +1383,7 @@ sc_call wait_att1_id_mismatch_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1"
 run_mq -d "$(sc_dir wait_att1_id_mismatch_13)" wait_att1_id_mismatch_13 13 '^merged-unverified .* identity mismatch' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_att2_sha_mismatch_13
-sc_file wait_att2_sha_mismatch_13 repo.json '{"default_branch":"main"}'
+sc_file wait_att2_sha_mismatch_13 repo.json "$repo_json"
 sc_file wait_att2_sha_mismatch_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_att2_sha_mismatch_13 comp.json '{"status":"identical"}'
 sc_file wait_att2_sha_mismatch_13 rules.json "$(mk_rules_queue)"
@@ -1167,7 +1423,7 @@ run_mq -C "$co_plain" -d "$(sc_dir enq_jobs_empty_then_complete_0)" enq_jobs_emp
 assert_calls enq_jobs_empty_then_complete_0 '^sleep 120$' 1
 
 sc_init wait_jobs_missing_ci_health_then_complete_0
-sc_file wait_jobs_missing_ci_health_then_complete_0 repo.json '{"default_branch":"main"}'
+sc_file wait_jobs_missing_ci_health_then_complete_0 repo.json "$repo_json"
 sc_file wait_jobs_missing_ci_health_then_complete_0 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_jobs_missing_ci_health_then_complete_0 comp.json '{"status":"identical"}'
 sc_file wait_jobs_missing_ci_health_then_complete_0 rules.json "$(mk_rules_queue ci-health)"
@@ -1244,7 +1500,7 @@ assert_calls enq_two_unattributed_runs_20 'enqueuePullRequest' 0
 
 # 8i. C-018: Removing ci-health from live rules cannot rescue a skipped ci-health job in attempt 1 (13).
 sc_init wait_removed_live_rule_skipped_lane_13
-sc_file wait_removed_live_rule_skipped_lane_13 repo.json '{"default_branch":"main"}'
+sc_file wait_removed_live_rule_skipped_lane_13 repo.json "$repo_json"
 sc_file wait_removed_live_rule_skipped_lane_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_removed_live_rule_skipped_lane_13 comp.json '{"status":"identical"}'
 sc_file wait_removed_live_rule_skipped_lane_13 rules.json "$(mk_rules_queue)"
@@ -1279,7 +1535,7 @@ run_mq -C "$co_plain" -d "$(sc_dir enq_setup_named_task_skipped_run_15)" enq_set
 assert_calls enq_setup_named_task_skipped_run_15 'enqueuePullRequest' 0
 
 sc_init wait_setup_named_task_skipped_run_13
-sc_file wait_setup_named_task_skipped_run_13 repo.json '{"default_branch":"main"}'
+sc_file wait_setup_named_task_skipped_run_13 repo.json "$repo_json"
 sc_file wait_setup_named_task_skipped_run_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_setup_named_task_skipped_run_13 comp.json '{"status":"identical"}'
 sc_file wait_setup_named_task_skipped_run_13 rules.json "$(mk_rules_queue ci-health)"
@@ -1323,7 +1579,7 @@ assert_calls enq_same_second_skipped_draft_then_ready_0 'enqueuePullRequest' 1
 
 # 8l. C-024: Delayed second addition and live entry never return 10/16 for previous removal; resumes when visible, escalates 20 if persistent.
 sc_init wait_delayed_readmission_resumes_0
-sc_file wait_delayed_readmission_resumes_0 repo.json '{"default_branch":"main"}'
+sc_file wait_delayed_readmission_resumes_0 repo.json "$repo_json"
 sc_file wait_delayed_readmission_resumes_0 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_file wait_delayed_readmission_resumes_0 pr-queued.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
 sc_file wait_delayed_readmission_resumes_0 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
@@ -1346,7 +1602,7 @@ sc_call wait_delayed_readmission_resumes_0 "api repos/o/r/actions/runs/$RUN_MG/a
 run_mq -d "$(sc_dir wait_delayed_readmission_resumes_0)" wait_delayed_readmission_resumes_0 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 sc_init wait_delayed_readmission_persists_20
-sc_file wait_delayed_readmission_persists_20 repo.json '{"default_branch":"main"}'
+sc_file wait_delayed_readmission_persists_20 repo.json "$repo_json"
 sc_file wait_delayed_readmission_persists_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_call wait_delayed_readmission_persists_20 'api repos/o/r' repo.json
 sc_call wait_delayed_readmission_persists_20 'api graphql *mergeQueueEntry*number=7' pr-open.json*4
@@ -1354,7 +1610,7 @@ run_mq -d "$(sc_dir wait_delayed_readmission_persists_20)" wait_delayed_readmiss
 
 # 8m. C-011 verify follow-up: float-formatted integer run_attempt=2.0 still detects pre-merge rerun (13).
 sc_init wait_att_float_2_0_pre_merge_13
-sc_file wait_att_float_2_0_pre_merge_13 repo.json '{"default_branch":"main"}'
+sc_file wait_att_float_2_0_pre_merge_13 repo.json "$repo_json"
 sc_file wait_att_float_2_0_pre_merge_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_att_float_2_0_pre_merge_13 comp.json '{"status":"identical"}'
 sc_file wait_att_float_2_0_pre_merge_13 rules.json "$(mk_rules_queue)"
@@ -1400,8 +1656,8 @@ assert_calls enq_jobs_null_completed_and_partial_steps_0 '^sleep 120$' 2
 
 # 8o. C-024 verify follow-up: same-second prior manual removal (10:02:00 == new enqueuedAt) without new Add event never exits 16.
 sc_init wait_same_second_prev_removal_no_new_add_20
-sc_file wait_same_second_prev_removal_no_new_add_20 repo.json '{"default_branch":"main"}'
-sc_file wait_same_second_prev_removal_no_new_add_20 pr-queued.json '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":"2026-12-14T10:02:00Z","headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
+sc_file wait_same_second_prev_removal_no_new_add_20 repo.json "$repo_json"
+sc_file wait_same_second_prev_removal_no_new_add_20 pr-queued.json '{"data":{"repository":{"id":"R_1","nameWithOwner":"o/r","pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"id":"R_1","nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":"2026-12-14T10:02:00Z","headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
 sc_file wait_same_second_prev_removal_no_new_add_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_file wait_same_second_prev_removal_no_new_add_20 tl.json "$(mk_tl_ready "$SHA_HEAD" ',{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-14T10:01:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T10:02:00Z","reason":"manual","actor":{"login":"the-sarge"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}}')"
 sc_call wait_same_second_prev_removal_no_new_add_20 'api repos/o/r' repo.json
@@ -1452,7 +1708,7 @@ assert_calls enq_multi_pr_assoc_20 'enqueuePullRequest' 0
 
 # 8r. C-018 quoted YAML key ("ci-health":) in landed ci.yml still prevents false 0 after live rule removal.
 sc_init wait_quoted_ci_health_landed_13
-sc_file wait_quoted_ci_health_landed_13 repo.json '{"default_branch":"main"}'
+sc_file wait_quoted_ci_health_landed_13 repo.json "$repo_json"
 sc_file wait_quoted_ci_health_landed_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_quoted_ci_health_landed_13 comp.json '{"status":"identical"}'
 sc_file wait_quoted_ci_health_landed_13 rules.json "$(mk_rules_queue)"
@@ -1474,8 +1730,8 @@ run_mq -d "$(sc_dir wait_quoted_ci_health_landed_13)" wait_quoted_ci_health_land
 
 # 8s. C-024 empty enqueuedAt on live entry preserves uncertainty (exits 20, never 16).
 sc_init wait_empty_enqueued_at_20
-sc_file wait_empty_enqueued_at_20 repo.json '{"default_branch":"main"}'
-sc_file wait_empty_enqueued_at_20 pr-queued-nots.json '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":null,"headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
+sc_file wait_empty_enqueued_at_20 repo.json "$repo_json"
+sc_file wait_empty_enqueued_at_20 pr-queued-nots.json '{"data":{"repository":{"id":"R_1","nameWithOwner":"o/r","pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"id":"R_1","nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":null,"headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
 sc_file wait_empty_enqueued_at_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_call wait_empty_enqueued_at_20 'api repos/o/r' repo.json
 sc_call wait_empty_enqueued_at_20 'api graphql *mergeQueueEntry*number=7' pr-queued-nots.json
@@ -1584,7 +1840,7 @@ run_mq -C "$co_plain" -d "$(sc_dir enq_runs_truncated_then_competing_20)" -e 'mu
 assert_calls enq_runs_truncated_then_competing_20 'enqueuePullRequest' 0
 
 sc_init wait_runs_truncated_then_duplicate_13
-sc_file wait_runs_truncated_then_duplicate_13 repo.json '{"default_branch":"main"}'
+sc_file wait_runs_truncated_then_duplicate_13 repo.json "$repo_json"
 sc_file wait_runs_truncated_then_duplicate_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
 sc_file wait_runs_truncated_then_duplicate_13 comp.json '{"status":"identical"}'
 sc_file wait_runs_truncated_then_duplicate_13 rules.json "$(mk_rules_queue)"
@@ -1619,9 +1875,9 @@ assert_calls enq_partial_mut_with_err_20 'enqueuePullRequest' 1
 
 # 9e. C-008: Valid entry A followed by replacement entry B with null enqueuedAt clears stale bound -> exits 20 (never 16).
 sc_init wait_stale_enqueued_at_cleared_20
-sc_file wait_stale_enqueued_at_cleared_20 repo.json '{"default_branch":"main"}'
+sc_file wait_stale_enqueued_at_cleared_20 repo.json "$repo_json"
 sc_file wait_stale_enqueued_at_cleared_20 pr-q1.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
-sc_file wait_stale_enqueued_at_cleared_20 pr-q2-null.json '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":null,"headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
+sc_file wait_stale_enqueued_at_cleared_20 pr-q2-null.json '{"data":{"repository":{"id":"R_1","nameWithOwner":"o/r","pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"id":"R_1","nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":null,"headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
 sc_file wait_stale_enqueued_at_cleared_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
 sc_call wait_stale_enqueued_at_cleared_20 'api repos/o/r' repo.json
 sc_call wait_stale_enqueued_at_cleared_20 'api graphql *mergeQueueEntry*number=7' pr-q1.json
@@ -1777,6 +2033,105 @@ else
   not_ok fake_gh_rejects_excess_repeat "snippet failed"
 fi
 
+# Concurrent fake sleeps must preserve every increment, in any completion order.
+if run_sourced_mq concurrent_clock "$readers_dir" '
+  children=()
+  for ((i=0; i<20; i++)); do
+    mq_sleep 1 &
+    children+=("$!")
+  done
+  failed=0
+  for pid in "${children[@]}"; do wait "$pid" || failed=1; done
+  now
+  [ "$failed" = 0 ]
+' && [ "$(cat "$SB_DIR/out")" = 1796083220 ] && [ ! -s "$SB_DIR/err" ]; then
+  ok concurrent_clock
+else
+  not_ok concurrent_clock "$(cat "$SB_DIR/out" "$SB_DIR/err")"
+fi
+assert_calls concurrent_clock '^sleep 1$' 20
+
+# TERM during stale recovery must not strand the acquired mutex.
+sc_init wait_term
+rc=0
+run_sourced_mq wait_term "$(sc_dir wait_term)" '
+  dir="$XDG_STATE_HOME/mq-watch/$(mq_sha256_str o/r)/pr-7-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.lock"
+  mkdir -p "$dir"
+  echo 999999 >"$dir/pid"
+  cat() {
+    if [ "$1" = "$dir/pid" ] && [ ! -f "$MQ_TEST_STATE/interrupted" ]; then
+      : >"$MQ_TEST_STATE/interrupted"
+      kill -TERM "$$"
+    fi
+    command cat "$@"
+  }
+  cmd_wait 7 --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --repo o/r
+' || rc=$?
+if [ "$rc" = 143 ] && [ -f "$SB_STATE/interrupted" ] && [ ! -s "$SB_CALLS" ] &&
+   [ -z "$(find "$SB_HOME" -name '*.mtx*' -print)" ]; then
+  ok wait_term
+else
+  not_ok wait_term "exit=$rc $(find "$SB_HOME" -name '*.mtx*' -print)"
+fi
+
+# Isolate each watcher in a new process group. Interrupt the creator after
+# mkdir succeeds or the releaser before rmdir, never the test runner.
+check_group_term() {
+  local n="wait_group_term_$1" real tool=$1 pid rc=0
+  sc_init "$n"
+  sc_file "$n" repo.json "$repo_json"
+  sc_file "$n" closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
+  sc_call "$n" 'api repos/o/r' repo.json
+  sc_call "$n" 'api graphql *mergeQueueEntry*number=7' closed.json
+  make_sandbox "$n"
+  if [ "$tool" = gnumkdir ]; then real=$(command -v mkdir); else real=$(command -v rmdir); fi
+  cat >"$SB_BIN/$tool" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ "$operation" = gnumkdir ]; then "$real" "$@"; fi
+if [[ $1 = *.mtx ]] && [ ! -f "$MQ_TEST_STATE/sent" ]; then
+  : >"$MQ_TEST_STATE/sent"
+  kill -TERM -- "-$watch_group"
+fi
+if [ "$operation" = rmdir ]; then "$real" "$@"; fi
+SH
+  chmod +x "$SB_BIN/$tool"
+  set -m
+  env PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
+    MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_STATE="$SB_STATE" \
+    MQ_TEST_SCENARIO="$(sc_dir "$n")" MQ_TEST_CALLS="$SB_CALLS" real="$real" operation="$tool" \
+    "$BASH" -c '
+      export watch_group=$$
+      if [ "$operation" != before_guard ]; then exec "$@"; fi
+      . "$2"
+      shift 2
+      # Interrupt the release child before it can install its first trap.
+      trap() {
+        if [ "${FUNCNAME[1]}" = mq_lock_rmdir ] && [ ! -e "$MQ_TEST_STATE/sent" ]; then
+          : >"$MQ_TEST_STATE/sent"
+          kill -TERM -- "-$watch_group"
+        fi
+        builtin trap "$@"
+      }
+      main "$@"
+    ' _ "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r \
+    >"$SB_DIR/out" 2>"$SB_DIR/err" &
+  pid=$!
+  set +m
+  wait "$pid" || rc=$?
+  if [ "$rc" != 143 ] || [ ! -f "$SB_STATE/sent" ] || [ -s "$SB_CALLS" ] ||
+     [ -n "$(find "$SB_HOME" -name '*.lock*' -print)" ]; then
+    not_ok "$n" "exit=$rc $(cat "$SB_DIR/err") $(find "$SB_HOME" -name '*.lock*' -print)"
+    return
+  fi
+  rm "$SB_BIN/$tool"
+  run_mq -d "$(sc_dir "$n")" "$n" 11 '^closed ' -- wait 7 --head "$SHA_HEAD" --repo o/r
+  assert_calls "$n" 'mergeQueueEntry' 1
+}
+check_group_term gnumkdir
+check_group_term rmdir
+check_group_term before_guard
+
 # 10d. mq_lock_mkdir prefers gnumkdir across all 5 exclusive lock sites (acquire/release mtx, fresh lock, stale reclaim, clock lock).
 make_sandbox wait_prefers_gnumkdir_shim
 shim_bin="$SB_BIN"
@@ -1791,7 +2146,7 @@ chmod +x "$shim_bin/gnumkdir"
 run_mq -d "$(sc_dir wait_merged_ahead_another_pr_landed)" -E "PATH=$shim_bin:$PATH" wait_prefers_gnumkdir 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
 mtx_hits=$(grep -Ec '\.lock\.mtx$' "$gnumkdir_log" || true)
 lock_hits=$(grep -Ec '\.lock$' "$gnumkdir_log" || true)
-if [ "$mtx_hits" -eq 2 ] && [ "$lock_hits" -eq 1 ]; then
+if [ "$mtx_hits" -eq 4 ] && [ "$lock_hits" -eq 2 ]; then
   ok wait_prefers_gnumkdir_invoked
 else
   not_ok wait_prefers_gnumkdir_invoked "mtx_hits=$mtx_hits lock_hits=$lock_hits log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
@@ -1810,7 +2165,7 @@ rc=0
 ) >"$SB_DIR/out" 2>"$SB_DIR/err" || rc=$?
 rmtx_hits=$(grep -Ec '\.lock\.mtx$' "$gnumkdir_log" || true)
 rlock_hits=$(grep -Ec '\.lock$' "$gnumkdir_log" || true)
-if [ "$rc" -eq 0 ] && [ "$rmtx_hits" -eq 2 ] && [ "$rlock_hits" -eq 2 ]; then
+if [ "$rc" -eq 0 ] && [ "$rmtx_hits" -eq 4 ] && [ "$rlock_hits" -eq 2 ]; then
   ok wait_reclaim_prefers_gnumkdir_invoked
 else
   not_ok wait_reclaim_prefers_gnumkdir_invoked "rc=$rc mtx_hits=$rmtx_hits lock_hits=$rlock_hits log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
@@ -1844,8 +2199,38 @@ if [ "\${1:-}" = -p ]; then exec "$real_mkdir" "\$@"; fi
 exit 0
 EOF
 chmod +x "$uutils_bin/mkdir"
+# A GNU caller arrives while the fallback is inside a false-success mkdir.
+if run_sourced_mq mixed_lock "$readers_dir" "PATH=\"$uutils_bin\"; "'
+  mkdir() {
+    (
+      gnumkdir() { "'"$real_mkdir"'" "$@"; }
+      : >"$MQ_TEST_STATE/attempted"
+      if mq_lock_mkdir "$1"; then : >"$MQ_TEST_STATE/second-owner"; fi
+    )
+    command mkdir "$1"
+  }
+  mq_lock_mkdir "$MQ_TEST_STATE/shared"
+  mq_lock_rmdir "$MQ_TEST_STATE/shared"
+  [ -e "$MQ_TEST_STATE/attempted" ] && [ ! -e "$MQ_TEST_STATE/second-owner" ]
+'; then
+  ok mixed_lock
+else
+  not_ok mixed_lock "GNU caller bypassed the fallback guard"
+fi
+
+# Exercise the held directory with no GNU companion and a false-success mkdir.
+if run_sourced_mq fake_gh_uutils "$readers_dir" "PATH=\"$uutils_bin\"; . \"\$MQ_TEST_SCENARIO/readers.sh\" normal" &&
+   [ "$(cat "$SB_DIR/out")" = 20 ] && [ "$(cat "$SB_STATE/remaining")" = 0 ] &&
+   [ ! -s "$SB_STATE/errors" ] && [ ! -s "$SB_DIR/err" ]; then
+  ok fake_gh_uutils
+else
+  not_ok fake_gh_uutils "$(cat "$SB_DIR/out" "$SB_DIR/err")"
+fi
+assert_calls fake_gh_uutils '^gh api repos/o/r/pulls/1$' 20
+
+make_sandbox wait_uutils_mkdir_fallback
 sc_init wait_uutils_mkdir_fallback
-sc_file wait_uutils_mkdir_fallback repo.json '{"default_branch":"main"}'
+sc_file wait_uutils_mkdir_fallback repo.json "$repo_json"
 sc_file wait_uutils_mkdir_fallback pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
 sc_call wait_uutils_mkdir_fallback 'api repos/o/r' repo.json
 sc_call wait_uutils_mkdir_fallback 'api graphql *mergeQueueEntry*number=7' pr-closed.json
