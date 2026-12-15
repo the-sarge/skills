@@ -97,6 +97,7 @@ required_jobs=""
 needs_edges=""
 has_merge_group=0
 has_ci_health=0
+ci_health_uses_task=0
 printf '## Required workflow `.github/workflows/ci.yml`\n\n'
 if ! test -f "$ci_yml"; then
   printf -- '- Missing\n\n'
@@ -151,6 +152,10 @@ else
     test -n "$stepsjson" || stepsjson='[]'
     jj() { printf '%s' "$jobjson" | jq -e "$1" >/dev/null 2>&1; }
     js() { printf '%s' "$stepsjson" | jq -e "$1" >/dev/null 2>&1; }
+    printf '%s' "$jobjson" | jq -e --arg job "$job" '(has("name") | not) or (.name == $job)' >/dev/null 2>&1 \
+      || deviate CI-JOB-NAME "ci.yml: job $job display name must be absent or identical to job ID '$job' so GitHub check and job names match rulesets and mq"
+    js 'all(.[]; (type=="object" and (.name // "") == "Placeholder") | not)' \
+      || deviate CI-TARGET "ci.yml: job $job must not use the reserved step name 'Placeholder'"
     jj '(.steps? // []) | (type=="array") and all(type=="object")' \
       || deviate CI-PIN "ci.yml: job $job has a step that is not a mapping; every step must be a run step or a SHA-pinned uses step"
     while IFS= read -r uses; do
@@ -232,8 +237,8 @@ else
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
     if test "$job" = ci-health; then
-      # ci-health checks out the exact trusted base SHA expression unconditionally into the workspace root
-      # BEFORE running scripts/main-ci-health.sh (or task ci-health) with a standard executing shell (C-001, C-014).
+      # ci-health checks out the exact trusted base SHA expression unconditionally (non-masked,
+      # case-insensitive checkout inputs) into workspace root BEFORE running the health step.
       if test "$has_merge_group" -eq 1; then
         printf '%s' "$wf" | jq -e --arg job "$job" '
           (.jobs[$job].steps? // []) as $steps
@@ -242,15 +247,17 @@ else
           | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
           and (
             $steps[$co_idx[0]] as $co
+            | (($co.with? // {}) | if type=="object" then with_entries(.key |= ascii_downcase) else {} end) as $w
             | (($co | has("if")) | not)
-            and ((($co.with? // {}) | has("path") | not) or ($co.with.path == "") or ($co.with.path == "."))
-            and ((($co.with? // {}) | has("repository") | not))
-            and (($co.with.ref // "") | type=="string")
-            and ($co.with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
-            and (($co.with["fetch-depth"] // 1) | (. == 0 or . == 1))
+            and ((($co | has("continue-on-error")) | not) or ($co["continue-on-error"] == false))
+            and ((($w | has("path")) | not) or ($w.path == "") or ($w.path == "."))
+            and (($w | has("repository")) | not)
+            and (($w.ref // "") | type=="string")
+            and ($w.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
+            and (($w["fetch-depth"] // 1) | (. == 0 or . == 1))
             and ((($steps[$run_idx[0]]["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
           )' >/dev/null 2>&1 \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must unconditionally check out this repository at \${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }} (fetch-depth 1 or 0, workspace root) before the health run step"
+          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must unconditionally check out this repository (non-masked) at \${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }} (fetch-depth 1 or 0, workspace root) before the health run step"
       else
         printf '%s' "$wf" | jq -e --arg job "$job" '
           (.jobs[$job].steps? // []) as $steps
@@ -259,15 +266,17 @@ else
           | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
           and (
             $steps[$co_idx[0]] as $co
+            | (($co.with? // {}) | if type=="object" then with_entries(.key |= ascii_downcase) else {} end) as $w
             | (($co | has("if")) | not)
-            and ((($co.with? // {}) | has("path") | not) or ($co.with.path == "") or ($co.with.path == "."))
-            and ((($co.with? // {}) | has("repository") | not))
-            and (($co.with.ref // "") | type=="string")
-            and ($co.with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
-            and (($co.with["fetch-depth"] // 1) | (. == 0 or . == 1))
+            and ((($co | has("continue-on-error")) | not) or ($co["continue-on-error"] == false))
+            and ((($w | has("path")) | not) or ($w.path == "") or ($w.path == "."))
+            and (($w | has("repository")) | not)
+            and (($w.ref // "") | type=="string")
+            and ($w.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
+            and (($w["fetch-depth"] // 1) | (. == 0 or . == 1))
             and ((($steps[$run_idx[0]]["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
           )' >/dev/null 2>&1 \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must unconditionally check out this repository at \${{ github.event.pull_request.base.sha }} (fetch-depth 1 or 0, workspace root) before the health run step"
+          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must unconditionally check out this repository (non-masked) at \${{ github.event.pull_request.base.sha }} (fetch-depth 1 or 0, workspace root) before the health run step"
       fi
       printf '%s' "$wf" | jq -e --arg job "$job" '
         (.jobs[$job].steps? // []) as $steps
@@ -286,6 +295,9 @@ else
               else null end) as $sh
              | $sh == null or (($sh | type=="string") and ($sh | IN("bash","sh","pwsh","powershell"))))' >/dev/null 2>&1 \
         || deviate CI-TARGET "ci.yml: job ci-health must have one unconditional, non-masked run step with a standard shell invoking ./scripts/main-ci-health.sh or task ci-health (unnamed, or named 'Health gate' / 'Health') and no other step colliding with those names"
+      if js '[.[] | select(type=="object" and has("run") and (.run | type=="string") and (.run | test("^task ci-health[[:space:]]*$")))] | length > 0'; then
+        ci_health_uses_task=1
+      fi
       if ! test -x "$repo_root/scripts/main-ci-health.sh"; then
         deviate CI-HEALTH-SCRIPT "scripts/main-ci-health.sh: missing or not executable (required by ci-health job)"
       fi
@@ -306,14 +318,21 @@ else
               else null end) as $sh
              | $sh == null or (($sh | type=="string") and ($sh | IN("bash","sh","pwsh","powershell"))))' >/dev/null 2>&1 \
         || deviate CI-TARGET "ci.yml: job $job must have one unconditional, non-masked run step with a standard shell: $target (unnamed, or named 'Task') and no other step colliding with those names"
-      js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@")))] as $co
-          | ($co | length) > 0
-          and all($co[];
-            ((.with? // {}) | type=="object")
-            and .with["fetch-depth"] == 0
-            and ((.with | has("ref")) | not)
-            and ((.with | has("repository")) | not))' \
-        || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out the event revision of this repository with fetch-depth: 0 (no ref or repository override)"
+      js '. as $steps
+          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? // "") | type=="string") and (($steps[.].uses? // "") | startswith("actions/checkout@")))] as $co_idx
+          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
+          | ($co_idx | length) > 0
+          and ($run_idx | length) == 1
+          and all($co_idx[];
+            . < $run_idx[0]
+            and ($steps[.] as $co
+              | (($co | has("if")) | not)
+              and ((($co | has("continue-on-error")) | not) or ($co["continue-on-error"] == false))
+              and ((($co.with? // {}) | if type=="object" then with_entries(.key |= ascii_downcase) else {} end) as $w
+                | $w["fetch-depth"] == 0
+                and (($w | has("ref")) | not)
+                and (($w | has("repository")) | not))))' \
+        || deviate CI-FETCH-DEPTH "ci.yml: job $job must unconditionally check out the event revision of this repository (non-masked, fetch-depth: 0, no ref or repository override) before the task step"
       if test "$has_merge_group" -eq 1; then
         printf '%s' "$wf" | jq -e --arg job "$job" '
           ([(.jobs[$job].steps? // [])[] | select(type=="object" and has("run"))][0] // {}) as $rstep
@@ -442,6 +461,9 @@ if test -z "$taskfile"; then
   if test "${release_workflow_count:-0}" -gt 0; then
     deviate TASK-RELEASE-GATE-MISSING 'Taskfile.yml: not found; task release-gate is required because a tag-push workflow exists'
   fi
+  if test "${ci_health_uses_task:-0}" -eq 1; then
+    deviate TASK-LANE-MISSING 'Taskfile.yml: not found; task ci-health is required by job ci-health'
+  fi
 else
   tasks_json="$(yq -o=json -I=0 '.tasks // {}' "$taskfile" 2>/dev/null)" || tasks_json=''
   case "$tasks_json" in '{'*) ;; *) tasks_json='{}' ;; esac
@@ -458,7 +480,12 @@ else
   while IFS= read -r job; do
     test -n "$job" || continue
     case "$job" in
-      ci-required | ci-health) ;;
+      ci-required) ;;
+      ci-health)
+        if test "${ci_health_uses_task:-0}" -eq 1; then
+          has_task ci-health || deviate TASK-LANE-MISSING "$(basename "$taskfile"): task ci-health is required by job ci-health"
+        fi
+        ;;
       ci-*) has_task "$job" || deviate TASK-LANE-MISSING "$(basename "$taskfile"): task $job is required by job $job" ;;
     esac
   done <<< "${job_names:-}"

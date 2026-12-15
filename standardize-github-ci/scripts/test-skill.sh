@@ -1266,6 +1266,96 @@ run_audit "$direct_with_health" CI_AUDIT_RULESET_JSON="$direct_rules"; out="$aud
 test "$audit_rc" -eq 0 || fail "audit: direct mode with executable scripts/main-ci-health.sh without ci-health must stay conformant (rc=$audit_rc):
 $out"
 
+# Compat #2: Job display name mismatch fails CI-JOB-NAME; identical name conforms; Placeholder step fails CI-TARGET.
+mq_bad_jname="$tmp/mq-bad-job-name"
+make_mq_repo "$mq_bad_jname" 0
+yq -i '.jobs["ci-required"].name = "Required CI"' "$mq_bad_jname/.github/workflows/ci.yml"
+run_audit "$mq_bad_jname"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-JOB-NAME`' <<< "$out"; }; then
+  fail "audit: ci-required display name != job ID must fail CI-JOB-NAME (rc=$audit_rc):
+$out"
+fi
+
+mq_same_jname="$tmp/mq-same-job-name"
+make_mq_repo "$mq_same_jname" 0
+yq -i '.jobs["ci-required"].name = "ci-required"' "$mq_same_jname/.github/workflows/ci.yml"
+run_audit "$mq_same_jname"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: ci-required display name identical to job ID must conform (rc=$audit_rc):
+$out"
+
+mq_placeholder="$tmp/mq-placeholder-step"
+make_mq_repo "$mq_placeholder" 0
+yq -i '.jobs["ci-required"].steps[0].name = "Placeholder"' "$mq_placeholder/.github/workflows/ci.yml"
+run_audit "$mq_placeholder"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: reserved Placeholder step name must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
+
+# Compat #3 + Verify #1: Integration checkout must be unconditional, non-masked, before Task, and case-insensitively free of ref/repository.
+mq_co_if="$tmp/mq-co-if"
+make_mq_repo "$mq_co_if" 0
+yq -i '.jobs["ci-required"].steps[0].if = "false"' "$mq_co_if/.github/workflows/ci.yml"
+run_audit "$mq_co_if"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-FETCH-DEPTH`' <<< "$out"; }; then
+  fail "audit: conditional checkout (if:) must fail CI-FETCH-DEPTH (rc=$audit_rc):
+$out"
+fi
+
+mq_co_coe="$tmp/mq-co-coe"
+make_mq_repo "$mq_co_coe" 0
+yq -i '.jobs["ci-required"].steps[0]["continue-on-error"] = true' "$mq_co_coe/.github/workflows/ci.yml"
+run_audit "$mq_co_coe"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-FETCH-DEPTH`' <<< "$out"; }; then
+  fail "audit: masked checkout (continue-on-error: true) must fail CI-FETCH-DEPTH (rc=$audit_rc):
+$out"
+fi
+
+mq_co_after="$tmp/mq-co-after"
+make_mq_repo "$mq_co_after" 0
+yq -i '.jobs["ci-required"].steps = [.jobs["ci-required"].steps[1], .jobs["ci-required"].steps[2], .jobs["ci-required"].steps[3], .jobs["ci-required"].steps[0]]' "$mq_co_after/.github/workflows/ci.yml"
+run_audit "$mq_co_after"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-FETCH-DEPTH`' <<< "$out"; }; then
+  fail "audit: checkout after Task must fail CI-FETCH-DEPTH (rc=$audit_rc):
+$out"
+fi
+
+mq_co_upper_ref="$tmp/mq-co-upper-ref"
+make_mq_repo "$mq_co_upper_ref" 0
+yq -i '.jobs["ci-required"].steps[0].with.REF = "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}"' "$mq_co_upper_ref/.github/workflows/ci.yml"
+run_audit "$mq_co_upper_ref"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-FETCH-DEPTH`' <<< "$out"; }; then
+  fail "audit: mixed-case with.REF override must fail CI-FETCH-DEPTH (rc=$audit_rc):
+$out"
+fi
+
+mq_h_upper_path="$tmp/mq-health-upper-path"
+make_mq_repo "$mq_h_upper_path" 1
+yq -i '.jobs["ci-health"].steps[0].with.Path = "trusted-base"' "$mq_h_upper_path/.github/workflows/ci.yml"
+run_audit "$mq_h_upper_path"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: mixed-case ci-health with.Path override must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# Compat #4: task ci-health requires Taskfile ci-health target; direct ./scripts/main-ci-health.sh stays exempt.
+mq_h_task_missing="$tmp/mq-health-task-missing"
+make_mq_repo "$mq_h_task_missing" 1
+yq -i '.jobs["ci-health"].steps[1].run = "task ci-health"' "$mq_h_task_missing/.github/workflows/ci.yml"
+run_audit "$mq_h_task_missing"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`TASK-LANE-MISSING`' <<< "$out"; }; then
+  fail "audit: task ci-health without Taskfile ci-health target must fail TASK-LANE-MISSING (rc=$audit_rc):
+$out"
+fi
+
+mq_h_task_ok="$tmp/mq-health-task-ok"
+make_mq_repo "$mq_h_task_ok" 1
+yq -i '.jobs["ci-health"].steps[1].run = "task ci-health"' "$mq_h_task_ok/.github/workflows/ci.yml"
+yq -i '.tasks["ci-health"].cmds = ["./scripts/main-ci-health.sh"]' "$mq_h_task_ok/Taskfile.yml"
+run_audit "$mq_h_task_ok"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: task ci-health with Taskfile ci-health target must conform (rc=$audit_rc):
+$out"
+
 # --- task ci end to end (only when `task` is installed)
 
 # Proves the Taskfile branch, not just the classifier: the asset's docs-check and
@@ -1404,6 +1494,7 @@ rg -Fq '## 9. Enabling or disabling GitHub'\''s native merge queue' "$migration"
 rg -Fq '### Roll back to direct mode' "$migration" || fail 'migration.md: must document atomic rollback to direct mode'
 rg -Fq 'For repositories already running in queue mode, preserve the active `merge_queue` ruleset' "$skill_md" || fail 'SKILL.md: must preserve active queue ruleset during ordinary standardization'
 rg -Fq 'For repositories already running in **queue mode** (an active `merge_queue` rule is present), preserve the active queue ruleset during ordinary standardization and never replace it with `assets/ruleset.json`' "$migration" || fail 'migration.md: must preserve active queue ruleset during ordinary standardization'
+rg -Fq 'in an **already-active queue**, do not land an executable `scripts/main-ci-health.sh` without `ci-health`' "$migration" || fail 'migration.md: must resolve first-time health bootstrap for already-active queues via §9 rollback'
 
 # --- shared review-loop protocol: one protocol, replacement decision, base updates
 # Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or

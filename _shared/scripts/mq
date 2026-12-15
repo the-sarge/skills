@@ -899,21 +899,30 @@ cmd_enqueue() {
     exit 15
   fi
 
-  local run_created='' poll_started_t='' runs_len=0 runs_tc='' sleep_s=0
+  local run_created='' poll_started_t='' runs_len=0 runs_tc='' sleep_s=0 rem_s=0
   poll_started_t=$(now)
   last_ok_t=$poll_started_t
   while :; do
+    now_t=$(now)
+    if [ "$((now_t - poll_started_t))" -ge 10800 ]; then
+      die 20 "enqueue: timed out waiting for post-ready pull_request checks"
+    fi
     gh_paginate runs_json '.workflow_runs' "repos/$repo/actions/runs?event=pull_request&head_sha=$head"
     if [ "$MQ_ERR" != ok ]; then
       now_t=$(now)
       if [ "$((now_t - last_ok_t))" -ge 1800 ]; then
         die 20 "enqueue: workflow runs unreadable for 30 minutes"
       fi
-      if [ "$((now_t - poll_started_t))" -ge 10800 ]; then
+      rem_s=$((10800 - (now_t - poll_started_t)))
+      if [ "$rem_s" -le 0 ]; then
         die 20 "enqueue: timed out waiting for post-ready pull_request checks"
       fi
       backoff=$(mq_backoff "$backoff")
-      mq_sleep "$backoff"
+      sleep_s=$backoff
+      if [ "$sleep_s" -gt "$rem_s" ]; then
+        sleep_s=$rem_s
+      fi
+      mq_sleep "$sleep_s"
       # Re-check PR head/state/base even across error backoff (C-012).
       if mq_read_pr pr_json "$repo" "$pr"; then
         pr_state=$(jq -r '.state // ""' <<<"$pr_json")
@@ -1150,16 +1159,23 @@ cmd_enqueue() {
   mut_id=$(jq -r '.data.enqueuePullRequest.mergeQueueEntry.id // ""' <<<"$mut_body" 2>/dev/null || true)
   if jq -e 'type == "object" and has("errors") and (.errors | length > 0)' >/dev/null 2>&1 <<<"$mut_body"; then
     mut_err=$(jq -r '[.errors[].message // empty] | join("; ")' <<<"$mut_body")
-    local err_cnt=0
+    local err_cnt=0 err_type='' err_type_lc=''
     err_cnt=$(jq -r '.errors | length' <<<"$mut_body" 2>/dev/null || printf '0')
-    # Any partial mutation data alongside errors, or multiple mixed errors, is uncertain (exit 20; C-005).
-    if [ -n "$mut_id" ] || [ "$err_cnt" -ne 1 ]; then
-      printf 'uncertain: %s — inspect GitHub before acting; do not auto-resubmit\n' "${mut_err:-partial-or-mixed-errors}"
+    err_type=$(jq -r '.errors[0].type // ""' <<<"$mut_body" 2>/dev/null || true)
+    err_type_lc=$(printf '%s' "$err_type" | tr '[:upper:]' '[:lower:]')
+    # Any partial mutation data alongside errors, multiple mixed errors, or INTERNAL/SERVICE_UNAVAILABLE
+    # GraphQL errors are uncertain regardless of message text (exit 20; C-005).
+    if [ -n "$mut_id" ] || [ "$err_cnt" -ne 1 ] || [ "$err_type_lc" = internal ] || [ "$err_type_lc" = service_unavailable ]; then
+      printf 'uncertain: %s — inspect GitHub before acting; do not auto-resubmit\n' "${mut_err:-partial-or-internal-error}"
       exit 20
     fi
     local err_lc=''
     err_lc=$(printf '%s' "$mut_err" | tr '[:upper:]' '[:lower:]')
     case $err_lc in
+      *"could not determine"* | *"unable to"* | *"internal error"* | *"temporarily unavailable"*)
+        printf 'uncertain: %s — inspect GitHub before acting; do not auto-resubmit\n' "$mut_err"
+        exit 20
+        ;;
       *"expected head oid does not match"*)
         printf 'head-changed: %s\n' "$mut_err"
         exit 12

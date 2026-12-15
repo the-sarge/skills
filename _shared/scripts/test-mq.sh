@@ -1606,5 +1606,47 @@ sc_call enq_elapsed_deadline_with_backoff_20 'api repos/o/r/branches/main' branc
 run_mq -C "$co_plain" -d "$(sc_dir enq_elapsed_deadline_with_backoff_20)" -e 'timed out waiting for post-ready pull_request checks' enq_elapsed_deadline_with_backoff_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
 assert_calls enq_elapsed_deadline_with_backoff_20 'enqueuePullRequest' 0
 
+# 9g. C-005 verify follow-up: GraphQL INTERNAL error containing "pull request is a draft" exits 20 (uncertain, 1 mutation).
+setup_enq_base enq_internal_graphql_err_20 "$base_plain"
+sc_file enq_internal_graphql_err_20 mut-internal.json '{"data":{"enqueuePullRequest":null},"errors":[{"type":"INTERNAL","message":"Could not determine whether the pull request is a draft"}]}'
+sc_call enq_internal_graphql_err_20 'api repos/o/r' repo.json
+sc_call enq_internal_graphql_err_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_internal_graphql_err_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_internal_graphql_err_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_internal_graphql_err_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_internal_graphql_err_20 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_internal_graphql_err_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+sc_call enq_internal_graphql_err_20 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_internal_graphql_err_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_internal_graphql_err_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_internal_graphql_err_20 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_internal_graphql_err_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_internal_graphql_err_20 'api graphql *enqueuePullRequest*' 200:mut-internal.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_internal_graphql_err_20)" enq_internal_graphql_err_20 20 '^uncertain: Could not determine whether the pull request is a draft' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_internal_graphql_err_20 'enqueuePullRequest' 1
+
+# 9h. C-012 verify follow-up: Backoff capped to 10800s so green evidence arriving after 10800s cannot admit.
+setup_enq_base enq_elapsed_deadline_green_after_10800_20 "$base_plain"
+sc_file enq_elapsed_deadline_green_after_10800_20 runs-prog.json "$(mk_pr_runs in_progress null)"
+sc_call enq_elapsed_deadline_green_after_10800_20 'api repos/o/r' repo.json
+sc_call enq_elapsed_deadline_green_after_10800_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_elapsed_deadline_green_after_10800_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_elapsed_deadline_green_after_10800_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_elapsed_deadline_green_after_10800_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_elapsed_deadline_green_after_10800_20 'api graphql *timelineItems*number=7' tl.json
+# 22 cycles * (120 + 240 + 120 = 480s) = 10560s; cycle 23 has two 500s (120 + capped 120 = 240s -> 10800s), then green would follow if not timed out!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do
+  sc_call enq_elapsed_deadline_green_after_10800_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 500
+  sc_call enq_elapsed_deadline_green_after_10800_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 500
+  sc_call enq_elapsed_deadline_green_after_10800_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
+done
+sc_call enq_elapsed_deadline_green_after_10800_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 500
+sc_call enq_elapsed_deadline_green_after_10800_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 500
+sc_call enq_elapsed_deadline_green_after_10800_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json+optional
+sc_call enq_elapsed_deadline_green_after_10800_20 'api graphql *mergeQueueEntry*number=7' pr.json+optional*80
+sc_call enq_elapsed_deadline_green_after_10800_20 'api repos/o/r/branches/main' branch.json+optional*80
+run_mq -C "$co_plain" -d "$(sc_dir enq_elapsed_deadline_green_after_10800_20)" -e 'timed out waiting for post-ready pull_request checks' enq_elapsed_deadline_green_after_10800_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_elapsed_deadline_green_after_10800_20 'enqueuePullRequest' 0
+
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
