@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Pinned tools that `task check` needs and the hosted runner images lack:
 # actionlint (standardize-github-ci/scripts/test-skill.sh lints its fixtures),
-# ripgrep (test-skill.sh calls rg) and mikefarah yq v4 (the _shared mq suites read YAML
-# with it). The standard allows one run step per job, so the Taskfile installs them,
+# ripgrep (test-skill.sh calls rg) and mikefarah yq v4 (standardize-github-ci's audit
+# and test-skill.sh read YAML with it). The standard allows one run step per job, so the Taskfile installs them,
 # not the workflow.
 #
 # Usage:
