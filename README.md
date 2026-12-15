@@ -157,13 +157,15 @@ task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH,
 task ci             # the PR gate: a change only to docs/ or licence files runs task docs-check alone
 ```
 
-`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `_shared/scripts/test-mq.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
+`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `scripts/test-ci-tools.sh`, `_shared/scripts/test-mq.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
 
 ```bash
 /bin/bash _shared/scripts/test-mq.sh        # macOS bash 3.2
 bash _shared/scripts/test-mq.sh             # Linux
 ```
 
-The tests use temporary homes and fixture repositories and need no network. The exception is `scripts/ci-tools.sh`, which downloads the pinned `actionlint`, `rg` or `yq` and verifies its checksum when neither its cache (`RUNNER_TEMP`, else `~/.cache/skills-ci-tools`; a cached binary must match its pinned checksum) nor `PATH` already holds that version.
+The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation.
+
+Tool installation requires Perl for per-version file locking. It uses a writable `skills-ci-tools` directory under the first available location among `RUNNER_TEMP`, `XDG_CACHE_HOME` and `$HOME/.cache`. Keep this cache private to your user. The installer accepts a cached executable by SHA-256 or an external tool on `PATH` by version. Otherwise it downloads the pinned release and verifies both archive and binary checksums before publishing it.
 
 Pull requests follow the [portfolio CI standard](standardize-github-ci/references/ci-policy.md): `.github/workflows/ci.yml` requires `ci-required` (`task ci` on Linux) and `ci-macos` (`task ci-macos`, which runs `task check-macos` when shell code, its fixtures, vendored files or CI files change). Only changes under `docs/` and licence files count as docs-only; skill text runs the full check.

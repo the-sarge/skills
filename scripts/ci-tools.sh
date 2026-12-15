@@ -39,9 +39,12 @@ tool_dir() { # tool version
   printf '%s/%s-%s' "$root" "$1" "$2"
 }
 
+managed_dirs=("$(tool_dir actionlint "$actionlint_version")"
+              "$(tool_dir ripgrep "$ripgrep_version")"
+              "$(tool_dir yq "$yq_version")")
 case "$mode" in
   path)
-    printf '%s:%s:%s\n' "$(tool_dir actionlint "$actionlint_version")" "$(tool_dir ripgrep "$ripgrep_version")" "$(tool_dir yq "$yq_version")"
+    printf '%s:%s:%s\n' "${managed_dirs[@]}"
     exit 0
     ;;
   install) ;;
@@ -54,16 +57,13 @@ case "$(uname -s)/$(uname -m)" in
   *) platform=unsupported ;;
 esac
 
-first_line() { # binary
-  "$1" --version 2>/dev/null | head -1
-}
-
 # reports BINARY WANT: the first --version line is WANT exactly, or WANT followed by a
 # space and build details ("ripgrep 16.0.0 (rev 669cb4c755)" from the release build).
 # Used only for the copy on PATH, which is the user's own choice.
 reports() {
   local line
-  line="$(first_line "$1")"
+  line="$("$1" --version 2>/dev/null)" || return 1
+  line="${line%%$'\n'*}"
   case "$line" in
     "$2" | "$2 "*) return 0 ;;
     *) return 1 ;;
@@ -78,6 +78,100 @@ sha256() { # file
   fi
 }
 
+# Let Bash expand each PATH component before comparing file identities.
+# Keep empty components and stop at the first external executable, even when
+# its version is wrong. One lookup per component avoids parsing line lists.
+external_tool() {
+  local rest="$PATH:" part candidate resolved managed
+  while test -n "$rest"; do
+    part="${rest%%:*}"
+    rest="${rest#*:}"
+    # With just one directory, type -P can report a non-executable file.
+    # Bash enumerates only executable matches with -aP.
+    candidate="$(PATH="${part:-.}" type -aP "$bin")" || continue
+    resolved="$candidate"
+    if test -L "$candidate"; then
+      resolved="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0]) // exit 1' -- "$candidate")" || return 1
+    fi
+    # Only the current stale entry disappears with this fallback. An
+    # external hard link survives, and a sibling tool may replace its own
+    # binary later. Neither can be skipped to reach a pin behind it.
+    if test "$candidate" -ef "$dir/$bin"; then
+      test "${resolved%/*}" -ef "$dir" && continue
+      return 1
+    fi
+    for managed in "${managed_dirs[@]}"; do
+      test "${resolved%/*}" -ef "$managed" && return 1
+    done
+    printf '%s\n' "$candidate"
+    return 0
+  done
+  return 1
+}
+
+# Hold fd 9 only during the operation. Perl takes the kernel lock on the
+# shared descriptor (macOS has no flock command). Never unlink the lock file.
+lock_cache() {
+  perl -e 'flock(STDIN, 2) or die "ci-tools: cannot lock cache: $!\n"' <&9 || return 1
+}
+
+# Clean the entire prefix before choosing any PATH fallback. Otherwise a
+# stray actionlint in the ripgrep directory could be selected, then deleted.
+# Cooperating installers subsequently publish only verified files by rename.
+prepare_dir() {
+  local tool="$1" version="$2" bin="$3" dir
+  dir="$(tool_dir "$tool" "$version")"
+  clean_dir 9<>"$root/.$tool-$version.lock"
+}
+
+clean_dir() {
+  lock_cache
+  if test -L "$dir" || { test -e "$dir" && ! test -d "$dir"; }; then
+    printf 'ci-tools: removing %s, which is not a plain directory\n' "$dir" >&2
+    rm -rf "$dir" || return 1
+  fi
+  if test -d "$dir"; then
+    local entry
+    for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+      if { test -e "$entry" || test -L "$entry"; } && test "$entry" != "$dir/$bin"; then
+        printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$entry" "$tool" >&2
+        rm -rf "$entry" || return 1
+      fi
+    done
+    if test -L "$dir/$bin" || { test -e "$dir/$bin" && ! test -f "$dir/$bin"; }; then
+      printf 'ci-tools: removing %s, which is not a regular file\n' "$dir/$bin" >&2
+      rm -rf "${dir:?}/$bin" || return 1
+    fi
+  fi
+}
+
+# Recheck after probing PATH or downloading: a peer may have won meanwhile.
+# Reads the caller's dir, bin and binsum, and sets ready on a cache hit.
+cache_transaction() { # inspect | fallback | publish [verified binary]
+  local action="$1" actual
+  lock_cache || return 1
+  if test -f "$dir/$bin" && ! test -L "$dir/$bin"; then
+    if test -n "$binsum" && test -x "$dir/$bin"; then
+      actual="$(sha256 "$dir/$bin")" || return 1
+      if test "$actual" = "$binsum"; then
+        ready=1
+        return 0
+      fi
+    fi
+    if test "$action" = fallback; then
+      rm -f "$dir/$bin" || return 1
+    fi
+  fi
+  # Keep lookup and identity checks in the same inspection. A peer could
+  # otherwise unlink the stale file between Bash finding it and our -ef test.
+  if test "$action" = inspect; then
+    onpath="$(external_tool || true)"
+  elif test "$action" = publish; then
+    # The verified stage is on the same filesystem, so replacement is atomic.
+    mkdir -p "$dir" && mv -f "$2" "$dir/$bin"
+  fi
+}
+
 # ensure TOOL VERSION BINARY WANT URL SUM MEMBER BINSUM
 #   WANT is how the first line of BINARY --version starts at the pinned version;
 #   SUM is the release archive's SHA-256, MEMBER the binary's path inside it, and
@@ -85,65 +179,34 @@ sha256() { # file
 #   unsupported platform.
 ensure() {
   local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7" binsum="$8"
-  local dir stage actual stale=0
+  local dir stage lock onpath ready=0
   dir="$(tool_dir "$tool" "$version")"
 
-  # The directory itself is kept: concurrent installers publish into it by renaming one
-  # file, so removing it could pull a binary out from under another run.
-  if test -L "$dir" || { test -e "$dir" && ! test -d "$dir"; }; then
-    printf 'ci-tools: removing %s, which is not a plain directory\n' "$dir" >&2
-    rm -rf "$dir"
-  fi
-  if test -d "$dir"; then
-    local entry
-    for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-      if { test -e "$entry" || test -L "$entry"; } && test "$entry" != "$dir/$bin"; then
-        printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$entry" "$tool" >&2
-        rm -rf "$entry"
-      fi
-    done
-    if test -L "$dir/$bin" || { test -e "$dir/$bin" && ! test -f "$dir/$bin"; }; then
-      printf 'ci-tools: removing %s, which is not a regular file\n' "$dir/$bin" >&2
-      rm -rf "$dir/$bin"
-    elif test -f "$dir/$bin"; then
-      if test -n "$binsum" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
-        return 0
-      fi
-      stale=1
-    fi
-  fi
-  # The cache's own copy is not a PATH fallback, even when the caller put ROOT on PATH.
-  local onpath
-  onpath="$(command -v "$bin" 2>/dev/null || true)"
-  if test -n "$onpath" && ! test "$onpath" -ef "$dir/$bin" && reports "$onpath" "$want"; then
-    # The copy on PATH is pinned, so a stale cached copy must not shadow it. If another
-    # run published the pinned copy meanwhile, removing it only falls back to PATH.
-    test "$stale" = 0 || rm -f "$dir/$bin"
+  lock="$root/.$tool-$version.lock"
+  cache_transaction inspect 9<>"$lock"
+  test "$ready" = 0 || return 0
+  # Never run a version probe or download while holding the lock.
+  if test -n "$onpath" && reports "$onpath" "$want"; then
+    cache_transaction fallback 9<>"$lock"
     return 0
   fi
-  # A stale copy is replaced below by rename, never deleted first: another run may have
-  # published the pinned copy since the check above. If the install fails, check stops
-  # before anything runs the stale copy, and the next run replaces it.
-  test "$stale" = 0 || printf 'ci-tools: replacing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
   if test -z "$url"; then
     printf 'ci-tools: no pinned %s %s for %s/%s; put %s %s on PATH\n' "$tool" "$version" "$(uname -s)" "$(uname -m)" "$bin" "$version" >&2
     return 1
   fi
 
-  mkdir -p "$root"
   stage="$(mktemp -d "$root/.stage.XXXXXX")"
   if ! fetch "$stage" "$url" "$sum" "$member" "$bin" "$binsum"; then
     rm -rf "$stage"
     return 1
   fi
-  # Same filesystem, so mv is a rename(2): it replaces any copy another run published
-  # meanwhile in one step, and a process already running that copy keeps its file.
-  if ! { mkdir -p "$dir" && mv -f "$stage/bin/$bin" "$dir/$bin"; }; then
-    printf 'ci-tools: cannot move %s into %s\n' "$bin" "$dir" >&2
+  if ! cache_transaction publish "$stage/bin/$bin" 9<>"$lock"; then
+    printf 'ci-tools: cannot publish %s in %s\n' "$bin" "$dir" >&2
     rm -rf "$stage"
     return 1
   fi
   rm -rf "$stage"
+  test "$ready" = 0 || return 0
   printf 'ci-tools: installed %s in %s\n' "$want" "$dir"
 }
 
@@ -202,6 +265,13 @@ case "$platform" in
     ;;
 esac
 
-ensure actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint "$al_bin"
-ensure ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member" "$rg_bin"
-ensure yq "$yq_version" yq "yq (https://github.com/mikefarah/yq/) version v$yq_version" "$yq_url" "$yq_sum" "$yq_member" "$yq_bin"
+# Use the same version and executable names for both passes.
+each_tool() {
+  "$1" actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint "$al_bin"
+  "$1" ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member" "$rg_bin"
+  "$1" yq "$yq_version" yq "yq (https://github.com/mikefarah/yq/) version v$yq_version" "$yq_url" "$yq_sum" "$yq_member" "$yq_bin"
+}
+
+mkdir -p "$root"
+each_tool prepare_dir
+each_tool ensure

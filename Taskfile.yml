@@ -12,12 +12,6 @@ vars:
   # Interpreter for the scripts check runs directly; check-macos sets /bin/bash and also
   # puts it first on PATH so scripts those scripts start run under it too.
   CI_BASH: bash
-  # Pinned actionlint, ripgrep and yq (scripts/ci-tools.sh), one version-keyed directory each,
-  # under a directory only this user can write (never a shared /tmp).
-  CI_TOOLS_ROOT:
-    sh: printf '%s/skills-ci-tools' "${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}"
-  CI_TOOLS_PATH:
-    sh: bash scripts/ci-tools.sh path "{{.CI_TOOLS_ROOT}}"
 
 tasks:
   ci:
@@ -61,11 +55,19 @@ tasks:
     cmds:
       - 'printf "CI_BASH: %s\nbash on PATH: %s, %s\n" "$("{{.CI_BASH}}" --version | head -1)" "$(command -v bash)" "$(bash --version | head -1)"'
       - task: docs-check
-      - '"{{.CI_BASH}}" scripts/ci-tools.sh install "{{.CI_TOOLS_ROOT}}"'
-      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/check-vendor.sh'
-      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-check-vendor.sh'
-      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" scripts/test-install-skills.sh'
-      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" _shared/scripts/test-mq.sh'
-      # test-skill.sh builds its own fixture histories; the caller's classifier settings would point them at missing commits.
-      - 'env -u GITHUB_BASE_REF -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh'
-      - 'PATH="{{.CI_TOOLS_PATH}}:$PATH" "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .'
+      # Keep cache paths in shell variables. Task evaluates global sh variables
+      # even for docs-only changes, and interpolating paths makes them shell source.
+      - |
+        set -e
+        root="${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/skills-ci-tools"
+        "{{.CI_BASH}}" scripts/ci-tools.sh install "$root"
+        prefix="$("{{.CI_BASH}}" scripts/ci-tools.sh path "$root")"
+        export PATH="$prefix:$PATH"
+        "{{.CI_BASH}}" scripts/check-vendor.sh
+        "{{.CI_BASH}}" scripts/test-check-vendor.sh
+        "{{.CI_BASH}}" scripts/test-install-skills.sh
+        "{{.CI_BASH}}" scripts/test-ci-tools.sh
+        "{{.CI_BASH}}" _shared/scripts/test-mq.sh
+        # test-skill.sh builds its own fixture histories. Keep the caller's classifier settings out.
+        env -u GITHUB_BASE_REF -u CI_BASE_SHA -u CI_HEAD_SHA -u CI_DEFAULT_BRANCH -u CI_REMOTE -u CI_DOCS_GLOBS -u CI_MATCH_GLOBS "{{.CI_BASH}}" standardize-github-ci/scripts/test-skill.sh
+        "{{.CI_BASH}}" standardize-github-ci/scripts/audit-ci.sh .
