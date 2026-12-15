@@ -19,8 +19,7 @@ MQ_HTTP=''
 MQ_HEADERS=''
 MQ_GH_STDERR=''
 MQ_CLOCK_FILE=''
-_MQ_LOCK_DIR=''
-_MQ_LOCK_OWNED=0
+_MQ_LOCK_DIRS=()
 _MQ_ARCH_DIR=''
 mq_opts_seen=' '
 
@@ -278,24 +277,28 @@ now() {
   printf '%s\n' "$v"
 }
 
-mq_lock_mkdir() { # <dir> — exclusive directory creation (prefer GNU mkdir; O_CREAT|O_EXCL guard fallback)
-  if command -v gnumkdir >/dev/null 2>&1; then
-    gnumkdir "$1" 2>/dev/null
-    return $?
-  fi
-  # When gnumkdir is absent, guard against Ubuntu 26.04 uutils mkdir false-success races
-  # (uutils/coreutils#13970) using Bash's kernel O_CREAT|O_EXCL noclobber file creation.
-  (set -C; printf '%s\n' "$$" >"${1}.excl") 2>/dev/null || return 1
-  if [ -e "$1" ] || ! mkdir "$1" 2>/dev/null || [ ! -d "$1" ]; then
+# Let only the short filesystem operations finish on group INT/TERM. The
+# watcher handles cancellation once the operation has a definitive outcome.
+mq_lock_mkdir() ( # <dir>
+  trap '' INT TERM
+  local creator=mkdir
+  if command -v gnumkdir >/dev/null 2>&1; then creator=gnumkdir; fi
+  # PATH can differ between contenders. Both creators must take the same
+  # exclusive guard before a uutils mkdir can report false success.
+  set -C
+  printf '%s\n' "$$" 2>/dev/null >"${1}.excl" || return 1
+  set +C
+  if [ -e "$1" ] || ! "$creator" "$1" 2>/dev/null || [ ! -d "$1" ]; then
     rm -f "${1}.excl" 2>/dev/null || true
     return 1
   fi
-}
+)
 
-mq_lock_rmdir() { # <dir> — release a directory lock created by mq_lock_mkdir
+mq_lock_rmdir() ( # <dir> — release a directory lock created by mq_lock_mkdir
+  trap '' INT TERM
   rmdir "$1" 2>/dev/null || true
   rm -f "${1}.excl" 2>/dev/null || true
-}
+)
 
 mq_sleep() { # <seconds>
   local s=${1:-} t tries=0
@@ -329,6 +332,24 @@ mq_backoff() { # <prev-seconds> -> prints next (120 -> 240 -> 480 -> 600)
 }
 
 # --- shared GitHub reads --------------------------------------------------------------
+# Use the requested name only for the lookup. GitHub owns the canonical spelling
+# and opaque, case-sensitive node ID, including after a repository rename.
+MQ_IDENTITY_JQ='
+  def repo_name: type == "string" and test("^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+\\z")
+    and (endswith("/.") or endswith("/..") | not);
+  def node_id: type == "string" and test("^[!-~]+\\z");'
+
+mq_resolve_identity() { # <repo-in-out> <id-out> <default-branch-out>
+  local _ri_body _ri_fields
+  gh_call _ri_body api "repos/${!1}"
+  [ "$MQ_ERR" = ok ] && mq_one_json "$_ri_body" || return 1
+  _ri_fields=$(jq -er "$MQ_IDENTITY_JQ"'
+    select((.full_name | repo_name) and (.node_id | node_id)
+      and (.default_branch | type == "string" and test("^[^[:cntrl:]]+\\z")))
+    | [.full_name, .node_id, .default_branch] | join("\t")' <<<"$_ri_body" 2>/dev/null) || return 1
+  IFS=$'\t' read -r "$1" "$2" "$3" <<<"$_ri_fields"
+}
+
 mq_read_default_branch() { # <out-var> <repo> -> returns 0 on ok, 1 on unreadable
   local _db_out=$1 _db_repo=$2 _db_body _db_val
   printf -v "$_db_out" '%s' ''
@@ -378,6 +399,8 @@ mq_read_branch_tip() { # <out-var> <repo> <branch> -> returns 0 on ok, 1 on unre
 IFS= read -r -d '' MQ_PR_QUERY <<'GQL' || true
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
+    id
+    nameWithOwner
     pullRequest(number: $number) {
       id
       state
@@ -388,7 +411,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       mergeable
       mergedAt
       mergeCommit { oid }
-      headRepository { nameWithOwner }
+      headRepository { id nameWithOwner }
       autoMergeRequest { enabledAt }
       mergeQueueEntry {
         id
@@ -403,17 +426,41 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 GQL
 
-mq_read_pr() { # <out-var> <repo> <pr> -> returns 0 on ok, 1 on unreadable
+mq_read_pr() { # <out-var> <repo> <pr> [<node-id> <command>] -> returns 0 on ok, 1 on unreadable
   local _rp_out=$1 _rp_repo=$2 _rp_pr=$3 _rp_owner _rp_name _rp_body _rp_pr_json
   _rp_owner=${_rp_repo%/*}
   _rp_name=${_rp_repo#*/}
   printf -v "$_rp_out" '%s' ''
   gh_call _rp_body api graphql -f "query=$MQ_PR_QUERY" -f "owner=$_rp_owner" -f "name=$_rp_name" -F "number=$_rp_pr"
   [ "$MQ_ERR" = ok ] && mq_one_json "$_rp_body" || return 1
-  if jq -e 'type != "object" or (has("errors") and (.errors | length > 0)) or (.data.repository.pullRequest | type != "object")' >/dev/null 2>&1 <<<"$_rp_body"; then
-    return 1
-  fi
-  _rp_pr_json=$(jq -c '.data.repository.pullRequest' <<<"$_rp_body") || return 1
+  # Conflicting evidence survives a partial GraphQL failure. Without a
+  # contradiction, only the caller decides whether a failed read can retry.
+  local cmd=${5:-status}
+  _rp_pr_json=$(jq -cer --arg name "$2" --arg id "${4:-}" --arg cmd "$cmd" "$MQ_IDENTITY_JQ"'
+    def same_name: type == "string" and (ascii_downcase == ($name | ascii_downcase));
+    def complete: (.id | node_id) and (.nameWithOwner | repo_name);
+    .data.repository as $target | $target.pullRequest as $pr | $pr.headRepository as $head |
+    if $cmd != "status" and (
+      ($target.id != null and $target.id != $id) or
+      ($target.nameWithOwner != null and ($target.nameWithOwner | same_name | not)) or
+      ($head.id != null and $head.nameWithOwner != null and
+        (($head.id == $id) != ($head.nameWithOwner | same_name)))
+    ) then "conflict"
+    elif (.errors | length > 0) then "failed"
+    elif $cmd != "status" and ($target | complete | not) then "incomplete"
+    elif $cmd == "wait" and ($pr | type == "object" and (has("headRepository") | not)) then "incomplete"
+    elif ($cmd == "enqueue" or ($cmd == "wait" and $head != null)) and
+         ($head | complete | not) then "incomplete"
+    elif ($pr | type) != "object" then "failed"
+    elif $cmd == "enqueue" and $head.id != $id then "fork"
+    else $pr end' <<<"$_rp_body" 2>/dev/null) || _rp_pr_json=incomplete
+  case $_rp_pr_json in
+    failed) return 1 ;;
+    conflict|incomplete) die 20 "$cmd: incomplete or conflicting repository identity for $2" ;;
+    fork)
+      printf 'refused: fork-pr: head repository %s != %s\n' "$(jq -r '.data.repository.pullRequest.headRepository.nameWithOwner' <<<"$_rp_body")" "$2"
+      exit 15 ;;
+  esac
   printf -v "$_rp_out" '%s' "$_rp_pr_json"
 }
 
@@ -795,9 +842,9 @@ mq_check_unique_open_pr() { # <repo> <pr> <head-ref> <head-sha>
 }
 
 cmd_enqueue() {
-  local pr='' head='' assessed_base='' base='' repo='' checkout=''
+  local pr='' head='' assessed_base='' base='' repo='' repo_id='' checkout=''
   local default_br='' target='' rules='' mq_count req_checks='' pr_json=''
-  local pr_id='' pr_state='' pr_draft='' pr_head='' pr_head_ref='' pr_base='' pr_head_repo='' pr_mergeable='' pr_armed='' pr_queued=''
+  local pr_id='' pr_state='' pr_draft='' pr_head='' pr_head_ref='' pr_base='' pr_mergeable='' pr_armed='' pr_queued=''
   local tip='' tl='' ready_at='' runs_json='' run_pick='' run_id='' run_att='' run_status='' run_conc='' run_url='' jobs_json=''
   local last_ok_t now_t backoff=0 hrc=0 mut_body='' mut_err='' mut_id='' mut_pos=''
   mq_opts_seen=' '
@@ -838,7 +885,7 @@ cmd_enqueue() {
   trap 'exit 143' TERM
 
   # 1. Confirm live queue mode and required checks on target branch.
-  mq_read_default_branch default_br "$repo" || die 20 "enqueue: unreadable repository metadata for $repo"
+  mq_resolve_identity repo repo_id default_br || die 20 "enqueue: unreadable repository metadata for $repo"
   target=${base:-$default_br}
   if [ "$target" != "$default_br" ]; then
     printf 'refused: wrong-target: queue mode supports only default branch %s (got %s)\n' "$default_br" "$target"
@@ -863,14 +910,13 @@ cmd_enqueue() {
   fi
 
   # 2. Check PR eligibility and head pin.
-  mq_read_pr pr_json "$repo" "$pr" || die 20 "enqueue: unreadable PR #$pr"
+  mq_read_pr pr_json "$repo" "$pr" "$repo_id" enqueue || die 20 "enqueue: unreadable PR #$pr"
   pr_id=$(jq -r '.id // ""' <<<"$pr_json")
   pr_state=$(jq -r '.state // ""' <<<"$pr_json")
   pr_draft=$(jq -r '.isDraft // false' <<<"$pr_json")
   pr_head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
   pr_head_ref=$(jq -r '.headRefName // ""' <<<"$pr_json")
   pr_base=$(jq -r '.baseRefName // ""' <<<"$pr_json")
-  pr_head_repo=$(jq -r '.headRepository.nameWithOwner // ""' <<<"$pr_json")
   pr_mergeable=$(jq -r '.mergeable // ""' <<<"$pr_json")
   pr_armed=$(jq -r 'if .autoMergeRequest != null then "true" else "false" end' <<<"$pr_json")
   pr_queued=$(jq -r 'if .mergeQueueEntry != null then "true" else "false" end' <<<"$pr_json")
@@ -879,10 +925,6 @@ cmd_enqueue() {
   [ "$pr_state" = OPEN ] || { printf 'refused: pr-not-open (%s)\n' "$pr_state"; exit 15; }
   [ "$pr_draft" = false ] || { printf 'refused: pr-is-draft\n'; exit 15; }
   [ "$pr_base" = "$target" ] || { printf 'refused: wrong-target: PR targets %s, want %s\n' "$pr_base" "$target"; exit 15; }
-  if ! jq -en --arg a "$pr_head_repo" --arg b "$repo" '($a | ascii_downcase) == ($b | ascii_downcase)' >/dev/null; then
-    printf 'refused: fork-pr: head repository %s != %s\n' "$pr_head_repo" "$repo"
-    exit 15
-  fi
   if [ "$pr_head" != "$head" ]; then
     printf 'head-changed: live head is %s, certified %s\n' "$pr_head" "$head"
     exit 12
@@ -943,7 +985,7 @@ cmd_enqueue() {
       fi
       mq_sleep "$sleep_s"
       # Re-check PR head/state/base even across error backoff (C-012).
-      if mq_read_pr pr_json "$repo" "$pr"; then
+      if mq_read_pr pr_json "$repo" "$pr" "$repo_id" enqueue; then
         pr_state=$(jq -r '.state // ""' <<<"$pr_json")
         pr_draft=$(jq -r '.isDraft // false' <<<"$pr_json")
         pr_head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
@@ -1103,7 +1145,7 @@ cmd_enqueue() {
     fi
     mq_sleep "$sleep_s"
     # Re-check PR head/state/base during wait so changes fail fast.
-    if mq_read_pr pr_json "$repo" "$pr"; then
+    if mq_read_pr pr_json "$repo" "$pr" "$repo_id" enqueue; then
       pr_state=$(jq -r '.state // ""' <<<"$pr_json")
       pr_draft=$(jq -r '.isDraft // false' <<<"$pr_json")
       pr_head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
@@ -1133,7 +1175,7 @@ cmd_enqueue() {
 
   # 6. Final unconditional reconfirmation of PR head, open-PR uniqueness, ready cycle,
   # and (immediately before mutation) live target tip + health revision (C-003, C-007, C-013, C-016).
-  mq_read_pr pr_json "$repo" "$pr" || die 20 "enqueue: unreadable final PR #$pr state"
+  mq_read_pr pr_json "$repo" "$pr" "$repo_id" enqueue || die 20 "enqueue: unreadable final PR #$pr state"
   pr_id=$(jq -r '.id // ""' <<<"$pr_json")
   pr_state=$(jq -r '.state // ""' <<<"$pr_json")
   pr_draft=$(jq -r '.isDraft // false' <<<"$pr_json")
@@ -1241,38 +1283,54 @@ mq_pid_confirmed_dead() { # <pid>
 }
 
 mq_watch_lock_release() {
-  local mtx='' got_mtx=0 i=0
-  if [ "${_MQ_LOCK_OWNED:-0}" -eq 1 ] && [ -n "${_MQ_LOCK_DIR:-}" ]; then
-    mtx="${_MQ_LOCK_DIR}.mtx"
-    while [ "$i" -lt 10 ]; do
-      if mq_lock_mkdir "$mtx"; then
-        got_mtx=1
-        break
-      fi
+  trap '' INT TERM
+  local lock_dir mtx i j
+  for ((j=${#_MQ_LOCK_DIRS[@]}-1; j>=0; j--)); do
+    lock_dir=${_MQ_LOCK_DIRS[j]}
+    mtx="$lock_dir.mtx"
+    for ((i=0; i<10; i++)); do
+      if mq_lock_mkdir "$mtx"; then break; fi
       sleep 0.05
-      i=$((i + 1))
     done
-    if [ -f "$_MQ_LOCK_DIR/pid" ] && [ "$(cat "$_MQ_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
-      rm -rf "$_MQ_LOCK_DIR" "${_MQ_LOCK_DIR}.excl" 2>/dev/null || true
+    if [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$lock_dir" "$lock_dir.excl" 2>/dev/null || true
     fi
-    if [ "$got_mtx" -eq 1 ]; then
-      mq_lock_rmdir "$mtx"
-    fi
-    _MQ_LOCK_OWNED=0
-  fi
+    if [ "$i" -lt 10 ]; then mq_lock_rmdir "$mtx"; fi
+  done
 }
 
-mq_watch_lock_acquire() { # <repo> <pr> <head>
-  local repo_lc state_root lock_parent lock_dir mtx existing_pid='' mtx_tries=0
-  repo_lc=$(jq -rn --arg s "$1" '$s | ascii_downcase')
+# A group signal can stop the release child before its first trap. Only
+# that interrupted start can return 130/143, before either removal ran.
+mq_watch_mutex_release() {
+  local rc=0
+  mq_lock_rmdir "$1" || rc=$?
+  case $rc in
+    0) ;;
+    130|143)
+      trap '' INT TERM
+      mq_lock_rmdir "$1"
+      exit "$rc" ;;
+    *) die 20 "wait: could not release watcher mutex $1" ;;
+  esac
+  if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
+}
+
+mq_watch_lock_acquire() { # <folded spelling or namespaced opaque ID> <pr> <head>
+  local state_root lock_parent lock_dir mtx existing_pid='' mtx_tries=0
   state_root="${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/mq-watch"
-  lock_parent="$state_root/$(mq_sha256_str "$repo_lc")"
+  lock_parent="$state_root/$(mq_sha256_str "$1")"
   lock_dir="$lock_parent/pr-$2-$3.lock"
   mtx="${lock_dir}.mtx"
   mkdir -p "$lock_parent" || die 2 "wait: cannot create watcher lock directory $lock_parent"
 
+  # Defer handled cancellation until the mutex is released and the PID lock
+  # is registered for EXIT cleanup, including during confirmed-dead recovery.
+  local pending_signal=0
+  trap 'pending_signal=130' INT
+  trap 'pending_signal=143' TERM
   # Serialize lock acquisition and confirmed-dead reclaim with a short-lived local mutex (C-009).
   while ! mq_lock_mkdir "$mtx"; do
+    if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
     mtx_tries=$((mtx_tries + 1))
     if [ "$mtx_tries" -ge 40 ]; then
       printf 'mq: wait: watcher lock mutex %s busy; escalate without starting a second watcher\n' "$mtx" >&2
@@ -1281,46 +1339,31 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
     sleep 0.05
   done
 
-  if mq_lock_mkdir "$lock_dir"; then
-    printf '%s\n' "$$" >"$lock_dir/pid"
-    _MQ_LOCK_DIR=$lock_dir
-    _MQ_LOCK_OWNED=1
-    mq_lock_rmdir "$mtx"
-    trap mq_watch_lock_release EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    return 0
-  fi
-
-  existing_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  if [[ $existing_pid =~ ^[0-9]+$ ]] && mq_pid_confirmed_dead "$existing_pid"; then
-    rm -rf "$lock_dir" "${lock_dir}.excl" 2>/dev/null || {
-      mq_lock_rmdir "$mtx"
-      printf 'mq: wait: failed to clear stale watcher lock %s\n' "$lock_dir" >&2
-      exit 20
-    }
-    if mq_lock_mkdir "$lock_dir"; then
-      printf '%s\n' "$$" >"$lock_dir/pid"
-      _MQ_LOCK_DIR=$lock_dir
-      _MQ_LOCK_OWNED=1
-      mq_lock_rmdir "$mtx"
-      trap mq_watch_lock_release EXIT
-      trap 'exit 130' INT
-      trap 'exit 143' TERM
-      return 0
+  if ! mq_lock_mkdir "$lock_dir"; then
+    existing_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if ! [[ $existing_pid =~ ^[0-9]+$ ]]; then
+      mq_watch_mutex_release "$mtx"
+      die 20 "wait: watcher lock $lock_dir exists with unreadable pid; escalate without starting a second watcher"
     fi
-    mq_lock_rmdir "$mtx"
-    printf 'mq: wait: could not recreate watcher lock %s\n' "$lock_dir" >&2
-    exit 20
+    if ! mq_pid_confirmed_dead "$existing_pid"; then
+      mq_watch_mutex_release "$mtx"
+      die 20 "wait: another watcher (pid $existing_pid) is already active or liveness is uncertain for $1#$2@$3"
+    fi
+    if ! (trap '' INT TERM; rm -rf "$lock_dir" "$lock_dir.excl") || ! mq_lock_mkdir "$lock_dir"; then
+      mq_watch_mutex_release "$mtx"
+      die 20 "wait: could not recreate watcher lock $lock_dir"
+    fi
   fi
-
-  mq_lock_rmdir "$mtx"
-  if [[ $existing_pid =~ ^[0-9]+$ ]]; then
-    printf 'mq: wait: another watcher (pid %s) is already active or liveness is uncertain for %s#%s@%s\n' "$existing_pid" "$1" "$2" "$3" >&2
-  else
-    printf 'mq: wait: watcher lock %s exists with unreadable pid; escalate without starting a second watcher\n' "$lock_dir" >&2
+  if ! printf '%s\n' "$$" >"$lock_dir/pid"; then
+    rm -rf "$lock_dir" "$lock_dir.excl"
+    mq_watch_mutex_release "$mtx"
+    die 20 "wait: cannot record watcher pid in $lock_dir"
   fi
-  exit 20
+  _MQ_LOCK_DIRS+=("$lock_dir")
+  mq_watch_mutex_release "$mtx"
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
 }
 
 # Verify merged closure evidence (Refinement 3 + Corrections 1 & 4).
@@ -1565,23 +1608,27 @@ cmd_wait() {
   require_tools gh jq git
   resolve_repo repo "$repo"
 
-  # Acquire local watcher lock BEFORE any GitHub API call so duplicate local watchers make zero gh calls.
-  mq_watch_lock_acquire "$repo" "$pr" "$head"
+  # Retain the spelling lock for zero-call duplicates. Also reserve the canonical
+  # spelling for older watchers. Only the opaque ID decides ownership across renames.
+  local spelling canonical repo_id
+  trap mq_watch_lock_release EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  spelling=$(jq -rn --arg s "$repo" '$s | ascii_downcase')
+  mq_watch_lock_acquire "$spelling" "$pr" "$head"
+  mq_resolve_identity repo repo_id default_br || die 20 "wait: unreadable repository metadata for $repo"
+  canonical=$(jq -rn --arg s "$repo" '$s | ascii_downcase')
+  if [ "$canonical" != "$spelling" ]; then mq_watch_lock_acquire "$canonical" "$pr" "$head"; fi
+  mq_watch_lock_acquire "node:$repo_id" "$pr" "$head"
+  target=${base:-$default_br}
   if [ "${MQ_TEST_HOLD_AT:-}" = "wait-locked" ] && [ -n "${MQ_TEST_STATE:-}" ]; then
     : >"$MQ_TEST_STATE/held-wait-locked"
     while [ ! -f "$MQ_TEST_STATE/release-wait-locked" ]; do sleep 0.02; done
   fi
 
-  if [ -z "$base" ]; then
-    mq_read_default_branch default_br "$repo" || die 20 "wait: unreadable repository metadata for $repo"
-    target=$default_br
-  else
-    target=$base
-  fi
-
   last_ok_t=$(now)
   while :; do
-    if ! mq_read_pr pr_json "$repo" "$pr"; then
+    if ! mq_read_pr pr_json "$repo" "$pr" "$repo_id" wait; then
       now_t=$(now)
       if [ "$((now_t - last_ok_t))" -ge 1800 ]; then
         printf 'indeterminate pr=%s head=%s detail=unreadable-for-30m\n' "$pr" "$head"

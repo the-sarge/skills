@@ -62,13 +62,14 @@ reader_stage() {
   fi
 }
 
+# Share mq's exclusive fallback when plain mkdir can report multiple winners.
+# shellcheck source=../../mq
+. "${BASH_SOURCE[0]%/*}/../../mq"
+
 locked=0
 acquire() {
-  local tries=0 lock_mkdir=mkdir
-  # Ubuntu 26.04's uutils mkdir can report success to multiple creators
-  # racing for one directory. Prefer its GNU companion for exclusive creation.
-  if command -v gnumkdir >/dev/null 2>&1; then lock_mkdir=gnumkdir; fi
-  until "$lock_mkdir" "$state/lock" 2>/dev/null; do
+  local tries=0
+  until mq_lock_mkdir "$state/lock"; do
     if [ "$tries" = 0 ]; then reader_stage contended; fi
     tries=$((tries + 1))
     if [ "$tries" -ge 3000 ]; then
@@ -81,7 +82,7 @@ acquire() {
 }
 release() {
   if [ "$locked" = 1 ]; then
-    rmdir "$state/lock" 2>/dev/null || true
+    mq_lock_rmdir "$state/lock"
     locked=0
   fi
 }
