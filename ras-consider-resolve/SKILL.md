@@ -28,14 +28,15 @@ Before invoking the fixer, separate document edits from decisions about the docu
 4. Check that `ras` is available with `command -v ras`.
 5. Check `.ras/config.yaml`, then `~/.config/ras/config.yaml` when decision method, fixer command, model profile, loop caps, gate categories, or environment inheritance matter.
 6. For an engineering contract, recover the fields required by the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) and keep resolution scoped to independently accepted findings.
+7. If a configured command will make engineering decisions, check its own prompt (`consider.resolve.decision_method.prompt`) or equivalent context before starting or resuming. Confirm it applies the [decision rules](#decision-file-rules) with access to the accepted contract and relevant earlier fixes on every round. If that context is missing, pause and report what's missing. Leave the operator's configuration intact.
 
 ## Full Resolution
 
-Start a new resolution:
+For a new engineering resolution, pass the [consideration briefing](../ras-consider/SKILL.md#run-pattern) in `--prompt-file`, with findings and remedies guidance outside the quoted contract. RAS reuses this prompt for fresh consideration and verification. The decision command receives its own prompt and packet.
 
 ```bash
-ras consider-resolve docs/prd/feature-prd.md --kind prd
-ras consider-resolve docs/design.md --kind design --context file:README.md
+ras consider-resolve docs/prd/feature-prd.md --kind prd --prompt-file ./consider-prompt.md
+ras consider-resolve docs/design.md --kind design --context file:README.md --prompt-file ./consider-prompt.md
 ```
 
 Manual decision mode normally stops in `waiting_for_decisions` and prints:
