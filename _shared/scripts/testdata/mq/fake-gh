@@ -54,10 +54,19 @@ scenario=${MQ_TEST_SCENARIO:?fake-gh: MQ_TEST_SCENARIO is not set}
 calls_log=${MQ_TEST_CALLS:?fake-gh: MQ_TEST_CALLS is not set}
 calls_file="$scenario/calls"
 
+# Only the concurrent reader scenario creates this directory. Keep diagnostics
+# separate from the response, stderr and the shared call log.
+reader_stage() {
+  if [[ ${MQ_TEST_READER:-} =~ ^[0-9]+$ ]] && [ -d "$state/readers" ]; then
+    printf '%s\n' "$1" >"$state/readers/$MQ_TEST_READER"
+  fi
+}
+
 locked=0
 acquire() {
   local tries=0
   until mkdir "$state/lock" 2>/dev/null; do
+    if [ "$tries" = 0 ]; then reader_stage contended; fi
     tries=$((tries + 1))
     if [ "$tries" -ge 3000 ]; then
       printf 'fake-gh: lock %s held for 30 s\n' "$state/lock" >&2
@@ -177,7 +186,9 @@ for a in "$@"; do
 done
 joined=${argv[*]+"${argv[*]}"}
 
+reader_stage acquisition
 acquire
+reader_stage consumption
 printf 'gh %s\n' "$joined" >>"$calls_log"
 load_calls
 load_remaining
@@ -195,6 +206,7 @@ done
 [ "$hit" -ge 0 ] || fixture_error "unexpected call: $joined"
 remaining[hit]=$((remaining[hit] - 1))
 save_remaining
+reader_stage response
 release
 
 token=${responses[hit]}
