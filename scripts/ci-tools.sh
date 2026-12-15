@@ -83,7 +83,9 @@ external_tool() {
   while test -n "$rest"; do
     part="${rest%%:*}"
     rest="${rest#*:}"
-    candidate="$(PATH="${part:-.}" type -P "$bin")" || continue
+    # With just one directory, type -P can report a non-executable file.
+    # Bash enumerates only executable matches with -aP.
+    candidate="$(PATH="${part:-.}" type -aP "$bin")" || continue
     if test "$candidate" -ef "$dir/$bin"; then
       # After cleanup this directory contains only one file. A symlink to
       # that entry becomes dangling, but an external hard link survives.

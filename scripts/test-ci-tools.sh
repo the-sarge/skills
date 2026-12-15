@@ -137,6 +137,13 @@ test ! -e "$t/downloads" && test "$(HOME="$t" resolve "$search")" = "$t/pin/acti
 ok 'Bash-expanded stale directory gives way to the pin'
 
 stub "$dir/actionlint" stale
+chmod -x "$t/wrong/actionlint"
+search="$dir:$t/wrong:$t/pin:$tools"
+install_tools "$search" || fail 'non-executable file hid the pin'
+test ! -e "$t/downloads" && test "$(resolve "$search")" = "$t/pin/actionlint"$'\n1.7.12' || fail 'non-executable shadow'
+ok 'a non-executable file is skipped during offline lookup'
+
+stub "$dir/actionlint" stale
 stub "$t/wrong/actionlint" 1.7.12
 echo 'exit 1' >>"$t/wrong/actionlint"
 if install_tools "$dir:$t/wrong:$tools"; then fail 'a failed probe authorized a fallback'; fi
