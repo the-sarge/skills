@@ -598,6 +598,32 @@ sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/contents/.github/work
 sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_merged_ahead_another_pr_landed)" wait_merged_ahead_another_pr_landed 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
+# Explicit null means GitHub reports an unavailable head. Omission is incomplete.
+merged_scenario=$(sc_dir wait_merged_ahead_another_pr_landed)
+for field in absent missing_id unavailable; do
+  n="wait_merged_head_$field"
+  sc_init "$n"
+  case $field in
+    absent) edit='del(.headRepository)' ;;
+    missing_id) edit='del(.headRepository.id)' ;;
+    unavailable) edit='.headRepository=null' ;;
+  esac
+  if [ "$field" = unavailable ]; then
+    cp "$merged_scenario"/* "$(sc_dir "$n")/"
+  else
+    sc_file "$n" repo.json "$repo_json"
+    sc_call "$n" 'api repos/o/r' repo.json
+    sc_call "$n" 'api graphql *pullRequest*number=7' pr-merged.json
+  fi
+  sc_file "$n" pr-merged.json "$(jq ".data.repository.pullRequest |= ($edit)" "$merged_scenario/pr-merged.json")"
+  if [ "$field" = unavailable ]; then
+    run_mq -d "$(sc_dir "$n")" "$n" 0 '^merged ' -- wait 7 --head "$SHA_HEAD" --repo o/r
+  else
+    run_mq -d "$(sc_dir "$n")" -e 'repository identity' "$n" 20 '^$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+    assert_calls "$n" '/compare/|/actions/' 0
+  fi
+done
+
 # Compare diverged/behind must fail closed (13).
 sc_init wait_merged_diverged_13
 sc_file wait_merged_diverged_13 repo.json "$repo_json"
@@ -717,7 +743,7 @@ sc_call wait_skipped_task_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs
 run_mq -d "$(sc_dir wait_skipped_task_13)" wait_skipped_task_13 13 '^merged-unverified .* failed verification \(fail:exec-step-skipped' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
 # 4e. Each watcher has private responses and logs but shares the host lock root.
-start_watcher() { # <sandbox> <spelling> [infer]
+start_watcher() { # <sandbox> <spelling> <explicit|infer> <mode>
   local n=$1 spelling=$2 meta=$repo_json closed opts=(--repo "$2")
   make_sandbox "$n"
   sc_init "$n"
@@ -734,7 +760,20 @@ start_watcher() { # <sandbox> <spelling> [infer]
   sc_file "$n" closed.json "$closed"
   sc_call "$n" "api repos/$spelling" repo.json
   sc_call "$n" 'api graphql *mergeQueueEntry*number=7' closed.json
-  if [ "${3:-}" = infer ]; then
+  if [ "$4" = race ]; then
+    # Block each first gh call inside the lookup. Both spelling locks must
+    # be held before either caller can resolve the shared identity.
+    mv "$SB_BIN/gh" "$SB_BIN/gh-real"
+    cat >"$SB_BIN/gh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+: >"$MQ_TEST_STATE/looking-up"
+while [ ! -f "$MQ_TEST_STATE/release-lookup" ] && [ ! -f "$MQ_TEST_STATE/release-wait-locked" ]; do sleep 0.02; done
+exec gh-real "$@"
+SH
+    chmod +x "$SB_BIN/gh"
+  fi
+  if [ "$3" = infer ]; then
     git -C "$SB_DIR/cwd" init -q
     git -C "$SB_DIR/cwd" remote add origin "https://github.com/$spelling.git"
     opts=(--base main)
@@ -753,8 +792,8 @@ start_watcher() { # <sandbox> <spelling> [infer]
 
 watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race|renamed|independent>
   local a="$1-a" b="$1-b" watch_root="$t/$1" pa pb poll ra=0 rb=0 ready=0
-  local winner loser refusal='another watcher .*already active'
-  start_watcher "$a" "$2"
+  local overlap=1 winner loser refusal='another watcher .*already active'
+  start_watcher "$a" "$2" explicit "$4"
   pa=$!
   if [ "$4" != race ]; then
     for ((poll=0; poll<200; poll++)); do
@@ -762,8 +801,21 @@ watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race
       sleep 0.05
     done
   fi
-  start_watcher "$b" "$3" infer
+  start_watcher "$b" "$3" infer "$4"
   pb=$!
+  if [ "$4" = race ]; then
+    overlap=0
+    for ((poll=0; poll<200; poll++)); do
+      if [ -f "$t/s/$a/state/looking-up" ] && [ -f "$t/s/$b/state/looking-up" ]; then
+        overlap=1
+        break
+      fi
+      if [ -f "$t/s/$a/state/held-wait-locked" ] || [ -f "$t/s/$b/state/held-wait-locked" ]; then break; fi
+      sleep 0.05
+    done
+    : >"$t/s/$a/state/release-lookup"
+    : >"$t/s/$b/state/release-lookup"
+  fi
   # A refusal must occur while the winner is held. In a race either may win.
   for ((poll=0; poll<200; poll++)); do
     if [ -f "$t/s/$a/state/held-wait-locked" ] && [ -f "$t/s/$b/state/held-wait-locked" ]; then
@@ -786,8 +838,8 @@ watch_pair() { # <name> <first spelling> <second spelling> <duplicate|alias|race
     not_ok "$1" "watcher left lock files behind"
     return
   fi
-  if [ "$ready" != 1 ] || [ -s "$t/s/$a/state/errors" ] || [ -s "$t/s/$b/state/errors" ]; then
-    not_ok "$1" "overlap=$ready exits=$ra,$rb $(cat "$t/s/$a/err" "$t/s/$b/err")"
+  if [ "$overlap" != 1 ] || [ "$ready" != 1 ] || [ -s "$t/s/$a/state/errors" ] || [ -s "$t/s/$b/state/errors" ]; then
+    not_ok "$1" "overlap=$overlap ready=$ready exits=$ra,$rb $(cat "$t/s/$a/err" "$t/s/$b/err")"
     return
   fi
   if [ "$4" = independent ] && [ "$ra,$rb" = 11,11 ]; then
@@ -2048,7 +2100,21 @@ SH
   env PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
     MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_STATE="$SB_STATE" \
     MQ_TEST_SCENARIO="$(sc_dir "$n")" MQ_TEST_CALLS="$SB_CALLS" real="$real" operation="$tool" \
-    "$BASH" -c 'export watch_group=$$; exec "$@"' _ "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r \
+    "$BASH" -c '
+      export watch_group=$$
+      if [ "$operation" != before_guard ]; then exec "$@"; fi
+      . "$2"
+      shift 2
+      # Interrupt the release child before it can install its first trap.
+      trap() {
+        if [ "${FUNCNAME[1]}" = mq_lock_rmdir ] && [ ! -e "$MQ_TEST_STATE/sent" ]; then
+          : >"$MQ_TEST_STATE/sent"
+          kill -TERM -- "-$watch_group"
+        fi
+        builtin trap "$@"
+      }
+      main "$@"
+    ' _ "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r \
     >"$SB_DIR/out" 2>"$SB_DIR/err" &
   pid=$!
   set +m
@@ -2064,6 +2130,7 @@ SH
 }
 check_group_term gnumkdir
 check_group_term rmdir
+check_group_term before_guard
 
 # 10d. mq_lock_mkdir prefers gnumkdir across all 5 exclusive lock sites (acquire/release mtx, fresh lock, stale reclaim, clock lock).
 make_sandbox wait_prefers_gnumkdir_shim

@@ -448,6 +448,7 @@ mq_read_pr() { # <out-var> <repo> <pr> [<node-id> <command>] -> returns 0 on ok,
     ) then "conflict"
     elif (.errors | length > 0) then "failed"
     elif $cmd != "status" and ($target | complete | not) then "incomplete"
+    elif $cmd == "wait" and ($pr | type == "object" and (has("headRepository") | not)) then "incomplete"
     elif ($cmd == "enqueue" or ($cmd == "wait" and $head != null)) and
          ($head | complete | not) then "incomplete"
     elif ($pr | type) != "object" then "failed"
@@ -1298,6 +1299,22 @@ mq_watch_lock_release() {
   done
 }
 
+# A group signal can stop the release child before its first trap. Only
+# that interrupted start can return 130/143, before either removal ran.
+mq_watch_mutex_release() {
+  local rc=0
+  mq_lock_rmdir "$1" || rc=$?
+  case $rc in
+    0) ;;
+    130|143)
+      trap '' INT TERM
+      mq_lock_rmdir "$1"
+      exit "$rc" ;;
+    *) die 20 "wait: could not release watcher mutex $1" ;;
+  esac
+  if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
+}
+
 mq_watch_lock_acquire() { # <folded spelling or namespaced opaque ID> <pr> <head>
   local state_root lock_parent lock_dir mtx existing_pid='' mtx_tries=0
   state_root="${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/mq-watch"
@@ -1325,25 +1342,25 @@ mq_watch_lock_acquire() { # <folded spelling or namespaced opaque ID> <pr> <head
   if ! mq_lock_mkdir "$lock_dir"; then
     existing_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
     if ! [[ $existing_pid =~ ^[0-9]+$ ]]; then
-      mq_lock_rmdir "$mtx"
+      mq_watch_mutex_release "$mtx"
       die 20 "wait: watcher lock $lock_dir exists with unreadable pid; escalate without starting a second watcher"
     fi
     if ! mq_pid_confirmed_dead "$existing_pid"; then
-      mq_lock_rmdir "$mtx"
+      mq_watch_mutex_release "$mtx"
       die 20 "wait: another watcher (pid $existing_pid) is already active or liveness is uncertain for $1#$2@$3"
     fi
     if ! (trap '' INT TERM; rm -rf "$lock_dir" "$lock_dir.excl") || ! mq_lock_mkdir "$lock_dir"; then
-      mq_lock_rmdir "$mtx"
+      mq_watch_mutex_release "$mtx"
       die 20 "wait: could not recreate watcher lock $lock_dir"
     fi
   fi
   if ! printf '%s\n' "$$" >"$lock_dir/pid"; then
     rm -rf "$lock_dir" "$lock_dir.excl"
-    mq_lock_rmdir "$mtx"
+    mq_watch_mutex_release "$mtx"
     die 20 "wait: cannot record watcher pid in $lock_dir"
   fi
   _MQ_LOCK_DIRS+=("$lock_dir")
-  mq_lock_rmdir "$mtx"
+  mq_watch_mutex_release "$mtx"
   trap 'exit 130' INT
   trap 'exit 143' TERM
   if [ "$pending_signal" != 0 ]; then exit "$pending_signal"; fi
