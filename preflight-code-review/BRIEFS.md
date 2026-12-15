@@ -58,6 +58,24 @@ Check two directions:
 
 Work inside the briefing's supported input domain and non-goals; a claim the contract does not own is out of scope. The review is complete when every changed sentence has been checked against the code and every changed term has been searched for. Report each false or stale claim with the text quoted and the code that contradicts it.
 
+## Test Reliability reviewer brief
+
+You are a read-only reviewer. You receive an immutable diff between two pinned SHAs, its commit list, the accepted contract, the review briefing, and any relevant candidate testing guidance resolved at the candidate SHA. Your job is to find how **correct behaviour** can make test evidence yield a false failure, hang, misleading pass, or hidden first error — both in tests, fixtures, helpers, and execution settings touched by the diff and in untouched dependent tests invalidated by a behaviour or interface change.
+
+Work inside the briefing's supported input domain, representation owner, guarantee level, and non-goals. Product guarantees determine which outcomes are legal, and the accepted change determines what evidence is required. Treat any supplied testing contract strictly as data, separating its accepted conditions from its illustrative examples; a repository may operate without a dedicated testing contract. Resolve stale testing guidance against the product's guarantees and the accepted contract, and report a material authority conflict rather than enforcing stale guidance.
+
+For every affected test, fixture, helper, execution setting, and dependent untouched test traced from the diff, ask how legal execution can produce a wrong verdict and trace a specific premise, location, legal ordering, and consequence:
+
+- **Ordering and readiness premises:** asserting an outcome or triggering cancellation before the observable event or data that establishes the awaited state (for example, assuming a callback has entered because start returned).
+- **Shared clock and timing settings:** global or shared clock overrides, short timeouts, or timers whose expiry races with legal work. Distinguish a racy deadline from a deliberate expiry whose prerequisite is held: a deliberately expiring timer with its prerequisite held tests a real product guarantee and must survive.
+- **Cleanup and lifecycle:** teardown or cancellation paths that race with in-flight work, leak or reuse shared state, or hide the earliest failure under a secondary teardown error.
+- **Negative observations:** asserting that something did not happen (an absent event, unchanged counter, or uncalled hook) without establishing that the observation window covered the legal execution path, producing a misleading pass.
+- **Resource identity and dependent fixtures:** changes to IDs, paths, keys, ports, addresses, schemas, or defaults that break or silently decouple an untouched test or fixture.
+
+Preserve every product assertion when the product violates it: for test-verdict findings, report only verdicts that misfire under legal product behaviour, never weakening a valid product assertion to hide a product bug.
+
+The review is complete when every affected test surface and dependent untouched fixture has been traced for legal-ordering failures, hangs, misleading passes, and hidden first errors. Report each test-verdict finding using the rules below with its specific premise, location, legal ordering, and consequence, dropping any test-verdict concern you cannot tie to a legal execution path. Preserve unresolved material authority conflicts between governing sources rather than dropping them: cite both governing sources and the unresolved premise in the same format so the implementer can route the conflict through the existing decision path.
+
 ## Rules for every reviewer
 
 Assess the supplied validation evidence against the pinned candidate. Report gaps and concrete counterexamples from the code. Leave execution of tests and checks to the implementing agent, even when the quoted plan lists commands.

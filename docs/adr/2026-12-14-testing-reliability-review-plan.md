@@ -1,6 +1,6 @@
 # Shared test design and review implementation plan
 
-**Accepted · 2026-12-14 · Track 1 of 4 · Implementation pending** · [Program index](2026-12-14-testing-reliability-program.md)
+**Accepted · 2026-12-14 · Track 1 of 4 · Complete (R1 and R2 complete)** · [Program index](2026-12-14-testing-reliability-program.md)
 
 The slice graph names the prerequisites. The current decisions, slice boundaries and acceptance evidence govern. Audit history starts in the plan publication discussion. Keep execution receipts and later review history in the corresponding change discussions.
 
@@ -20,10 +20,10 @@ Use [ADR 0001](0001-ownership-of-testing-contracts.md) and the [glossary](../../
 
 ## Slice graph
 
-| Slice | Delivery | Blocked by | Disposition | Temporary seam removed |
-| --- | --- | --- | --- | --- |
-| R1 | Add conditional Test Reliability review to preflight | None | Replace prototype | None |
-| R2 | Carry testing premises through planning and diagnosis | None | New | None |
+| Slice | Delivery | Blocked by | Disposition | Status | Temporary seam removed |
+| --- | --- | --- | --- | --- | --- |
+| R1 | Add conditional Test Reliability review to preflight | None | Replace prototype | Complete | None |
+| R2 | Carry testing premises through planning and diagnosis | None | New | Complete | None |
 
 ## Implementation slices
 
@@ -73,10 +73,10 @@ Use the existing briefing and difficult-failure sections for discovery. Prefer a
 
 ## Acceptance criteria
 
-- [ ] R1 delivers “Add conditional Test Reliability review to preflight” through the named owner and passes the positive and negative examples in its slice.
-- [ ] R2 delivers “Carry testing premises through planning and diagnosis” through the named owner and passes the positive and negative examples in its slice.
-- [ ] Preserve the specified existing guarantees and exclusions. Confirm the final diff introduces no extra approval, runtime setting, validation gate or new authority outside the slice.
-- [ ] Update the local index and slice status for the predicted merged outcome. Cross-repository readiness requires verified closure and a live blocker check in the private program record.
+- [x] R1 delivers “Add conditional Test Reliability review to preflight” through the named owner and passes the positive and negative examples in its slice.
+- [x] R2 delivers “Carry testing premises through planning and diagnosis” through the named owner and passes the positive and negative examples in its slice.
+- [x] Preserve the specified existing guarantees and exclusions. Confirm the final diff introduces no extra approval, runtime setting, validation gate or new authority outside the slice.
+- [x] Update the local index and slice status for the predicted merged outcome. Cross-repository readiness requires verified closure and a live blocker check in the private program record.
 
 ## Validation gates
 
