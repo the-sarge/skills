@@ -884,10 +884,11 @@ YAML
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          LC_ALL=C
           if [ "$EVENT_NAME" = "merge_group" ]; then
             [[ "$MG_BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "invalid merge_group.base_sha" >&2; exit 1; }
           elif [ "$EVENT_NAME" = "pull_request" ]; then
-            [[ "$DEFAULT_BRANCH" =~ ^[^[:space:]]+$ ]] || { echo "invalid repository.default_branch" >&2; exit 1; }
+            [[ "$DEFAULT_BRANCH" =~ ^[!-~]+$ ]] || { echo "invalid repository.default_branch" >&2; exit 1; }
           else
             echo "unsupported event" >&2; exit 1
           fi
@@ -1562,10 +1563,11 @@ YAML
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          LC_ALL=C
           if [ "$EVENT_NAME" = "merge_group" ]; then
             [[ "$MG_BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "invalid merge_group.base_sha" >&2; exit 1; }
           elif [ "$EVENT_NAME" = "pull_request" ]; then
-            [[ "$DEFAULT_BRANCH" =~ ^[^[:space:]]+$ ]] || { echo "invalid repository.default_branch" >&2; exit 1; }
+            [[ "$DEFAULT_BRANCH" =~ ^[!-~]+$ ]] || { echo "invalid repository.default_branch" >&2; exit 1; }
           else
             echo "unsupported event" >&2; exit 1
           fi
@@ -1731,10 +1733,12 @@ done
 if ! EVENT_NAME=pull_request MG_BASE_SHA='' DEFAULT_BRANCH=main /bin/bash -c "$val_script" >/dev/null 2>&1; then
   fail 'validate-trusted-base: valid pull_request default_branch must exit 0'
 fi
-for bad_br in '' '   ' 'main branch'; do
-  if EVENT_NAME=pull_request MG_BASE_SHA='' DEFAULT_BRANCH="$bad_br" /bin/bash -c "$val_script" >/dev/null 2>&1; then
-    fail "validate-trusted-base: invalid pull_request default_branch '$bad_br' must exit non-zero"
-  fi
+for bad_br in '' '   ' 'main branch' "$(printf 'main\xc2\xa0')"; do
+  for val_loc in C C.UTF-8; do
+    if LC_ALL="$val_loc" EVENT_NAME=pull_request MG_BASE_SHA='' DEFAULT_BRANCH="$bad_br" /bin/bash -c "$val_script" >/dev/null 2>&1; then
+      fail "validate-trusted-base: invalid pull_request default_branch '$bad_br' (LC_ALL=$val_loc) must exit non-zero"
+    fi
+  done
 done
 if EVENT_NAME=push MG_BASE_SHA=0123456789abcdef0123456789abcdef01234567 DEFAULT_BRANCH=main /bin/bash -c "$val_script" >/dev/null 2>&1; then
   fail 'validate-trusted-base: unsupported event must exit non-zero'
@@ -1907,6 +1911,139 @@ yq -i '.jobs["ci-health"].steps[0].id = "__base" | .jobs["ci-health"].steps[1].e
 run_audit "$dh_canon_res_id"; out="$audit_out"
 if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
   fail "audit: canonical-direct ci-health with reserved __base checkout step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# Replacement C-001: Validate trusted base effective working-directory must be workspace root (step, job-default, workflow-default).
+for wd_scope in step job wf; do
+  mq_val_wd="$tmp/mq-health-val-wd-$wd_scope"
+  make_mq_repo "$mq_val_wd" 1
+  case "$wd_scope" in
+    step) yq -i '.jobs["ci-health"].steps[0]["working-directory"] = "sub"' "$mq_val_wd/.github/workflows/ci.yml" ;;
+    job) yq -i '.jobs["ci-health"].defaults.run["working-directory"] = "sub" | .jobs["ci-health"].steps[2]["working-directory"] = "."' "$mq_val_wd/.github/workflows/ci.yml" ;;
+    wf) yq -i '.defaults.run["working-directory"] = "sub" | .jobs["ci-health"].steps[2]["working-directory"] = "."' "$mq_val_wd/.github/workflows/ci.yml" ;;
+  esac
+  run_audit "$mq_val_wd"; out="$audit_out"
+  if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+    fail "audit: Validate trusted base non-root working-directory ($wd_scope) must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+  fi
+done
+
+dh_dual_val_wd="$tmp/dh-dual-val-wd"
+make_direct_health_repo "$dh_dual_val_wd" dual-migration
+yq -i '.jobs["ci-health"].defaults.run["working-directory"] = "sub" | .jobs["ci-health"].steps[2]["working-directory"] = "."' "$dh_dual_val_wd/.github/workflows/ci.yml"
+run_audit "$dh_dual_val_wd"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: dual-migration Validate trusted base inherited non-root working-directory must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_val_wd_ok="$tmp/mq-health-val-wd-ok"
+make_mq_repo "$mq_val_wd_ok" 1
+yq -i '.jobs["ci-health"].defaults.run["working-directory"] = "sub" | .jobs["ci-health"].steps[0]["working-directory"] = "." | .jobs["ci-health"].steps[2]["working-directory"] = "."' "$mq_val_wd_ok/.github/workflows/ci.yml"
+run_audit "$mq_val_wd_ok"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: Validate trusted base explicit working-directory: . must conform (rc=$audit_rc):
+$out"
+actionlint "$mq_val_wd_ok/.github/workflows/ci.yml" || fail 'actionlint: explicit working-directory validator must pass'
+
+# Replacement C-002: checkout step id containing the word 'needs' (e.g. needs-base) must conform without false CI-AGGREGATE; real aggregation still fails.
+mq_needs_id="$tmp/mq-health-needs-id"
+make_mq_repo "$mq_needs_id" 1
+yq -i '.jobs["ci-health"].steps[1].id = "needs-base" | .jobs["ci-health"].steps[2].env.MQ_BASE_SHA = "${{ (github.event_name == '\''merge_group'\'' && (github.event.merge_group.base_sha || '\''invalid..missing-merge-group-base-sha'\'')) || (github.event_name == '\''pull_request'\'' && (steps.needs-base.outputs.commit || '\''invalid..missing-checkout-commit'\'')) || '\''invalid..unsupported-event'\'' }}"' "$mq_needs_id/.github/workflows/ci.yml"
+run_audit "$mq_needs_id"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: ci-health checkout step id needs-base must conform (rc=$audit_rc):
+$out"
+actionlint "$mq_needs_id/.github/workflows/ci.yml" || fail 'actionlint: needs-base checkout step id must pass'
+
+mq_real_agg="$tmp/mq-health-real-agg"
+make_mq_repo "$mq_real_agg" 1
+yq -i '.jobs["ci-health"].steps[2].env.X = "${{ needs.ci-required.result }}"' "$mq_real_agg/.github/workflows/ci.yml"
+run_audit "$mq_real_agg"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-AGGREGATE`' <<< "$out"; }; then
+  fail "audit: genuine needs.ci-required.result must still fail CI-AGGREGATE (rc=$audit_rc):
+$out"
+fi
+
+# Replacement C-003: case-variant mq_base_sha at job or workflow scope fails CI-HEALTH-CHECKOUT across all supported forms, even with canonical step binding.
+for case_scope in job wf; do
+  for form in mq canonical-direct dual-migration legacy-with-env; do
+    c_repo="$tmp/mq-case-scope-$case_scope-$form"
+    if test "$form" = mq; then
+      make_mq_repo "$c_repo" 1
+    else
+      make_direct_health_repo "$c_repo" "$form"
+    fi
+    if test "$case_scope" = job; then
+      yq -i '.jobs["ci-health"].env.mq_base_sha = "HEAD"' "$c_repo/.github/workflows/ci.yml"
+    else
+      yq -i '.env.mq_base_sha = "HEAD"' "$c_repo/.github/workflows/ci.yml"
+    fi
+    run_audit "$c_repo"; out="$audit_out"
+    if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+      fail "audit: inherited $case_scope-level mq_base_sha ($form) must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+    fi
+  done
+done
+
+# Replacement C-004: github-server-url override (lowercase and mixed-case) fails CI-HEALTH-CHECKOUT in all output-based forms; legacy stays compatible.
+srv_idx=0
+for srv_key in github-server-url GitHub-Server-URL; do
+  srv_idx=$((srv_idx + 1))
+  for form in mq canonical-direct dual-migration; do
+    s_repo="$tmp/mq-srv-$srv_idx-$form"
+    if test "$form" = mq; then
+      make_mq_repo "$s_repo" 1
+      co_i=1
+    elif test "$form" = dual-migration; then
+      make_direct_health_repo "$s_repo" "$form"
+      co_i=1
+    else
+      make_direct_health_repo "$s_repo" "$form"
+      co_i=0
+    fi
+    yq -i ".jobs[\"ci-health\"].steps[$co_i].with[\"$srv_key\"] = \"https://evil.example\"" "$s_repo/.github/workflows/ci.yml"
+    run_audit "$s_repo"; out="$audit_out"
+    if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+      fail "audit: output-based ci-health ($form) with $srv_key must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+    fi
+  done
+done
+
+dh_legacy_srv="$tmp/direct-health-legacy-srv"
+make_direct_health_repo "$dh_legacy_srv" legacy-no-env
+yq -i '.jobs["ci-health"].steps[0].with["github-server-url"] = "https://github.example"' "$dh_legacy_srv/.github/workflows/ci.yml"
+run_audit "$dh_legacy_srv"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: legacy direct-only ci-health with github-server-url must remain compatible (rc=$audit_rc):
+$out"
+
+# Replacement C-005: background: true on validator, checkout, or health steps and parallel/nested step groups must fail CI-HEALTH-CHECKOUT; background: false conforms.
+for bg_idx in 0 1 2; do
+  mq_bg="$tmp/mq-health-bg-$bg_idx"
+  make_mq_repo "$mq_bg" 1
+  yq -i ".jobs[\"ci-health\"].steps[$bg_idx].background = true" "$mq_bg/.github/workflows/ci.yml"
+  run_audit "$mq_bg"; out="$audit_out"
+  if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+    fail "audit: ci-health step $bg_idx with background: true must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+  fi
+done
+
+mq_bg_false="$tmp/mq-health-bg-false"
+make_mq_repo "$mq_bg_false" 1
+yq -i '.jobs["ci-health"].steps[0].background = false | .jobs["ci-health"].steps[1].background = false | .jobs["ci-health"].steps[2].background = false' "$mq_bg_false/.github/workflows/ci.yml"
+run_audit "$mq_bg_false"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: ci-health steps with explicit background: false must conform (rc=$audit_rc):
+$out"
+
+mq_par_nested="$tmp/mq-health-parallel-nested"
+make_mq_repo "$mq_par_nested" 1
+yq -i '.jobs["ci-health"].steps = [.jobs["ci-health"].steps[0], .jobs["ci-health"].steps[1], {"parallel": [{"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"}]}, .jobs["ci-health"].steps[2]]' "$mq_par_nested/.github/workflows/ci.yml"
+run_audit "$mq_par_nested"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health parallel step group concealing nested checkout must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
 $out"
 fi
 

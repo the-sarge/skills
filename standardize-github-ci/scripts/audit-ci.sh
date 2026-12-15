@@ -232,8 +232,8 @@ else
         ([.. | strings | scan("\\$\\{\\{[\\s\\S]*?\\}\\}")]
          + [(.if // "" | tostring)]
          + [((.steps? // []) | if type=="array" then .[] else empty end | if type=="object" then (.if // "" | tostring) else "" end)])
-        | map(gsub("needs[[:space:]]*(\\.[[:space:]]*[A-Za-z0-9_-]+|\\[[[:space:]]*(\"[^\"]*\"|\u0027[^\u0027]*\u0027)[[:space:]]*\\])[[:space:]]*(\\.[[:space:]]*outputs|\\[[[:space:]]*(\"outputs\"|\u0027outputs\u0027)[[:space:]]*\\])[[:space:]]*(\\.[[:space:]]*[A-Za-z0-9_-]+|\\[[[:space:]]*(\"[^\"]*\"|\u0027[^\u0027]*\u0027)[[:space:]]*\\])"; ""; "i"))
-        | any(test("\\bneeds\\b"; "i"))' >/dev/null 2>&1; then
+        | map(gsub("(?<![A-Za-z0-9_.-])needs[[:space:]]*(\\.[[:space:]]*[A-Za-z0-9_-]+|\\[[[:space:]]*(\"[^\"]*\"|\u0027[^\u0027]*\u0027)[[:space:]]*\\])[[:space:]]*(\\.[[:space:]]*outputs|\\[[[:space:]]*(\"outputs\"|\u0027outputs\u0027)[[:space:]]*\\])[[:space:]]*(\\.[[:space:]]*[A-Za-z0-9_-]+|\\[[[:space:]]*(\"[^\"]*\"|\u0027[^\u0027]*\u0027)[[:space:]]*\\])"; ""; "i"))
+        | any(test("(?<![A-Za-z0-9_.-])needs(?![A-Za-z0-9_-])"; "i"))' >/dev/null 2>&1; then
       deviate CI-AGGREGATE "ci.yml: job $job uses the needs context for something other than needs.<job>.outputs.<name> (for example .result, .conclusion, needs.*, or toJSON(needs)); jobs must not aggregate other jobs — each ci-* job is required on its own"
     fi
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
@@ -265,6 +265,19 @@ else
           if $e == null then []
           elif ($e | type) == "object" then [$e | to_entries[] | select((.key | ascii_downcase) == "mq_base_sha")]
           else ["non-object"] end;
+        def env_no_mq_base_case_variants($e):
+          env_is_valid($e)
+          and all(mq_base_entries($e)[]; .key == "MQ_BASE_SHA");
+        def eff_workdir_root($s; $jdef; $wdef):
+          (if ($s | type == "object") and (($s["working-directory"]? // null) != null) then $s["working-directory"]
+           elif ($jdef | type == "object") and (($jdef["working-directory"]? // null) != null) then $jdef["working-directory"]
+           elif ($wdef | type == "object") and (($wdef["working-directory"]? // null) != null) then $wdef["working-directory"]
+           else "" end) | (. == "" or . == ".");
+        def step_is_sync_flat($s):
+          ($s | type == "object")
+          and ((($s | has("background")) | not) or ($s.background == false))
+          and (($s | has("steps")) | not)
+          and (($s | has("parallel")) | not);
         def valid_step_id($steps; $cid):
           ($cid | test("\\A[A-Za-z_][A-Za-z0-9_-]*\\z"))
           and ($cid | startswith("__") | not)
@@ -284,25 +297,32 @@ else
         def legacy_pr_sha_exact($v):
           exact_expr($v; "github\\.event\\.pull_request\\.base\\.sha");
         def exact_step_mq_base($e):
-          env_is_valid($e)
+          env_no_mq_base_case_variants($e)
           and (mq_base_entries($e) as $m | ($m | length) == 1 and $m[0].key == "MQ_BASE_SHA");
-        def val_step_ok($v):
-          ($v | type == "object")
+        def val_step_ok($v; $jdef; $wdef):
+          step_is_sync_flat($v)
           and (($v.name // "") == "Validate trusted base")
           and (($v | has("if")) | not)
           and ((($v | has("continue-on-error")) | not) or ($v["continue-on-error"] == false))
           and (($v.shell // "") == "bash")
+          and eff_workdir_root($v; $jdef; $wdef)
           and env_is_valid($v.env? // null)
           and (($v.env? | type == "object") and (($v.env | keys_unsorted | sort) == ["DEFAULT_BRANCH", "EVENT_NAME", "MG_BASE_SHA"]))
           and exact_expr($v.env.EVENT_NAME; "github\\.event_name")
           and exact_expr($v.env.MG_BASE_SHA; "github\\.event\\.merge_group\\.base_sha")
           and exact_expr($v.env.DEFAULT_BRANCH; "github\\.event\\.repository\\.default_branch")
           and (($v.run // "") | type == "string")
-          and (($v.run | sub("\\n+$"; "")) == "if [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  [[ \"$MG_BASE_SHA\" =~ ^[0-9a-fA-F]{40}$ ]] || { echo \"invalid merge_group.base_sha\" >&2; exit 1; }\nelif [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  [[ \"$DEFAULT_BRANCH\" =~ ^[^[:space:]]+$ ]] || { echo \"invalid repository.default_branch\" >&2; exit 1; }\nelse\n  echo \"unsupported event\" >&2; exit 1\nfi");
+          and (($v.run | sub("\\n+$"; "")) == "LC_ALL=C\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  [[ \"$MG_BASE_SHA\" =~ ^[0-9a-fA-F]{40}$ ]] || { echo \"invalid merge_group.base_sha\" >&2; exit 1; }\nelif [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  [[ \"$DEFAULT_BRANCH\" =~ ^[!-~]+$ ]] || { echo \"invalid repository.default_branch\" >&2; exit 1; }\nelse\n  echo \"unsupported event\" >&2; exit 1\nfi");
         (.jobs[$job].steps? // []) as $steps
+        | (.jobs[$job].defaults.run? // null) as $jdef
+        | (.defaults.run? // null) as $wdef
         | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? | type) == "string") and (($steps[.].uses | ascii_downcase) | startswith("actions/checkout@")))] as $co_idx
+        | [$steps | .. | objects | select((.uses? | type) == "string" and ((.uses | ascii_downcase) | startswith("actions/checkout@")))] as $all_co
         | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
-        | ($co_idx | length) == 1
+        | (($steps | type) == "array")
+        and all($steps[]; step_is_sync_flat(.))
+        and ($co_idx | length) == 1
+        and ($all_co | length) == 1
         and ($co_idx[0] as $cidx
           | [$run_idx[] | select(. < $cidx)] as $pre_runs
           | [$run_idx[] | select(. > $cidx)] as $post_runs
@@ -320,11 +340,15 @@ else
             and ((($w | has("path")) | not) or ($w.path == "") or ($w.path == "."))
             and (($w | has("repository")) | not)
             and (($w["fetch-depth"] // 1) | (. == 0 or . == 1))
-            and ((($run["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
+            and eff_workdir_root($run; $jdef; $wdef)
+            and env_no_mq_base_case_variants($step_env)
+            and env_no_mq_base_case_variants($job_env)
+            and env_no_mq_base_case_variants($wf_env)
             and (
               if $has_mg == 1 then
                 ($pre_runs | length) == 1
-                and val_step_ok($steps[$pre_runs[0]])
+                and val_step_ok($steps[$pre_runs[0]]; $jdef; $wdef)
+                and (($w | has("github-server-url")) | not)
                 and (($co.uses | ascii_downcase) == ($checkout_pin | ascii_downcase))
                 and valid_step_id($steps; $cid)
                 and dual_ref_ok($w.ref // "")
@@ -333,6 +357,7 @@ else
               else
                 (
                   ($pre_runs | length) == 0
+                  and (($w | has("github-server-url")) | not)
                   and (($co.uses | ascii_downcase) == ($checkout_pin | ascii_downcase))
                   and valid_step_id($steps; $cid)
                   and exact_step_mq_base($step_env)
@@ -341,7 +366,8 @@ else
                 )
                 or (
                   ($pre_runs | length) == 1
-                  and val_step_ok($steps[$pre_runs[0]])
+                  and val_step_ok($steps[$pre_runs[0]]; $jdef; $wdef)
+                  and (($w | has("github-server-url")) | not)
                   and (($co.uses | ascii_downcase) == ($checkout_pin | ascii_downcase))
                   and valid_step_id($steps; $cid)
                   and exact_step_mq_base($step_env)
@@ -351,7 +377,6 @@ else
                 or (
                   ($pre_runs | length) == 0
                   and legacy_pr_sha_ref($w.ref // "")
-                  and env_is_valid($step_env) and env_is_valid($job_env) and env_is_valid($wf_env)
                   and (mq_base_entries($step_env) as $sm | mq_base_entries($job_env) as $jm | mq_base_entries($wf_env) as $wm
                     | ($sm | length) <= 1 and ($jm | length) <= 1 and ($wm | length) <= 1
                     and (
