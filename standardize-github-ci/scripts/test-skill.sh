@@ -1531,7 +1531,10 @@ reject_retired_wording \
 
 # Full loops enter preparation once through the shared algorithm. A slice may
 # point back to the preparation rules when resuming a scoped re-audit.
-require_loop_rule 'Load and run the installed [`preflight-code-review`](../preflight-code-review/SKILL.md) skill once'
+preparation_command='Complete one preparation pass with the installed [`preflight-code-review`](../preflight-code-review/SKILL.md) skill'
+preparation_sites="$(rg -F --count-matches --with-filename -- "$preparation_command" "$review_loop" "$repo_root"/*/SKILL.md)" \
+  || fail 'cannot find the shared preparation command'
+[[ "$preparation_sites" == "$review_loop:1" ]] || fail "expected one preparation command in the shared protocol, found $preparation_sites"
 require_loop_rule 'An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.'
 awk '
   /^## / { bounded = ($0 == "## Bounded review algorithm") }

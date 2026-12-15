@@ -82,7 +82,7 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 ## Workflow skills
 
-`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) runs `preflight-code-review` once before the first RAS review. Its read-only reviewers work in parallel and include Test Reliability when test evidence could be affected.
+`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its read-only reviewers work in parallel and include Test Reliability when test evidence could be affected.
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.
