@@ -103,6 +103,29 @@ if install_tools "$dir:$t/wrong:$t/pin:$tools"; then fail 'looked past an extern
 test -s "$t/downloads" || fail 'expected download attempt with no usable fallback'
 ok 'an earlier wrong external version prevents false success'
 
+# A leftover in a later version directory will be swept during installation.
+# Even when the whole prefix is on PATH it cannot count as an external pin.
+prefix="$("$BASH" "$t/ci-tools.sh" path "$root")"
+mkdir -p "$root/ripgrep-16.0.0"
+cp "$t/pin/actionlint" "$root/ripgrep-16.0.0/actionlint"
+if install_tools "$prefix:$tools"; then fail 'accepted a fallback removed by later cleanup'; fi
+ok 'a stray file in a sibling cache directory cannot supply the pin'
+
+mkdir "$t/alias"
+ln -s "$dir/actionlint" "$t/alias/actionlint"
+rm -f "$t/downloads"
+search="$dir:$t/alias:$t/pin:$tools"
+install_tools "$search" || fail 'a link to the stale file hid the pin'
+test ! -e "$t/downloads" && test "$(resolve "$search")" = "$t/pin/actionlint"$'\n1.7.12' || fail 'alias shadowed pin'
+ok 'a symlink to the stale file gives way to the pin offline'
+
+stub "$dir/actionlint" stale
+stub "$t/wrong/actionlint" 1.7.12
+echo 'exit 1' >>"$t/wrong/actionlint"
+if install_tools "$dir:$t/wrong:$tools"; then fail 'a failed probe authorized a fallback'; fi
+test -f "$dir/actionlint" || fail 'failed probe authorized stale removal'
+ok 'matching output from a failed version probe cannot authorize removal'
+
 root="$t/checksums"
 reject_release() {
   if ARCHIVE="$1" install_tools "$tools" 2>"$t/error"; then fail "$2 accepted"; fi
@@ -134,13 +157,19 @@ esac
 EOF
 done
 cd "$repo"
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# A caller running from a hook may export an absolute repository or index.
+# Keep all writes and nested Task invocations inside this fixture.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_SHALLOW_FILE GIT_CONFIG \
+  GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_PREFIX GIT_IMPLICIT_WORK_TREE \
+  GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
 unset CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT
 git init -q
 commit_fixture() {
-  git add .
-  git -c user.name=test -c user.email=test@example.org commit -qm fixture
-  git rev-parse HEAD
+  git add . &&
+    git -c user.name=test -c user.email=test@example.org commit -qm fixture &&
+    git rev-parse HEAD
 }
 base="$(commit_fixture)"
 echo docs >docs/example.md

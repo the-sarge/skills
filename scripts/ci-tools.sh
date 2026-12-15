@@ -54,16 +54,13 @@ case "$(uname -s)/$(uname -m)" in
   *) platform=unsupported ;;
 esac
 
-first_line() { # binary
-  "$1" --version 2>/dev/null | head -1
-}
-
 # reports BINARY WANT: the first --version line is WANT exactly, or WANT followed by a
 # space and build details ("ripgrep 16.0.0 (rev 669cb4c755)" from the release build).
 # Used only for the copy on PATH, which is the user's own choice.
 reports() {
   local line
-  line="$(first_line "$1")"
+  line="$("$1" --version 2>/dev/null)" || return 1
+  line="${line%%$'\n'*}"
   case "$line" in
     "$2" | "$2 "*) return 0 ;;
     *) return 1 ;;
@@ -86,21 +83,38 @@ external_tool() {
   while test -n "$rest"; do
     part="${rest%%:*}"
     rest="${rest#*:}"
-    if ! test "${part:-.}" -ef "$dir"; then
-      search="$search$part:"
+    test "${part:-.}" -ef "$dir" && continue
+    # A symlink to the cache entry disappears with it. A hard link survives
+    # and must still block a later pin, even if reached through a symlink.
+    if test -L "${part:-.}/$bin" && test "${part:-.}/$bin" -ef "$dir/$bin" &&
+       perl -MCwd=abs_path -e '
+         my ($a, $b) = map { abs_path($_) } @ARGV;
+         exit !(defined $a && defined $b && $a eq $b);
+       ' -- "${part:-.}/$bin" "$dir/$bin"; then
+      continue
     fi
+    search="$search$part:"
   done
   test -n "$search" && PATH="${search%:}" type -P "$bin"
 }
 
-# A single transaction owns all changes to one version directory. The caller
-# keeps fd 9 open for this function only. Perl takes the kernel lock on that
+# Hold fd 9 only during the operation. Perl takes the kernel lock on the
 # shared descriptor (macOS has no flock command). Never unlink the lock file.
-# Reads the caller’s local tool, dir, bin and binsum, and sets ready on a cache hit.
-# Recheck after probing PATH or downloading: a peer may have won meanwhile.
-cache_transaction() { # inspect | fallback | publish [verified binary]
-  local action="$1" actual
+lock_cache() {
   perl -e 'flock(STDIN, 2) or die "ci-tools: cannot lock cache: $!\n"' <&9 || return 1
+}
+
+# Clean the entire prefix before choosing any PATH fallback. Otherwise a
+# stray actionlint in the ripgrep directory could be selected, then deleted.
+# Cooperating installers subsequently publish only verified files by rename.
+prepare_dir() {
+  local tool="$1" version="$2" bin="$3" dir
+  dir="$(tool_dir "$tool" "$version")"
+  clean_dir 9<>"$root/.$tool-$version.lock"
+}
+
+clean_dir() {
+  lock_cache
   if test -L "$dir" || { test -e "$dir" && ! test -d "$dir"; }; then
     printf 'ci-tools: removing %s, which is not a plain directory\n' "$dir" >&2
     rm -rf "$dir" || return 1
@@ -116,17 +130,25 @@ cache_transaction() { # inspect | fallback | publish [verified binary]
     if test -L "$dir/$bin" || { test -e "$dir/$bin" && ! test -f "$dir/$bin"; }; then
       printf 'ci-tools: removing %s, which is not a regular file\n' "$dir/$bin" >&2
       rm -rf "${dir:?}/$bin" || return 1
-    elif test -f "$dir/$bin"; then
-      if test -n "$binsum" && test -x "$dir/$bin"; then
-        actual="$(sha256 "$dir/$bin")" || return 1
-        if test "$actual" = "$binsum"; then
-          ready=1
-          return 0
-        fi
+    fi
+  fi
+}
+
+# Recheck after probing PATH or downloading: a peer may have won meanwhile.
+# Reads the caller's dir, bin and binsum, and sets ready on a cache hit.
+cache_transaction() { # inspect | fallback | publish [verified binary]
+  local action="$1" actual
+  lock_cache || return 1
+  if test -f "$dir/$bin" && ! test -L "$dir/$bin"; then
+    if test -n "$binsum" && test -x "$dir/$bin"; then
+      actual="$(sha256 "$dir/$bin")" || return 1
+      if test "$actual" = "$binsum"; then
+        ready=1
+        return 0
       fi
-      if test "$action" = fallback; then
-        rm -f "$dir/$bin" || return 1
-      fi
+    fi
+    if test "$action" = fallback; then
+      rm -f "$dir/$bin" || return 1
     fi
   fi
   if test "$action" = publish; then
@@ -145,7 +167,6 @@ ensure() {
   local dir stage lock ready=0
   dir="$(tool_dir "$tool" "$version")"
 
-  mkdir -p "$root"
   lock="$root/.$tool-$version.lock"
   cache_transaction inspect 9<>"$lock"
   test "$ready" = 0 || return 0
@@ -230,6 +251,13 @@ case "$platform" in
     ;;
 esac
 
-ensure actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint "$al_bin"
-ensure ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member" "$rg_bin"
-ensure yq "$yq_version" yq "yq (https://github.com/mikefarah/yq/) version v$yq_version" "$yq_url" "$yq_sum" "$yq_member" "$yq_bin"
+# Use the same version and executable names for both passes.
+each_tool() {
+  "$1" actionlint "$actionlint_version" actionlint "$actionlint_version" "$al_url" "$al_sum" actionlint "$al_bin"
+  "$1" ripgrep "$ripgrep_version" rg "ripgrep $ripgrep_version" "$rg_url" "$rg_sum" "$rg_member" "$rg_bin"
+  "$1" yq "$yq_version" yq "yq (https://github.com/mikefarah/yq/) version v$yq_version" "$yq_url" "$yq_sum" "$yq_member" "$yq_bin"
+}
+
+mkdir -p "$root"
+each_tool prepare_dir
+each_tool ensure
