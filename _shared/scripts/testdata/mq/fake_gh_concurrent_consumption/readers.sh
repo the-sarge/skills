@@ -54,11 +54,16 @@ for first in 1 5 9 13 17; do
         overlap=1
         break
       fi
-      sleep 0.05
+      # Keep synchronization failures on the join path. Otherwise scenario_end
+      # can count unused answers while these readers are still consuming them.
+      sleep 0.05 || { printf 'polling sleep exited %d\n' "$?" >&2; break; }
     done
-    rmdir "$lock"
-    trap - EXIT
-    if [ "$overlap" = 0 ]; then echo 'overlap unconfirmed: fewer than two contenders observed before release' >&2; fi
+    if rmdir "$lock"; then
+      trap - EXIT
+    else
+      overlap=0
+    fi
+    if [ "$overlap" = 0 ]; then echo 'overlap unconfirmed: synchronization failed' >&2; fi
   fi
   for ((i=first; i<first+4; i++)); do
     rc=0
@@ -73,6 +78,7 @@ for first in 1 5 9 13 17; do
       printf 'reader %d exit=%d stage=%s %s %s\n' "$i" "$rc" "$stage" "$result" "$(cat "err.$i")" >&2
     fi
   done
+  if [ "$overlap" = 0 ]; then break; fi
 done
 echo "$successes"
 [ "$successes" = 20 ] && [ "$overlap" = 1 ]
