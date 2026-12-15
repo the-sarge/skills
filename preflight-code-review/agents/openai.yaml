@@ -1,4 +1,4 @@
 interface:
   display_name: "Preflight Code Review"
   short_description: "Pinned-diff preflight with conditional Test Reliability"
-  default_prompt: "Use $preflight-code-review for the code-review preparation pass of the active planit or implement-architecture-slice run."
+  default_prompt: "Use $preflight-code-review for the preparation pass of the active shared PR review loop."
