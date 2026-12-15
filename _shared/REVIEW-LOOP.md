@@ -51,6 +51,8 @@ RAS findings, severities, `Fix First` labels, required actions, and verification
 
 ## Review briefing
 
+RAS `--prompt` and `--prompt-file` replace the effective `review.prompt` for that run. Carry its applicable instructions into the briefing outside the quoted contract unless the operator explicitly supersedes them. Refer unresolved conflicts to the operator before launch.
+
 Brief every review of an engineering contract with:
 
 - Acceptance criteria quoted verbatim from the normative source.
