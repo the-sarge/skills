@@ -116,8 +116,12 @@ else
        and ((.on.pull_request.types|sort)==["opened","ready_for_review","reopened","synchronize"])
        and (.on.merge_group as $mg | $mg == null or (($mg|type=="object") and (($mg|keys)==[] or (($mg|keys)==["types"] and $mg.types==["checks_requested"]))))' \
       || deviate CI-TRIGGER 'ci.yml: trigger must be pull_request (types [opened, synchronize, reopened, ready_for_review]) with optional unfiltered merge_group and no paths or branches filters'
-    j '(.concurrency.group|type=="string") and (.concurrency.group|contains("github.event.pull_request.number")) and (.concurrency.group|contains("github.event.merge_group.head_sha")) and .concurrency["cancel-in-progress"]==true' \
-      || deviate CI-CONCURRENCY 'ci.yml: concurrency with merge_group must group by github.event.pull_request.number and github.event.merge_group.head_sha with cancel-in-progress: true'
+    j '(.concurrency.group|type=="string")
+       and (.concurrency.group
+            | gsub("\\s+"; " ") | gsub("^ | $"; "")
+            | test("^ci-\\$\\{\\{\\s*(github\\.event\\.pull_request\\.number\\s*\\|\\|\\s*github\\.event\\.merge_group\\.head_sha|github\\.event\\.merge_group\\.head_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.number)\\s*\\}\\}$"))
+       and .concurrency["cancel-in-progress"]==true' \
+      || deviate CI-CONCURRENCY 'ci.yml: concurrency with merge_group must group by ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha }} with cancel-in-progress: true'
   else
     j '(.on|type=="object") and (.on|keys)==["pull_request"] and (.on.pull_request|type=="object") and (.on.pull_request|keys)==["types"] and ((.on.pull_request.types|sort)==["opened","ready_for_review","reopened","synchronize"])' \
       || deviate CI-TRIGGER 'ci.yml: trigger must be exactly pull_request with types [opened, synchronize, reopened, ready_for_review] and no paths or branches filters'
@@ -228,53 +232,97 @@ else
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
     if test "$job" = ci-health; then
-      # ci-health checks out the exact trusted base SHA expression (fetch-depth 1 or 0) and runs scripts/main-ci-health.sh (or task ci-health).
+      # ci-health checks out the exact trusted base SHA expression unconditionally into the workspace root
+      # BEFORE running scripts/main-ci-health.sh (or task ci-health) with a standard executing shell (C-001, C-014).
       if test "$has_merge_group" -eq 1; then
-        js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@")))] as $co
-            | ($co | length) == 1
-            and (($co[0].with.ref // "") | type=="string")
-            and ($co[0].with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
-            and (($co[0].with["fetch-depth"] // 1) | (. == 0 or . == 1))' \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must check out the trusted base SHA using exactly \${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }} with fetch-depth 1 or 0"
+        printf '%s' "$wf" | jq -e --arg job "$job" '
+          (.jobs[$job].steps? // []) as $steps
+          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? // "") | type=="string") and (($steps[.].uses? // "") | startswith("actions/checkout@")))] as $co_idx
+          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
+          | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
+          and (
+            $steps[$co_idx[0]] as $co
+            | (($co | has("if")) | not)
+            and ((($co.with? // {}) | has("path") | not) or ($co.with.path == "") or ($co.with.path == "."))
+            and ((($co.with? // {}) | has("repository") | not))
+            and (($co.with.ref // "") | type=="string")
+            and ($co.with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
+            and (($co.with["fetch-depth"] // 1) | (. == 0 or . == 1))
+            and ((($steps[$run_idx[0]]["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
+          )' >/dev/null 2>&1 \
+          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must unconditionally check out this repository at \${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }} (fetch-depth 1 or 0, workspace root) before the health run step"
       else
-        js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@")))] as $co
-            | ($co | length) == 1
-            and (($co[0].with.ref // "") | type=="string")
-            and ($co[0].with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
-            and (($co[0].with["fetch-depth"] // 1) | (. == 0 or . == 1))' \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must check out the trusted base SHA using exactly \${{ github.event.pull_request.base.sha }} (or dual-trigger base_sha fallback) with fetch-depth 1 or 0"
+        printf '%s' "$wf" | jq -e --arg job "$job" '
+          (.jobs[$job].steps? // []) as $steps
+          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? // "") | type=="string") and (($steps[.].uses? // "") | startswith("actions/checkout@")))] as $co_idx
+          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
+          | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
+          and (
+            $steps[$co_idx[0]] as $co
+            | (($co | has("if")) | not)
+            and ((($co.with? // {}) | has("path") | not) or ($co.with.path == "") or ($co.with.path == "."))
+            and ((($co.with? // {}) | has("repository") | not))
+            and (($co.with.ref // "") | type=="string")
+            and ($co.with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
+            and (($co.with["fetch-depth"] // 1) | (. == 0 or . == 1))
+            and ((($steps[$run_idx[0]]["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
+          )' >/dev/null 2>&1 \
+          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must unconditionally check out this repository at \${{ github.event.pull_request.base.sha }} (fetch-depth 1 or 0, workspace root) before the health run step"
       fi
-      js '[.[] | select(type=="object" and has("run"))] as $runs
-          | [.[] | select(type=="object" and (has("run") | not) and (((.name // "") == "Health gate") or ((.name // "") == "Health") or ((.name // "") | test("^Run .*main-ci-health\\.sh$|^Run task ci-health$"))))] as $collisions
-          | ($runs | length) == 1
-          and ($collisions | length) == 0
-          and ($runs[0].run | type=="string")
-          and ($runs[0].run | test("^(\\./scripts/main-ci-health\\.sh|task ci-health)[[:space:]]*$"))
-          and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Health gate") or ($runs[0].name == "Health"))
-          and (($runs[0] | has("if")) | not)
-          and ((($runs[0] | has("continue-on-error")) | not) or ($runs[0]["continue-on-error"] == false))' \
-        || deviate CI-TARGET "ci.yml: job ci-health must have one unconditional, non-masked run step invoking ./scripts/main-ci-health.sh or task ci-health (unnamed, or named 'Health gate' / 'Health') and no other step colliding with those names"
+      printf '%s' "$wf" | jq -e --arg job "$job" '
+        (.jobs[$job].steps? // []) as $steps
+        | [$steps[] | select(type=="object" and has("run"))] as $runs
+        | [$steps[] | select(type=="object" and (has("run") | not) and (((.name // "") == "Health gate") or ((.name // "") == "Health") or ((.name // "") | test("^Run .*main-ci-health\\.sh$|^Run task ci-health$"))))] as $collisions
+        | ($runs | length) == 1
+        and ($collisions | length) == 0
+        and ($runs[0].run | type=="string")
+        and ($runs[0].run | test("^(\\./scripts/main-ci-health\\.sh|task ci-health)[[:space:]]*$"))
+        and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Health gate") or ($runs[0].name == "Health"))
+        and (($runs[0] | has("if")) | not)
+        and ((($runs[0] | has("continue-on-error")) | not) or ($runs[0]["continue-on-error"] == false))
+        and ((if ($runs[0] | has("shell")) then $runs[0].shell
+              elif ((.jobs[$job].defaults.run? // {}) | type=="object" and has("shell")) then .jobs[$job].defaults.run.shell
+              elif ((.defaults.run? // {}) | type=="object" and has("shell")) then .defaults.run.shell
+              else null end) as $sh
+             | $sh == null or (($sh | type=="string") and ($sh | IN("bash","sh","pwsh","powershell"))))' >/dev/null 2>&1 \
+        || deviate CI-TARGET "ci.yml: job ci-health must have one unconditional, non-masked run step with a standard shell invoking ./scripts/main-ci-health.sh or task ci-health (unnamed, or named 'Health gate' / 'Health') and no other step colliding with those names"
       if ! test -x "$repo_root/scripts/main-ci-health.sh"; then
         deviate CI-HEALTH-SCRIPT "scripts/main-ci-health.sh: missing or not executable (required by ci-health job)"
       fi
     else
-      printf '%s' "$stepsjson" | jq -e --arg t "$target" '
-        [.[] | select(type=="object" and has("run"))] as $runs
-        | [.[] | select(type=="object" and (has("run") | not) and (((.name // "") == "Task") or ((.name // "") == ("Run " + $t))))] as $collisions
+      printf '%s' "$wf" | jq -e --arg job "$job" --arg t "$target" '
+        (.jobs[$job].steps? // []) as $steps
+        | [$steps[] | select(type=="object" and has("run"))] as $runs
+        | [$steps[] | select(type=="object" and (has("run") | not) and (((.name // "") == "Task") or ((.name // "") == ("Run " + $t))))] as $collisions
         | ($runs | length) == 1
         and ($collisions | length) == 0
         and $runs[0].run == $t
         and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Task"))
         and (($runs[0] | has("if")) | not)
-        and ((($runs[0] | has("continue-on-error")) | not) or ($runs[0]["continue-on-error"] == false))' >/dev/null 2>&1 \
-        || deviate CI-TARGET "ci.yml: job $job must have one unconditional, non-masked run step: $target (unnamed, or named 'Task') and no other step colliding with those names"
-      js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@"))) | ((.with? // {}) | if type=="object" then .["fetch-depth"] else null end)] | length > 0 and all(. == 0)' \
-        || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out with fetch-depth: 0"
+        and ((($runs[0] | has("continue-on-error")) | not) or ($runs[0]["continue-on-error"] == false))
+        and ((if ($runs[0] | has("shell")) then $runs[0].shell
+              elif ((.jobs[$job].defaults.run? // {}) | type=="object" and has("shell")) then .jobs[$job].defaults.run.shell
+              elif ((.defaults.run? // {}) | type=="object" and has("shell")) then .defaults.run.shell
+              else null end) as $sh
+             | $sh == null or (($sh | type=="string") and ($sh | IN("bash","sh","pwsh","powershell"))))' >/dev/null 2>&1 \
+        || deviate CI-TARGET "ci.yml: job $job must have one unconditional, non-masked run step with a standard shell: $target (unnamed, or named 'Task') and no other step colliding with those names"
+      js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@")))] as $co
+          | ($co | length) > 0
+          and all($co[];
+            ((.with? // {}) | type=="object")
+            and .with["fetch-depth"] == 0
+            and ((.with | has("ref")) | not)
+            and ((.with | has("repository")) | not))' \
+        || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out the event revision of this repository with fetch-depth: 0 (no ref or repository override)"
       if test "$has_merge_group" -eq 1; then
         printf '%s' "$wf" | jq -e --arg job "$job" '
-          ((.env.CI_BASE_SHA // .jobs[$job].env.CI_BASE_SHA // "") | tostring)
-          | contains("github.event.merge_group.base_sha")' >/dev/null 2>&1 \
-          || deviate CI-BASE-SHA "ci.yml: job $job with merge_group must set env.CI_BASE_SHA to \${{ github.event.merge_group.base_sha }}"
+          ([(.jobs[$job].steps? // [])[] | select(type=="object" and has("run"))][0] // {}) as $rstep
+          | (if (($rstep.env? // {}) | type=="object" and has("CI_BASE_SHA")) then $rstep.env.CI_BASE_SHA
+             elif ((.jobs[$job].env? // {}) | type=="object" and has("CI_BASE_SHA")) then .jobs[$job].env.CI_BASE_SHA
+             elif ((.env? // {}) | type=="object" and has("CI_BASE_SHA")) then .env.CI_BASE_SHA
+             else "" end)
+          | type=="string" and test("^\\s*\\$\\{\\{\\s*github\\.event\\.merge_group\\.base_sha\\s*\\}\\}\\s*$")' >/dev/null 2>&1 \
+          || deviate CI-BASE-SHA "ci.yml: job $job with merge_group must set effective env.CI_BASE_SHA on the task step to exactly \${{ github.event.merge_group.base_sha }}"
       fi
     fi
   done <<< "$job_names"
@@ -504,6 +552,9 @@ if test "$rules_configured" -eq 1; then
       || deviate RULES-STRICT 'default branch: queue mode sets strict_required_status_checks_policy to false across all contributing required_status_checks rules (the merge queue builds on live base)'
     if test "$has_merge_group" -ne 1; then
       deviate RULES-MQ-TRIGGER 'default branch: merge_queue rule is active, but ci.yml does not trigger on merge_group'
+    fi
+    if test -x "$repo_root/scripts/main-ci-health.sh" && test "$has_ci_health" -ne 1; then
+      deviate CI-HEALTH-MISSING 'default branch: merge_queue rule is active and executable scripts/main-ci-health.sh is declared, so ci.yml must define and require the terminal ci-health job'
     fi
   else
     printf -- '- Merge mode: `direct`\n'

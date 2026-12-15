@@ -1146,6 +1146,126 @@ if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-GUARD`' <<< "$out"; }; then
 $out"
 fi
 
+# Replacement C-001: ci-health checkout path override or reversed step order must fail CI-HEALTH-CHECKOUT.
+mq_h_path="$tmp/mq-health-path"
+make_mq_repo "$mq_h_path" 1
+yq -i '.jobs["ci-health"].steps[0].with.path = "trusted-base"' "$mq_h_path/.github/workflows/ci.yml"
+run_audit "$mq_h_path"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health checkout with path override must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_rev="$tmp/mq-health-reversed"
+make_mq_repo "$mq_h_rev" 1
+yq -i '.jobs["ci-health"].steps = [.jobs["ci-health"].steps[1], .jobs["ci-health"].steps[0]]' "$mq_h_rev/.github/workflows/ci.yml"
+run_audit "$mq_h_rev"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health checkout after run step must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# Replacement C-006: integration lane checkout with ref or repository override must fail CI-FETCH-DEPTH.
+mq_ref_ov="$tmp/mq-ref-override"
+make_mq_repo "$mq_ref_ov" 0
+yq -i '.jobs["ci-required"].steps[0].with.ref = "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}"' "$mq_ref_ov/.github/workflows/ci.yml"
+run_audit "$mq_ref_ov"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-FETCH-DEPTH`' <<< "$out"; }; then
+  fail "audit: ci-required checkout with ref override must fail CI-FETCH-DEPTH (rc=$audit_rc):
+$out"
+fi
+
+mq_repo_ov="$tmp/mq-repo-override"
+make_mq_repo "$mq_repo_ov" 0
+yq -i '.jobs["ci-required"].steps[0].with.repository = "other/repo"' "$mq_repo_ov/.github/workflows/ci.yml"
+run_audit "$mq_repo_ov"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-FETCH-DEPTH`' <<< "$out"; }; then
+  fail "audit: ci-required checkout with repository override must fail CI-FETCH-DEPTH (rc=$audit_rc):
+$out"
+fi
+
+# Replacement C-009: step/job CI_BASE_SHA overrides and non-canonical expressions must fail CI-BASE-SHA.
+mq_bs_job="$tmp/mq-basesha-job-override"
+make_mq_repo "$mq_bs_job" 0
+yq -i '.env.CI_BASE_SHA = "${{ github.event.merge_group.base_sha }}" | .jobs["ci-required"].env.CI_BASE_SHA = ""' "$mq_bs_job/.github/workflows/ci.yml"
+run_audit "$mq_bs_job"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-BASE-SHA`' <<< "$out"; }; then
+  fail "audit: job-level CI_BASE_SHA override must fail CI-BASE-SHA (rc=$audit_rc):
+$out"
+fi
+
+mq_bs_step="$tmp/mq-basesha-step-override"
+make_mq_repo "$mq_bs_step" 0
+yq -i '.jobs["ci-required"].steps[-1].env.CI_BASE_SHA = "HEAD"' "$mq_bs_step/.github/workflows/ci.yml"
+run_audit "$mq_bs_step"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-BASE-SHA`' <<< "$out"; }; then
+  fail "audit: step-level CI_BASE_SHA override must fail CI-BASE-SHA (rc=$audit_rc):
+$out"
+fi
+
+# Replacement C-010 (incl. C-013): concurrency conjunction (&&) must fail CI-CONCURRENCY.
+mq_conc_and="$tmp/mq-conc-and"
+make_mq_repo "$mq_conc_and" 0
+yq -i '.concurrency.group = "ci-${{ github.event.pull_request.number && github.event.merge_group.head_sha }}"' "$mq_conc_and/.github/workflows/ci.yml"
+run_audit "$mq_conc_and"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-CONCURRENCY`' <<< "$out"; }; then
+  fail "audit: concurrency.group using && must fail CI-CONCURRENCY (rc=$audit_rc):
+$out"
+fi
+
+# Replacement C-014: non-executing shell override (echo {0}) at step, job-default, workflow-default, and ci-health must fail CI-TARGET.
+for sh_case in step job wf health-step health-job; do
+  mq_sh="$tmp/mq-shell-$sh_case"
+  case "$sh_case" in
+    step)
+      make_mq_repo "$mq_sh" 0
+      yq -i '.jobs["ci-required"].steps[-1].shell = "echo {0}"' "$mq_sh/.github/workflows/ci.yml"
+      ;;
+    job)
+      make_mq_repo "$mq_sh" 0
+      yq -i '.jobs["ci-required"].defaults.run.shell = "echo {0}"' "$mq_sh/.github/workflows/ci.yml"
+      ;;
+    wf)
+      make_mq_repo "$mq_sh" 0
+      yq -i '.defaults.run.shell = "echo {0}"' "$mq_sh/.github/workflows/ci.yml"
+      ;;
+    health-step)
+      make_mq_repo "$mq_sh" 1
+      yq -i '.jobs["ci-health"].steps[1].shell = "echo {0}"' "$mq_sh/.github/workflows/ci.yml"
+      ;;
+    health-job)
+      make_mq_repo "$mq_sh" 1
+      yq -i '.jobs["ci-health"].defaults.run.shell = "echo {0}"' "$mq_sh/.github/workflows/ci.yml"
+      ;;
+  esac
+  run_audit "$mq_sh"; out="$audit_out"
+  if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+    fail "audit: shell=echo {0} ($sh_case) must fail CI-TARGET (rc=$audit_rc):
+$out"
+  fi
+done
+
+# Replacement C-016: active queue with executable scripts/main-ci-health.sh requires ci-health job and context.
+mq_missing_health="$tmp/mq-active-missing-health"
+make_mq_repo "$mq_missing_health" 0
+printf '#!/usr/bin/env bash\necho "{\"state\":\"green\"}"\n' > "$mq_missing_health/scripts/main-ci-health.sh"
+chmod +x "$mq_missing_health/scripts/main-ci-health.sh"
+run_audit "$mq_missing_health" CI_AUDIT_RULESET_JSON="$mq_rules"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-MISSING`' <<< "$out"; }; then
+  fail "audit: active queue with executable scripts/main-ci-health.sh and no ci-health job must fail CI-HEALTH-MISSING (rc=$audit_rc):
+$out"
+fi
+# Direct mode with executable scripts/main-ci-health.sh and no ci-health job remains conformant.
+direct_with_health="$tmp/direct-with-health"
+make_conformant_repo "$direct_with_health"
+printf '#!/usr/bin/env bash\necho "{\"state\":\"green\"}"\n' > "$direct_with_health/scripts/main-ci-health.sh"
+chmod +x "$direct_with_health/scripts/main-ci-health.sh"
+direct_rules="$tmp/direct-rules.json"
+jq '.rules' "$skill_root/assets/ruleset.json" > "$direct_rules"
+run_audit "$direct_with_health" CI_AUDIT_RULESET_JSON="$direct_rules"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: direct mode with executable scripts/main-ci-health.sh without ci-health must stay conformant (rc=$audit_rc):
+$out"
+
 # --- task ci end to end (only when `task` is installed)
 
 # Proves the Taskfile branch, not just the classifier: the asset's docs-check and

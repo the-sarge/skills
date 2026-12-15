@@ -780,7 +780,7 @@ cmd_enqueue() {
   local default_br='' target='' rules='' mq_count req_checks='' pr_json=''
   local pr_id='' pr_state='' pr_draft='' pr_head='' pr_head_ref='' pr_base='' pr_head_repo='' pr_mergeable='' pr_armed='' pr_queued=''
   local tip='' tl='' ready_at='' runs_json='' run_pick='' run_id='' run_att='' run_status='' run_conc='' run_url='' jobs_json=''
-  local last_ok_t now_t backoff=0 waited=0 hrc=0 mut_body='' mut_err='' mut_id='' mut_pos=''
+  local last_ok_t now_t backoff=0 hrc=0 mut_body='' mut_err='' mut_id='' mut_pos=''
   mq_opts_seen=' '
   if [ "$#" -gt 0 ]; then
     case $1 in
@@ -899,8 +899,9 @@ cmd_enqueue() {
     exit 15
   fi
 
-  local run_created=''
-  last_ok_t=$(now)
+  local run_created='' poll_started_t='' runs_len=0 runs_tc='' sleep_s=0
+  poll_started_t=$(now)
+  last_ok_t=$poll_started_t
   while :; do
     gh_paginate runs_json '.workflow_runs' "repos/$repo/actions/runs?event=pull_request&head_sha=$head"
     if [ "$MQ_ERR" != ok ]; then
@@ -908,93 +909,120 @@ cmd_enqueue() {
       if [ "$((now_t - last_ok_t))" -ge 1800 ]; then
         die 20 "enqueue: workflow runs unreadable for 30 minutes"
       fi
+      if [ "$((now_t - poll_started_t))" -ge 10800 ]; then
+        die 20 "enqueue: timed out waiting for post-ready pull_request checks"
+      fi
       backoff=$(mq_backoff "$backoff")
       mq_sleep "$backoff"
+      # Re-check PR head/state/base even across error backoff (C-012).
+      if mq_read_pr pr_json "$repo" "$pr"; then
+        pr_state=$(jq -r '.state // ""' <<<"$pr_json")
+        pr_draft=$(jq -r '.isDraft // false' <<<"$pr_json")
+        pr_head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
+        pr_base=$(jq -r '.baseRefName // ""' <<<"$pr_json")
+        pr_queued=$(jq -r 'if .mergeQueueEntry != null then "true" else "false" end' <<<"$pr_json")
+        [ "$pr_state" = OPEN ] || { printf 'refused: pr-not-open (%s)\n' "$pr_state"; exit 15; }
+        [ "$pr_draft" = false ] || { printf 'refused: pr-is-draft\n'; exit 15; }
+        [ "$pr_base" = "$target" ] || { printf 'refused: wrong-target: PR targets %s, want %s\n' "$pr_base" "$target"; exit 15; }
+        [ "$pr_head" = "$head" ] || { printf 'head-changed: live head is %s, certified %s\n' "$pr_head" "$head"; exit 12; }
+        [ "$pr_queued" = false ] || { printf 'refused: already-queued\n'; exit 15; }
+      fi
+      if mq_read_branch_tip tip "$repo" "$target" && [ "$tip" != "$assessed_base" ]; then
+        printf 'base-moved %s\n' "$tip"
+        exit 14
+      fi
       continue
     fi
     backoff=0
     last_ok_t=$(now)
-    # Exclude runs attributed solely to another PR/target and same-second draft-skipped workflows (C-016, C-022).
-    # Fail closed on unreadable created_at or multi-PR association lists; require unique PR attribution
-    # OR a single unambiguous empty-pull_requests run (Phase 0 Q14).
-    local excluded_ids='[]' incomplete_disambig=0
-    while :; do
-      run_sel=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" --argjson excl "$excluded_ids" '
-        [.[] | select(type == "object"
-          and .path == ".github/workflows/ci.yml"
-          and .head_branch == $br
-          and ((.id as $id | any($excl[]; . == $id)) | not)
-          and (if (.pull_requests | type == "array" and length > 0) then
-                 any(.pull_requests[]; .number == $prnum and ((.base.ref // $tgt) == $tgt))
-               else true end))] as $br_runs
-        | if any($br_runs[]; (.created_at | type != "string") or ((.created_at | fromdateiso8601? // null) == null)) then
-            {kind: "bad_ts", run: null, probe: []}
-          else
-            [$br_runs[] | select(
-              ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
-              and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not))] as $cands
-            | [$cands[] | select((.pull_requests | type == "array" and length == 1) and .pull_requests[0].number == $prnum and ((.pull_requests[0].base.ref // $tgt) == $tgt))] as $attr
-            | [$cands[] | select(((.pull_requests | type == "array" and length == 1) and .pull_requests[0].number == $prnum and ((.pull_requests[0].base.ref // $tgt) == $tgt)) | not)] as $unattr
-            | if any($cands[]; (.pull_requests | type == "array" and length > 1)) then
-                {kind: "ambiguous", run: null, probe: [$cands[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: (if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else null end)}]}
-              elif ($attr | length) > 0 and ($unattr | length) == 0 then
-                {kind: "pick", run: ($attr | sort_by(.id) | last), probe: []}
-              elif ($attr | length) == 0 and ($unattr | length) == 1 then
-                {kind: "pick", run: $unattr[0], probe: []}
-              elif ($attr | length) == 0 and ($unattr | length) == 0 then
-                {kind: "none", run: null, probe: []}
-              else
-                {kind: "ambiguous", run: null, probe: [$cands[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: (if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else null end)}]}
-              end
-          end
-      ' <<<"$runs_json" 2>/dev/null) || die 20 "enqueue: malformed workflow runs payload"
+    # Check workflow-run inventory completeness immediately after pagination (C-004).
+    runs_tc=$MQ_LAST_TOTAL_COUNT
+    runs_len=$(jq -r 'length' <<<"$runs_json" 2>/dev/null || printf '0')
+    if [ -n "$runs_tc" ] && [ "$runs_len" -lt "$runs_tc" ]; then
+      run_pick=null
+    else
+      # Exclude runs attributed solely to another PR/target and same-second draft-skipped workflows (C-016, C-022).
+      # Fail closed on unreadable created_at or multi-PR association lists; require unique PR attribution
+      # OR a single unambiguous empty-pull_requests run (Phase 0 Q14).
+      local excluded_ids='[]' incomplete_disambig=0
+      while :; do
+        run_sel=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" --argjson excl "$excluded_ids" '
+          [.[] | select(type == "object"
+            and .path == ".github/workflows/ci.yml"
+            and .head_branch == $br
+            and ((.id as $id | any($excl[]; . == $id)) | not)
+            and (if (.pull_requests | type == "array" and length > 0) then
+                   any(.pull_requests[]; .number == $prnum and ((.base.ref // $tgt) == $tgt))
+                 else true end))] as $br_runs
+          | if any($br_runs[]; (.created_at | type != "string") or ((.created_at | fromdateiso8601? // null) == null)) then
+              {kind: "bad_ts", run: null, probe: []}
+            else
+              [$br_runs[] | select(
+                ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
+                and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not))] as $cands
+              | [$cands[] | select((.pull_requests | type == "array" and length == 1) and .pull_requests[0].number == $prnum and ((.pull_requests[0].base.ref // $tgt) == $tgt))] as $attr
+              | [$cands[] | select(((.pull_requests | type == "array" and length == 1) and .pull_requests[0].number == $prnum and ((.pull_requests[0].base.ref // $tgt) == $tgt)) | not)] as $unattr
+              | if any($cands[]; (.pull_requests | type == "array" and length > 1)) then
+                  {kind: "ambiguous", run: null, probe: [$cands[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: (if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else null end)}]}
+                elif ($attr | length) > 0 and ($unattr | length) == 0 then
+                  {kind: "pick", run: ($attr | sort_by(.id) | last), probe: []}
+                elif ($attr | length) == 0 and ($unattr | length) == 1 then
+                  {kind: "pick", run: $unattr[0], probe: []}
+                elif ($attr | length) == 0 and ($unattr | length) == 0 then
+                  {kind: "none", run: null, probe: []}
+                else
+                  {kind: "ambiguous", run: null, probe: [$cands[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: (if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else null end)}]}
+                end
+            end
+        ' <<<"$runs_json" 2>/dev/null) || die 20 "enqueue: malformed workflow runs payload"
 
-      run_sel_kind=$(jq -r '.kind' <<<"$run_sel")
-      if [ "$run_sel_kind" = bad_ts ]; then
-        die 20 "enqueue: indeterminate: matching pull_request ci.yml run has missing or unparseable created_at"
-      fi
-      if [ "$run_sel_kind" = ambiguous ]; then
-        local probe_list='' pid_p='' patt_p='' pjobs='' new_excl=0
-        incomplete_disambig=0
-        probe_list=$(jq -r '.probe[] | "\(.id) \(.att // "null")"' <<<"$run_sel")
-        if [ -n "$probe_list" ]; then
-          while read -r pid_p patt_p; do
-            [ -n "$pid_p" ] || continue
-            if [ "$patt_p" = null ] || ! [[ $patt_p =~ ^[1-9][0-9]*$ ]]; then
-              incomplete_disambig=1
-              continue
-            fi
-            gh_paginate pjobs '.jobs' "repos/$repo/actions/runs/$pid_p/attempts/$patt_p/jobs"
-            [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable jobs while disambiguating same-second run $pid_p"
-            local p_len=0
-            p_len=$(jq -r 'length' <<<"$pjobs" 2>/dev/null || printf '0')
-            if [ "$p_len" -eq 0 ] || { [ -n "$MQ_LAST_TOTAL_COUNT" ] && [ "$p_len" -lt "$MQ_LAST_TOTAL_COUNT" ]; }; then
-              incomplete_disambig=1
-              continue
-            fi
-            if jq -e --argjson rid "$pid_p" --argjson att "$patt_p" --arg sha "$head" '
-              length > 0
-              and all(.[]; type == "object" and .run_id == $rid and .run_attempt == $att and .head_sha == $sha and .status == "completed" and .conclusion == "skipped")
-            ' >/dev/null 2>&1 <<<"$pjobs"; then
-              excluded_ids=$(jq -cn --argjson e "$excluded_ids" --argjson id "$pid_p" '$e + [$id]')
-              new_excl=1
-            elif jq -e 'any(.[]; type == "object" and (.status // "") != "completed")' >/dev/null 2>&1 <<<"$pjobs"; then
-              incomplete_disambig=1
-            fi
-          done <<<"$probe_list"
-          if [ "$new_excl" -eq 1 ]; then
-            continue
-          fi
-          if [ "$incomplete_disambig" -eq 1 ]; then
-            run_sel='{"kind":"none","run":null}'
-            break
-          fi
+        run_sel_kind=$(jq -r '.kind' <<<"$run_sel")
+        if [ "$run_sel_kind" = bad_ts ]; then
+          die 20 "enqueue: indeterminate: matching pull_request ci.yml run has missing or unparseable created_at"
         fi
-        die 20 "enqueue: indeterminate: multiple ambiguous pull_request ci.yml runs on $pr_head_ref@$head"
-      fi
-      break
-    done
-    run_pick=$(jq -c '.run' <<<"$run_sel")
+        if [ "$run_sel_kind" = ambiguous ]; then
+          local probe_list='' pid_p='' patt_p='' pjobs='' new_excl=0
+          incomplete_disambig=0
+          probe_list=$(jq -r '.probe[] | "\(.id) \(.att // "null")"' <<<"$run_sel")
+          if [ -n "$probe_list" ]; then
+            while read -r pid_p patt_p; do
+              [ -n "$pid_p" ] || continue
+              if [ "$patt_p" = null ] || ! [[ $patt_p =~ ^[1-9][0-9]*$ ]]; then
+                incomplete_disambig=1
+                continue
+              fi
+              gh_paginate pjobs '.jobs' "repos/$repo/actions/runs/$pid_p/attempts/$patt_p/jobs"
+              [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable jobs while disambiguating same-second run $pid_p"
+              local p_len=0
+              p_len=$(jq -r 'length' <<<"$pjobs" 2>/dev/null || printf '0')
+              if [ "$p_len" -eq 0 ] || { [ -n "$MQ_LAST_TOTAL_COUNT" ] && [ "$p_len" -lt "$MQ_LAST_TOTAL_COUNT" ]; }; then
+                incomplete_disambig=1
+                continue
+              fi
+              if jq -e --argjson rid "$pid_p" --argjson att "$patt_p" --arg sha "$head" '
+                length > 0
+                and all(.[]; type == "object" and .run_id == $rid and .run_attempt == $att and .head_sha == $sha and .status == "completed" and .conclusion == "skipped")
+              ' >/dev/null 2>&1 <<<"$pjobs"; then
+                excluded_ids=$(jq -cn --argjson e "$excluded_ids" --argjson id "$pid_p" '$e + [$id]')
+                new_excl=1
+              elif jq -e 'any(.[]; type == "object" and (.status // "") != "completed")' >/dev/null 2>&1 <<<"$pjobs"; then
+                incomplete_disambig=1
+              fi
+            done <<<"$probe_list"
+            if [ "$new_excl" -eq 1 ]; then
+              continue
+            fi
+            if [ "$incomplete_disambig" -eq 1 ]; then
+              run_sel='{"kind":"none","run":null}'
+              break
+            fi
+          fi
+          die 20 "enqueue: indeterminate: multiple ambiguous pull_request ci.yml runs on $pr_head_ref@$head"
+        fi
+        break
+      done
+      run_pick=$(jq -c '.run' <<<"$run_sel")
+    fi
 
     if [ "$run_pick" != null ]; then
       run_id=$(jq -r '.id' <<<"$run_pick")
@@ -1021,11 +1049,9 @@ cmd_enqueue() {
             ;;
           *)
             # A draft-phase all-skipped run at the exact same second as ReadyForReviewEvent may
-            # report workflow conclusion=success before the post-ready run is indexed; keep waiting (C-022).
-            local j_len=0
-            j_len=$(jq -r 'length' <<<"$jobs_json" 2>/dev/null || printf '0')
+            # report workflow conclusion=success (even while its jobs inventory is still truncated)
+            # before the post-ready run is indexed; keep waiting within the 3h window (C-003, C-022).
             if [ "$run_created" = "$ready_at" ] \
-              && { [ -z "$MQ_LAST_TOTAL_COUNT" ] || [ "$j_len" -ge "$MQ_LAST_TOTAL_COUNT" ]; } \
               && jq -e --argjson rid "$run_id" --argjson att "$run_att" --arg sha "$head" '
                    length > 0 and all(.[]; type == "object" and .run_id == $rid and .run_attempt == $att and .head_sha == $sha and .status == "completed" and .conclusion == "skipped")
                  ' >/dev/null 2>&1 <<<"$jobs_json"; then
@@ -1039,11 +1065,15 @@ cmd_enqueue() {
       fi
     fi
 
-    if [ "$waited" -ge 10800 ]; then
+    now_t=$(now)
+    if [ "$((now_t - poll_started_t))" -ge 10800 ]; then
       die 20 "enqueue: timed out waiting for post-ready pull_request checks"
     fi
-    mq_sleep 120
-    waited=$((waited + 120))
+    sleep_s=120
+    if [ "$((now_t + sleep_s - poll_started_t))" -gt 10800 ]; then
+      sleep_s=$((10800 - (now_t - poll_started_t)))
+    fi
+    mq_sleep "$sleep_s"
     # Re-check PR head/state/base during wait so changes fail fast.
     if mq_read_pr pr_json "$repo" "$pr"; then
       pr_state=$(jq -r '.state // ""' <<<"$pr_json")
@@ -1073,17 +1103,8 @@ cmd_enqueue() {
     *) die 20 "enqueue: indeterminate: $MQ_HEALTH_DETAIL" ;;
   esac
 
-  # 6. Final unconditional reconfirmation of target tip, health revision, PR head, open-PR uniqueness,
-  # and ready cycle right before mutation (C-003, C-013, C-016).
-  mq_read_branch_tip tip "$repo" "$target" || die 20 "enqueue: unreadable final target tip for $repo:$target"
-  if [ "$tip" != "$assessed_base" ]; then
-    printf 'base-moved %s\n' "$tip"
-    exit 14
-  fi
-  if [ "$MQ_HEALTH_RAN" -eq 1 ] && [ "$MQ_HEALTH_MAIN_SHA" != "$tip" ]; then
-    printf 'refused: health-revision-mismatch: health reported main_sha %s != confirmed tip %s\n' "${MQ_HEALTH_MAIN_SHA:-<missing>}" "$tip"
-    exit 15
-  fi
+  # 6. Final unconditional reconfirmation of PR head, open-PR uniqueness, ready cycle,
+  # and (immediately before mutation) live target tip + health revision (C-003, C-007, C-013, C-016).
   mq_read_pr pr_json "$repo" "$pr" || die 20 "enqueue: unreadable final PR #$pr state"
   pr_id=$(jq -r '.id // ""' <<<"$pr_json")
   pr_state=$(jq -r '.state // ""' <<<"$pr_json")
@@ -1107,8 +1128,17 @@ cmd_enqueue() {
     printf 'refused: not-ready-on-head: PR ready cycle changed before admission (re-ready required)\n'
     exit 15
   fi
+  mq_read_branch_tip tip "$repo" "$target" || die 20 "enqueue: unreadable final target tip for $repo:$target"
+  if [ "$tip" != "$assessed_base" ]; then
+    printf 'base-moved %s\n' "$tip"
+    exit 14
+  fi
+  if [ "$MQ_HEALTH_RAN" -eq 1 ] && [ "$MQ_HEALTH_MAIN_SHA" != "$tip" ]; then
+    printf 'refused: health-revision-mismatch: health reported main_sha %s != confirmed tip %s\n' "${MQ_HEALTH_MAIN_SHA:-<missing>}" "$tip"
+    exit 15
+  fi
 
-  # 7. At-most-once head-pinned enqueuePullRequest mutation (NEVER auto-retried).
+  # 7. At-most-once head-pinned enqueuePullRequest mutation (NEVER auto-retried; C-005).
   # shellcheck disable=SC2016 # GraphQL variables, not shell expansions
   gh_call mut_body api graphql \
     -f 'query=mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { mergeQueueEntry { id position state } } }' \
@@ -1117,18 +1147,28 @@ cmd_enqueue() {
     printf 'uncertain: enqueuePullRequest transport/HTTP failure (%s) — inspect GitHub before acting; do not auto-resubmit\n' "${MQ_HTTP:-transport}"
     exit 20
   fi
+  mut_id=$(jq -r '.data.enqueuePullRequest.mergeQueueEntry.id // ""' <<<"$mut_body" 2>/dev/null || true)
   if jq -e 'type == "object" and has("errors") and (.errors | length > 0)' >/dev/null 2>&1 <<<"$mut_body"; then
     mut_err=$(jq -r '[.errors[].message // empty] | join("; ")' <<<"$mut_body")
-    case $mut_err in
-      *"expected head oid does not match"* | *"Expected head oid does not match"*)
+    local err_cnt=0
+    err_cnt=$(jq -r '.errors | length' <<<"$mut_body" 2>/dev/null || printf '0')
+    # Any partial mutation data alongside errors, or multiple mixed errors, is uncertain (exit 20; C-005).
+    if [ -n "$mut_id" ] || [ "$err_cnt" -ne 1 ]; then
+      printf 'uncertain: %s — inspect GitHub before acting; do not auto-resubmit\n' "${mut_err:-partial-or-mixed-errors}"
+      exit 20
+    fi
+    local err_lc=''
+    err_lc=$(printf '%s' "$mut_err" | tr '[:upper:]' '[:lower:]')
+    case $err_lc in
+      *"expected head oid does not match"*)
         printf 'head-changed: %s\n' "$mut_err"
         exit 12
         ;;
-      *"already in the queue"* | *"Already in the queue"*)
+      *"already in the queue"* | *"already in a merge queue"*)
         printf 'refused: already-queued: %s\n' "$mut_err"
         exit 15
         ;;
-      *"draft"* | *"merge queue"* | *"not mergeable"* | *"mergeable"* | *"not enabled"*)
+      *"pull request is a draft"* | *"is in draft"* | *"cannot be merged"* | *"not mergeable"* | *"merge queue is not enabled"* | *"merge queue does not exist"*)
         printf 'refused: %s\n' "$mut_err"
         exit 15
         ;;
@@ -1138,7 +1178,6 @@ cmd_enqueue() {
         ;;
     esac
   fi
-  mut_id=$(jq -r '.data.enqueuePullRequest.mergeQueueEntry.id // ""' <<<"$mut_body")
   mut_pos=$(jq -r '.data.enqueuePullRequest.mergeQueueEntry.position // "-"' <<<"$mut_body")
   if [ -z "$mut_id" ]; then
     printf 'uncertain: malformed enqueuePullRequest response — inspect GitHub before acting; do not auto-resubmit\n'
@@ -1293,10 +1332,16 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
     return 13
   fi
 
-  # 3. Matching merge_group ci.yml run on landed commit.
+  # 3. Matching merge_group ci.yml run on landed commit (verify inventory completeness; C-004).
   gh_paginate runs_json '.workflow_runs' "repos/$repo/actions/runs?event=merge_group&head_sha=$landed"
   if [ "$MQ_ERR" != ok ]; then
     MQ_VERIFY_DETAIL="unreadable merge_group runs on $landed"
+    return 1
+  fi
+  local mg_runs_tc=$MQ_LAST_TOTAL_COUNT mg_runs_len=0
+  mg_runs_len=$(jq -r 'length' <<<"$runs_json" 2>/dev/null || printf '0')
+  if [ -n "$mg_runs_tc" ] && [ "$mg_runs_len" -lt "$mg_runs_tc" ]; then
+    MQ_VERIFY_DETAIL="incomplete merge_group runs inventory on $landed ($mg_runs_len/$mg_runs_tc)"
     return 1
   fi
   match_runs=$(jq -c --arg target "$target" --arg pr "$pr" '
@@ -1573,9 +1618,8 @@ cmd_wait() {
       local eq_at=''
       saw_queued=1
       eq_at=$(jq -r 'if (.mergeQueueEntry.enqueuedAt | type == "string") and ((.mergeQueueEntry.enqueuedAt | fromdateiso8601? // null) != null) then .mergeQueueEntry.enqueuedAt else "" end' <<<"$pr_json")
-      if [ -n "$eq_at" ]; then
-        seen_enqueued_at=$eq_at
-      fi
+      # Always replace seen_enqueued_at with the latest live entry's timestamp (clearing on null/invalid; C-008).
+      seen_enqueued_at=$eq_at
       backoff=0
       unqueued_since=0
       tl_err_since=0
@@ -1733,9 +1777,35 @@ cmd_status() {
 
   if [ -z "$pr" ]; then
     [ -z "$head" ] || die 2 "status: --head requires a PR number"
-    gql_nodes q_nodes '.data.repository.mergeQueue.entries' "$MQ_QUEUE_QUERY" \
-      -f "owner=${repo%/*}" -f "name=${repo#*/}" -f "branch=$target"
-    [ "$MQ_ERR" = ok ] || die 20 "status: unreadable merge queue for $repo:$target"
+    # Distinguish an error-free explicit mergeQueue: null (queue absent) from unreadable GraphQL (C-002).
+    local q_first='' q_after='' q_acc='' q_has_next='false'
+    q_acc=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || die 20 "status: cannot create temp file"
+    while :; do
+      if [ -n "$q_after" ]; then
+        gh_call q_first api graphql -f "query=$MQ_QUEUE_QUERY" -f "owner=${repo%/*}" -f "name=${repo#*/}" -f "branch=$target" -f "after=$q_after"
+      else
+        gh_call q_first api graphql -f "query=$MQ_QUEUE_QUERY" -f "owner=${repo%/*}" -f "name=${repo#*/}" -f "branch=$target"
+      fi
+      if [ "$MQ_ERR" != ok ] || ! mq_one_json "$q_first" || jq -e 'type != "object" or (has("errors") and (.errors | length > 0)) or (.data.repository | type != "object")' >/dev/null 2>&1 <<<"$q_first"; then
+        rm -f "$q_acc"
+        die 20 "status: unreadable merge queue for $repo:$target"
+      fi
+      if [ -z "$q_after" ] && jq -e '.data.repository | has("mergeQueue") and .mergeQueue == null' >/dev/null 2>&1 <<<"$q_first"; then
+        rm -f "$q_acc"
+        printf 'merge queue: absent on %s:%s\n' "$repo" "$target"
+        exit 0
+      fi
+      if ! jq -c '.data.repository.mergeQueue.entries | if type == "object" and (.nodes | type == "array") and (.pageInfo | type == "object") then .nodes else error("bad") end' <<<"$q_first" >>"$q_acc" 2>/dev/null; then
+        rm -f "$q_acc"
+        die 20 "status: unreadable merge queue for $repo:$target"
+      fi
+      q_has_next=$(jq -r '.data.repository.mergeQueue.entries.pageInfo.hasNextPage // false' <<<"$q_first")
+      [ "$q_has_next" = true ] || break
+      q_after=$(jq -r '.data.repository.mergeQueue.entries.pageInfo.endCursor // ""' <<<"$q_first")
+      [ -n "$q_after" ] || { rm -f "$q_acc"; die 20 "status: unreadable merge queue cursor for $repo:$target"; }
+    done
+    q_nodes=$(jq -cs 'add // []' "$q_acc") || { rm -f "$q_acc"; die 20 "status: malformed merge queue nodes"; }
+    rm -f "$q_acc"
     printf 'position pr state head group\n'
     jq -r '.[] | "\(.position // "-") \(.pullRequest.number // "-") \(.state // "-") \(.pullRequest.headRefOid // "-") \(.headCommit.oid // "-")"' <<<"$q_nodes"
     exit 0

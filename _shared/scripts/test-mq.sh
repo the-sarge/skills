@@ -385,17 +385,20 @@ sc_call enq_health_auth_ok 'api graphql *enqueuePullRequest*' enq.json
 run_mq -C "$co_hauth" -d "$(sc_dir enq_health_auth_ok)" enq_health_auth_ok 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_hauth"
 assert_calls enq_health_auth_ok 'enqueuePullRequest' 1
 
-# 3d. Target advances AFTER health verification -> exit 14 base-moved with zero mutation (Correction 3).
+# 3d. Target advances AFTER health verification (including during final timeline read) -> exit 14 base-moved with zero mutation (Correction 3, C-007).
 setup_enq_base enq_base_moved_after_health "$base_hgreen" ci-health
 sc_file enq_base_moved_after_health branch2.json '{"commit":{"sha":"'"$SHA_BASE2"'"}}'
 sc_call enq_base_moved_after_health 'api repos/o/r' repo.json
 sc_call enq_base_moved_after_health 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
-sc_call enq_base_moved_after_health 'api graphql *pullRequest*number=7' pr.json
+sc_call enq_base_moved_after_health 'api graphql *mergeQueueEntry*number=7' pr.json
 sc_call enq_base_moved_after_health 'api repos/o/r/branches/main' branch.json
 sc_call enq_base_moved_after_health 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_base_moved_after_health 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_base_moved_after_health "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_base_moved_after_health "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_base_moved_after_health 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_base_moved_after_health 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_base_moved_after_health 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_base_moved_after_health 'api repos/o/r/branches/main' branch2.json
 run_mq -C "$co_health" -d "$(sc_dir enq_base_moved_after_health)" enq_base_moved_after_health 14 "^base-moved $SHA_BASE2\$" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_hgreen"
 assert_calls enq_base_moved_after_health 'enqueuePullRequest' 0
@@ -972,7 +975,6 @@ sc_call enq_ready_reset_during_health_15 'api repos/o/r/pulls?state=open&head=o%
 sc_call enq_ready_reset_during_health_15 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_ready_reset_during_health_15 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_ready_reset_during_health_15 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
-sc_call enq_ready_reset_during_health_15 'api repos/o/r/branches/main' branch.json
 sc_call enq_ready_reset_during_health_15 'api graphql *mergeQueueEntry*number=7' pr.json
 sc_call enq_ready_reset_during_health_15 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_ready_reset_during_health_15 'api graphql *timelineItems*number=7' tl2.json
@@ -1474,6 +1476,135 @@ sc_call enq_unparseable_created_at_20 'api graphql *timelineItems*number=7' tl.j
 sc_call enq_unparseable_created_at_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-badts.json
 run_mq -C "$co_plain" -d "$(sc_dir enq_unparseable_created_at_20)" -e 'missing or unparseable created_at' enq_unparseable_created_at_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
 assert_calls enq_unparseable_created_at_20 'enqueuePullRequest' 0
+
+# --- 9. Replacement review regressions (C-002..C-012) ---------------------------------
+# 9a. C-002: mq status distinguishes absent mergeQueue (null -> exit 0) from empty queue (0) and unreadable (20).
+sc_init status_queue_absent_0
+sc_file status_queue_absent_0 repo.json '{"default_branch":"main"}'
+sc_file status_queue_absent_0 q-null.json '{"data":{"repository":{"mergeQueue":null}}}'
+sc_call status_queue_absent_0 'api repos/o/r' repo.json
+sc_call status_queue_absent_0 'api graphql *mergeQueue*' q-null.json
+run_mq -d "$(sc_dir status_queue_absent_0)" status_queue_absent_0 0 '^merge queue: absent on o/r:main$' -- status --repo o/r
+
+sc_init status_queue_gql_err_20
+sc_file status_queue_gql_err_20 repo.json '{"default_branch":"main"}'
+sc_file status_queue_gql_err_20 q-err.json '{"data":{"repository":{"mergeQueue":null}},"errors":[{"message":"boom"}]}'
+sc_call status_queue_gql_err_20 'api repos/o/r' repo.json
+sc_call status_queue_gql_err_20 'api graphql *mergeQueue*' 200:q-err.json
+run_mq -d "$(sc_dir status_queue_gql_err_20)" -e 'unreadable merge queue' status_queue_gql_err_20 20 '^$' -- status --repo o/r
+
+# 9b. C-003: Single-candidate truncated same-second skipped draft jobs waits instead of refusing 15.
+setup_enq_base enq_single_cand_truncated_draft_0 "$base_plain"
+sc_file enq_single_cand_truncated_draft_0 runs-draft.json '{"total_count":1,"workflow_runs":[{"id":48700000100,"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:00Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/48700000100"}]}'
+sc_file enq_single_cand_truncated_draft_0 runs-both.json '{"total_count":2,"workflow_runs":[{"id":48700000100,"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:00Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/48700000100"},{"id":'"$RUN_PR"',"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:05Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/'"$RUN_PR"'"}]}'
+sc_file enq_single_cand_truncated_draft_0 jobs-trunc-skip.json '{"total_count":2,"jobs":[{"id":1000,"run_id":48700000100,"run_attempt":1,"head_sha":"'"$SHA_HEAD"'","name":"ci-required","status":"completed","conclusion":"skipped","completed_at":"2026-12-14T10:00:01Z","steps":[]}]}'
+sc_file enq_single_cand_truncated_draft_0 jobs-full-skip.json '{"total_count":2,"jobs":[{"id":1000,"run_id":48700000100,"run_attempt":1,"head_sha":"'"$SHA_HEAD"'","name":"ci-required","status":"completed","conclusion":"skipped","completed_at":"2026-12-14T10:00:01Z","steps":[]},{"id":1001,"run_id":48700000100,"run_attempt":1,"head_sha":"'"$SHA_HEAD"'","name":"ci-health","status":"completed","conclusion":"skipped","completed_at":"2026-12-14T10:00:01Z","steps":[]}]}'
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r' repo.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_single_cand_truncated_draft_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_single_cand_truncated_draft_0 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_single_cand_truncated_draft_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-draft.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/actions/runs/48700000100/attempts/1/jobs?per_page=100&page=1' jobs-trunc-skip.json
+sc_call enq_single_cand_truncated_draft_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_single_cand_truncated_draft_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-both.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/actions/runs/48700000100/attempts/1/jobs?per_page=100&page=1' jobs-full-skip.json
+sc_call enq_single_cand_truncated_draft_0 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_single_cand_truncated_draft_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_single_cand_truncated_draft_0 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_single_cand_truncated_draft_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_single_cand_truncated_draft_0 'api graphql *enqueuePullRequest*' enq.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_single_cand_truncated_draft_0)" enq_single_cand_truncated_draft_0 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_single_cand_truncated_draft_0 '^sleep 120$' 1
+assert_calls enq_single_cand_truncated_draft_0 'enqueuePullRequest' 1
+
+# 9c. C-004 (incl. C-011): Truncated workflow_runs inventory retries in BOTH enqueue and wait (never premature admit/verify).
+setup_enq_base enq_runs_truncated_then_competing_20 "$base_plain"
+sc_file enq_runs_truncated_then_competing_20 runs-trunc.json '{"total_count":2,"workflow_runs":[{"id":'"$RUN_PR"',"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:05Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/'"$RUN_PR"'"}]}'
+sc_file enq_runs_truncated_then_competing_20 runs-two.json '{"total_count":2,"workflow_runs":[{"id":48700000100,"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-14T10:00:02Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/48700000100"},{"id":'"$RUN_PR"',"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:05Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/'"$RUN_PR"'"}]}'
+sc_call enq_runs_truncated_then_competing_20 'api repos/o/r' repo.json
+sc_call enq_runs_truncated_then_competing_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_runs_truncated_then_competing_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_runs_truncated_then_competing_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_runs_truncated_then_competing_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_runs_truncated_then_competing_20 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_runs_truncated_then_competing_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-trunc.json
+sc_call enq_runs_truncated_then_competing_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_runs_truncated_then_competing_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_runs_truncated_then_competing_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-two.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_runs_truncated_then_competing_20)" -e 'multiple ambiguous pull_request' enq_runs_truncated_then_competing_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_runs_truncated_then_competing_20 'enqueuePullRequest' 0
+
+sc_init wait_runs_truncated_then_duplicate_13
+sc_file wait_runs_truncated_then_duplicate_13 repo.json '{"default_branch":"main"}'
+sc_file wait_runs_truncated_then_duplicate_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
+sc_file wait_runs_truncated_then_duplicate_13 comp.json '{"status":"identical"}'
+sc_file wait_runs_truncated_then_duplicate_13 rules.json "$(mk_rules_queue)"
+sc_file wait_runs_truncated_then_duplicate_13 runs-trunc.json '{"total_count":2,"workflow_runs":[{"id":'"$RUN_MG"',"path":".github/workflows/ci.yml","event":"merge_group","head_branch":"gh-readonly-queue/main/pr-7-'"$SHA_BASE"'","head_sha":"'"$SHA_LANDED"'","status":"completed","conclusion":"success","run_attempt":1,"html_url":"https://github.com/o/r/actions/runs/'"$RUN_MG"'"}]}'
+sc_file wait_runs_truncated_then_duplicate_13 runs-two.json '{"total_count":2,"workflow_runs":[{"id":'"$RUN_MG"',"path":".github/workflows/ci.yml","event":"merge_group","head_branch":"gh-readonly-queue/main/pr-7-'"$SHA_BASE"'","head_sha":"'"$SHA_LANDED"'","status":"completed","conclusion":"success","run_attempt":1,"html_url":"https://github.com/o/r/actions/runs/'"$RUN_MG"'"},{"id":48700000203,"path":".github/workflows/ci.yml","event":"merge_group","head_branch":"gh-readonly-queue/main/pr-7-'"$SHA_BASE"'","head_sha":"'"$SHA_LANDED"'","status":"completed","conclusion":"failure","run_attempt":1,"html_url":"https://github.com/o/r/actions/runs/48700000203"}]}'
+sc_call wait_runs_truncated_then_duplicate_13 'api repos/o/r' repo.json
+sc_call wait_runs_truncated_then_duplicate_13 'api graphql *mergeQueueEntry*number=7' pr-merged.json*2
+sc_call wait_runs_truncated_then_duplicate_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.json*2
+sc_call wait_runs_truncated_then_duplicate_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json*2
+sc_call wait_runs_truncated_then_duplicate_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs-trunc.json
+sc_call wait_runs_truncated_then_duplicate_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs-two.json
+run_mq -d "$(sc_dir wait_runs_truncated_then_duplicate_13)" wait_runs_truncated_then_duplicate_13 13 '^merged-unverified .*multiple \(2\) matching merge_group' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 9d. C-005: Partial mutation success with errors (entry ID + error mentioning merge queue) exits 20 (uncertain, 1 mutation).
+setup_enq_base enq_partial_mut_with_err_20 "$base_plain"
+sc_file enq_partial_mut_with_err_20 mut-partial.json '{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_partial","position":null,"state":"QUEUED"}}},"errors":[{"message":"Unable to read merge queue position"}]}'
+sc_call enq_partial_mut_with_err_20 'api repos/o/r' repo.json
+sc_call enq_partial_mut_with_err_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_partial_mut_with_err_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_partial_mut_with_err_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_partial_mut_with_err_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_partial_mut_with_err_20 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_partial_mut_with_err_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+sc_call enq_partial_mut_with_err_20 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_partial_mut_with_err_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_partial_mut_with_err_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_partial_mut_with_err_20 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_partial_mut_with_err_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_partial_mut_with_err_20 'api graphql *enqueuePullRequest*' 200:mut-partial.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_partial_mut_with_err_20)" enq_partial_mut_with_err_20 20 '^uncertain: Unable to read merge queue position' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_partial_mut_with_err_20 'enqueuePullRequest' 1
+
+# 9e. C-008: Valid entry A followed by replacement entry B with null enqueuedAt clears stale bound -> exits 20 (never 16).
+sc_init wait_stale_enqueued_at_cleared_20
+sc_file wait_stale_enqueued_at_cleared_20 repo.json '{"default_branch":"main"}'
+sc_file wait_stale_enqueued_at_cleared_20 pr-q1.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 1)"
+sc_file wait_stale_enqueued_at_cleared_20 pr-q2-null.json '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":null,"headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
+sc_file wait_stale_enqueued_at_cleared_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
+sc_call wait_stale_enqueued_at_cleared_20 'api repos/o/r' repo.json
+sc_call wait_stale_enqueued_at_cleared_20 'api graphql *mergeQueueEntry*number=7' pr-q1.json
+sc_call wait_stale_enqueued_at_cleared_20 'api graphql *mergeQueueEntry*number=7' pr-q2-null.json
+sc_call wait_stale_enqueued_at_cleared_20 'api graphql *mergeQueueEntry*number=7' pr-open.json*4
+run_mq -d "$(sc_dir wait_stale_enqueued_at_cleared_20)" wait_stale_enqueued_at_cleared_20 20 '^indeterminate pr=7 .*detail=unqueued-without-enqueued-at$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 9f. C-012: Admission elapsed deadline counts error backoff time (exits 20 at 10800s with zero mutations).
+setup_enq_base enq_elapsed_deadline_with_backoff_20 "$base_plain"
+sc_file enq_elapsed_deadline_with_backoff_20 runs-prog.json "$(mk_pr_runs in_progress null)"
+sc_call enq_elapsed_deadline_with_backoff_20 'api repos/o/r' repo.json
+sc_call enq_elapsed_deadline_with_backoff_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_elapsed_deadline_with_backoff_20 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_elapsed_deadline_with_backoff_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_elapsed_deadline_with_backoff_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_elapsed_deadline_with_backoff_20 'api graphql *timelineItems*number=7' tl.json
+# 9 cycles of (500 -> backoff 120s, 500 -> backoff 240s, 500 -> backoff 480s, in_progress -> 120s = 960s) + 18 x 120s = 10800s exact!
+# Simpler: 18 cycles of (500 [120s] + 500 [240s] + in_progress [240s? no 120s] = 480s -> 22.5 cycles).
+# Even simpler: 30 cycles of (500 -> 120s, 500 -> 240s, in_progress -> 120s) = 480s/cycle; 23rd cycle hits >=10800s!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23; do
+  sc_call enq_elapsed_deadline_with_backoff_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 500+optional
+  sc_call enq_elapsed_deadline_with_backoff_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" 500+optional
+  sc_call enq_elapsed_deadline_with_backoff_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json+optional
+done
+sc_call enq_elapsed_deadline_with_backoff_20 'api graphql *mergeQueueEntry*number=7' pr.json+optional*80
+sc_call enq_elapsed_deadline_with_backoff_20 'api repos/o/r/branches/main' branch.json+optional*80
+run_mq -C "$co_plain" -d "$(sc_dir enq_elapsed_deadline_with_backoff_20)" -e 'timed out waiting for post-ready pull_request checks' enq_elapsed_deadline_with_backoff_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_elapsed_deadline_with_backoff_20 'enqueuePullRequest' 0
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
