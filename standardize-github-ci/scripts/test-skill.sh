@@ -1538,9 +1538,10 @@ preparation_sites="$(rg -F --count-matches --with-filename -- "$preparation_comm
 require_loop_rule 'An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.'
 awk '
   /^## / { bounded = ($0 == "## Bounded review algorithm") }
-  bounded && /Every full PR review loop starts with the .*#code-review-preparation-pass.*Complete it once before requesting the initial RAS review/ { entry++; start=NR }
-  bounded && /obtain a fully briefed fresh review/ { review=NR }
-  END { exit !(entry == 1 && start < review) }
+  bounded { entries += gsub(/#code-review-preparation-pass/, "&") }
+  bounded && /Every full PR review loop starts with the .*#code-review-preparation-pass.*Complete it once before requesting the initial RAS review/ { start=NR }
+  bounded && !review && /obtain a fully briefed fresh review/ { review=NR }
+  END { exit !(entries == 1 && start && start < review) }
 ' "$review_loop" || fail '_shared/REVIEW-LOOP.md: bounded review must enter preparation once before the initial RAS review'
 reject_retired_wording -F -e 'When the invoking workflow requires this pass' -e 'Workflows that do not request this pass' -e 'Run the shared [code-review preparation pass]'
 for workflow in planit implement-architecture-slice loop-review loop-review-merge ras-review-loop; do
