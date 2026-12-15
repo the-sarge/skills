@@ -32,11 +32,6 @@ repo_root="$(git -C "$repo_input" rev-parse --show-toplevel 2>/dev/null)" || {
 }
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
-checkout_pin="$(yq -o=json "$script_dir/../assets/ci.yml" | jq -r '[.jobs["ci-required"].steps[]? | select(type=="object" and (.uses? | type=="string") and ((.uses | ascii_downcase) | startswith("actions/checkout@"))) | .uses][0] // ""')"
-if ! grep -Eiq '^actions/checkout@[0-9a-f]{40}$' <<< "$checkout_pin"; then
-  printf 'error: unable to read supported actions/checkout pin from %s/../assets/ci.yml\n' "$script_dir" >&2
-  exit 2
-fi
 
 deviations=""
 deviate() { # code, message
@@ -244,6 +239,15 @@ else
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
     if test "$job" = ci-health; then
+      checkout_pin=""
+      if asset_json="$(yq -o=json "$script_dir/../assets/ci.yml" 2>/dev/null)" \
+         && checkout_pin="$(printf '%s' "$asset_json" | jq -r '[.jobs["ci-required"].steps[]? | select(type=="object" and (.uses? | type=="string") and ((.uses | ascii_downcase) | startswith("actions/checkout@"))) | .uses][0] // ""' 2>/dev/null)" \
+         && grep -Eiq '^actions/checkout@[0-9a-f]{40}$' <<< "$checkout_pin"; then
+        :
+      else
+        printf 'error: unable to read supported actions/checkout pin from %s/../assets/ci.yml\n' "$script_dir" >&2
+        exit 2
+      fi
       # ci-health checks out trusted base code unconditionally (non-masked, case-insensitive
       # checkout inputs) into workspace root BEFORE running the health step, and validates
       # checkout pin (output-capable pin from assets/ci.yml for output-based forms), step ID
@@ -275,6 +279,8 @@ else
           exact_expr($r; "\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*\\(\\s*github\\.event\\.repository\\.default_branch\\s*&&\\s*format\\(\\s*\u0027refs/heads/\\{0\\}\u0027\\s*,\\s*github\\.event\\.repository\\.default_branch\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-default-branch\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027");
         def direct_base_ok($v; $cid):
           exact_expr($v; "\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*steps\\." + $cid + "\\.outputs\\.commit\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-checkout-commit\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027");
+        def legacy_pr_sha_ref($r):
+          ($r | type == "string") and ($r | test("\\A\\s*\\$\\{\\{\\s*github\\.event\\.pull_request\\.base\\.sha\\s*\\}\\}\\s*\\z"));
         def legacy_pr_sha_exact($v):
           exact_expr($v; "github\\.event\\.pull_request\\.base\\.sha");
         def exact_step_mq_base($e):
@@ -344,7 +350,7 @@ else
                 )
                 or (
                   ($pre_runs | length) == 0
-                  and legacy_pr_sha_exact($w.ref // "")
+                  and legacy_pr_sha_ref($w.ref // "")
                   and env_is_valid($step_env) and env_is_valid($job_env) and env_is_valid($wf_env)
                   and (mq_base_entries($step_env) as $sm | mq_base_entries($job_env) as $jm | mq_base_entries($wf_env) as $wm
                     | ($sm | length) <= 1 and ($jm | length) <= 1 and ($wm | length) <= 1

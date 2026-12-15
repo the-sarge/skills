@@ -1794,6 +1794,32 @@ if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; th
 $out"
 fi
 
+# Legacy direct-only checkout ref preserves surrounding-whitespace compatibility (e.g. | or > block scalars) when MQ_BASE_SHA is omitted or exact.
+for dh_scalar_mode in legacy-no-env legacy-with-env; do
+  dh_legacy_ref_nl="$tmp/direct-health-legacy-ref-nl-$dh_scalar_mode"
+  make_direct_health_repo "$dh_legacy_ref_nl" "$dh_scalar_mode"
+  yq -i '.jobs["ci-health"].steps[0].with.ref = .jobs["ci-health"].steps[0].with.ref + "\n"' "$dh_legacy_ref_nl/.github/workflows/ci.yml"
+  run_audit "$dh_legacy_ref_nl"; out="$audit_out"
+  test "$audit_rc" -eq 0 || fail "audit: legacy direct-only checkout ref block scalar ($dh_scalar_mode) must remain conformant (rc=$audit_rc):
+$out"
+done
+
+# Checkout pin lookup is scoped to ci-health and reports exit 2 (tool error) if assets/ci.yml is unreadable.
+isolated_audit_dir="$tmp/isolated-audit/scripts"
+mkdir -p "$isolated_audit_dir"
+cp "$audit" "$isolated_audit_dir/audit-ci.sh"
+chmod +x "$isolated_audit_dir/audit-ci.sh"
+iso_rc=0
+iso_out="$("$isolated_audit_dir/audit-ci.sh" "$conf" 2>&1)" || iso_rc=$?
+test "$iso_rc" -eq 0 || fail "audit: repo without ci-health must not depend on assets/ci.yml (rc=$iso_rc):
+$iso_out"
+iso_rc=0
+iso_out="$("$isolated_audit_dir/audit-ci.sh" "$mq_health" 2>&1)" || iso_rc=$?
+if ! { test "$iso_rc" -eq 2 && rg -Fq 'unable to read supported actions/checkout pin' <<< "$iso_out"; }; then
+  fail "audit: ci-health audit with missing assets/ci.yml must exit 2 with diagnostic (rc=$iso_rc):
+$iso_out"
+fi
+
 mq_h_strip_scalar="$tmp/mq-health-strip-scalar"
 make_mq_repo "$mq_h_strip_scalar" 1
 yq -i '.jobs["ci-health"].steps[2].env.MQ_BASE_SHA style="literal"' "$mq_h_strip_scalar/.github/workflows/ci.yml"
