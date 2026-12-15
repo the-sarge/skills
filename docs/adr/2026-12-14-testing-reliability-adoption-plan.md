@@ -1,6 +1,6 @@
 # Reusable testing standardization skill implementation plan
 
-**Accepted · 2026-12-14 · Track 4 of 4 · Implementation pending** · [Program index](2026-12-14-testing-reliability-program.md)
+**Accepted · 2026-12-14 · Track 4 of 4 · Complete (S1 complete)** · [Program index](2026-12-14-testing-reliability-program.md)
 
 The slice graph names the prerequisites. The current decisions, slice boundaries and acceptance evidence govern. Audit history starts in the plan publication discussion. Keep execution receipts and later review history in the corresponding change discussions.
 
@@ -20,9 +20,9 @@ Use the [portfolio testing standard](../../GLOSSARY.md) and [ADR 0001](0001-owne
 
 ## Slice graph
 
-| Slice | Delivery | Blocked by | Disposition | Temporary seam removed |
-| --- | --- | --- | --- | --- |
-| S1 | Package one-repository testing audits and approved adoption | L1 | New | None |
+| Slice | Delivery | Blocked by | Disposition | Status | Temporary seam removed |
+| --- | --- | --- | --- | --- | --- |
+| S1 | Package one-repository testing audits and approved adoption | L1 | New | Complete | None |
 
 ## Implementation slices
 
@@ -62,9 +62,9 @@ For an operator invoking the skill on one repository, only an approved plan for 
 
 ## Acceptance criteria
 
-- [ ] S1 delivers “Package one-repository testing audits and approved adoption” through the named owner and passes the positive and negative examples in its slice.
-- [ ] Preserve the specified existing guarantees and exclusions. Confirm the final diff introduces no extra approval, runtime setting, validation gate or new authority outside the slice.
-- [ ] Update the local index and slice status for the predicted merged outcome. Cross-repository readiness requires verified closure and a live blocker check in the private program record.
+- [x] S1 delivers “Package one-repository testing audits and approved adoption” through the named owner and passes the positive and negative examples in its slice.
+- [x] Preserve the specified existing guarantees and exclusions. Confirm the final diff introduces no extra approval, runtime setting, validation gate or new authority outside the slice.
+- [x] Update the local index and slice status for the predicted merged outcome. Cross-repository readiness requires verified closure and a live blocker check in the private program record.
 
 ## Validation gates
 

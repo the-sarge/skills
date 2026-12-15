@@ -5,9 +5,9 @@
 | Track | Plan | Parent | Slices | Initial prerequisites | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | [Shared test design and review](2026-12-14-testing-reliability-review-plan.md) | [#86](https://github.com/the-sarge/skills/issues/86) | R1, R2 | None | Complete (R1 and R2 complete) |
-| 2 | Application testing contracts (external, coordinator pointer) | pending | A1 | R1 + R2 | Blocked (pending verified Track 1 closure and coordinator check) |
-| 3 | Protocol library testing contracts (external, coordinator pointer) | pending | L1 | A1 | Blocked |
-| 4 | [Reusable testing standardization skill](2026-12-14-testing-reliability-adoption-plan.md) | pending | S1 | L1 | Blocked |
+| 2 | Application testing contracts (external, coordinator pointer) | pending | A1 | R1 + R2 | Complete (verified via coordinator receipt) |
+| 3 | Protocol library testing contracts (external, coordinator pointer) | pending | L1 | A1 | Complete (verified via coordinator receipt) |
+| 4 | [Reusable testing standardization skill](2026-12-14-testing-reliability-adoption-plan.md) | [#89](https://github.com/the-sarge/skills/issues/89) | S1 | L1 | Complete (S1 complete) |
 
 R1 and R2 can proceed in parallel in separate worktrees. Start with R1 if only one worker is available. Reconcile edits to shared instructions and this index when the base advances. A1 consumes both merged behaviours. L1 needs A1’s application findings for the portability comparison. S1 follows L1 and incorporates both pilot outcomes. Keep private mappings and raw evidence at their origin. Share only safe abstractions.
 
