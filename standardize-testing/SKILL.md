@@ -10,13 +10,13 @@ Evaluate one repository at a time against the portfolio testing standard in [ref
 
 ## Mode boundary
 
-Select the narrowest mode the operator explicitly authorized. Default to `audit` whenever the request is ambiguous or records are incomplete.
+Select the narrowest mode the operator explicitly authorized. Default to `audit` whenever the request is ambiguous; read-only modes handle incomplete records without writes, and `apply` stops without writes whenever approval or target records are incomplete.
 
 | Mode or state | Action at selector | Writes allowed |
 | --- | --- | --- |
 | `audit` or ambiguous request | Inspect read-only (including with incomplete records) and report findings, unknowns, and effective practices | None |
 | `plan` | Recommend the minimal evidence-backed change set (or no change) without edits | None |
-| `apply` with approval missing, ambiguous, stale, or for another target | Stop immediately without writes and report the approval gap or mismatch | None |
+| `apply` with approval missing, ambiguous, stale, for another target, or not covering the requested scope | Stop immediately without writes and report the approval gap or mismatch | None |
 | `apply` with matching operator approval for this target | Route the approved scope into the target repository's existing authorized workflow | Through target workflow only |
 | `verify` | Inspect current adoption, staleness, and drift without making repairs | None |
 
@@ -56,11 +56,11 @@ Run read-only inspection against all nine areas in [references/testing-policy.md
 
 ### Plan
 
-Start from current audit evidence (running `audit` first if current evidence is not already in context). Propose the smallest change set that closes confirmed mechanisms or updates stale entries, ordered strictly by the [remediation hierarchy](references/testing-policy.md#remediation-hierarchy). Keep normative conditions separate from illustrative examples and keep validation commands and incident chronology out of testing contracts.
+Start from current audit evidence (running `audit` first if current evidence is not already in context). Propose the smallest change set that closes confirmed mechanisms or updates stale entries, ordered strictly by the [remediation hierarchy](references/testing-policy.md#remediation-hierarchy) and the contract-retention rules in [references/testing-policy.md](references/testing-policy.md).
 
 State explicitly:
 
-- Every proposed file or contract change, its single owner, and the confirmed mechanism it addresses.
+- Every proposed file or contract change, its single owner, and the confirmed mechanism or stale contract entry it addresses.
 - What is explicitly left unchanged (including preserved legitimate evidence mechanisms and effective practices) — or a reasoned **no-change recommendation** when no change is justified.
 - Any unresolved unknowns or unavailable sources that bound the plan, rather than guessing across them.
 - The target repository's existing development workflow that an approved `apply` will route into.
@@ -75,9 +75,9 @@ Verify before routing that the operator has given explicit approval for a plan t
 2. Matches the **current target revision and sources** (not superseded by intervening changes or contradicted by current product guarantees).
 3. Covers the **requested scope**.
 
-If approval is missing, ambiguous, stale, or for another target, stop immediately with zero writes, state the specific mismatch, and offer `audit` or `plan`.
+If approval is missing, ambiguous, stale, for another target, or does not cover the requested scope, stop immediately with zero writes, state the specific mismatch, and offer `audit` or `plan`.
 
-When matching approval is confirmed, route only the approved scope into the target repository's existing authorized development workflow (preserving its branch/worktree, TDD, review, certification, and merge rules). Do not widen scope, invent an approval token or ledger, or write outside the target workflow.
+When matching approval is confirmed, route only the approved scope into the target repository's existing authorized development workflow (preserving its branch/worktree, TDD, review, certification, and merge rules) without widening scope or writing outside that workflow.
 
 **Complete when:** either execution stopped cleanly with zero writes due to an approval mismatch, or the exact approved scope has been handed off to the target repository's existing authorized workflow.
 

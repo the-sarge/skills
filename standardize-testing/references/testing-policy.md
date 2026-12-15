@@ -18,7 +18,7 @@ Evaluate each area against the target repository's real code, guards, and runtim
 
 ## Remediation hierarchy
 
-Choose the narrowest intervention that fixes a confirmed mechanism, in this order:
+Choose the narrowest intervention that addresses a confirmed mechanism or stale testing-contract entry, in this order:
 
 1. **Eliminate bad assumptions locally** — Fix the test or fixture directly (witness the real event, hold the prerequisite, separate identities, isolate state).
 2. **Share repeated mechanics** — Extract or reuse a focused local helper only when multiple tests share the same fragile seam; confirm existing helpers and rules before adding new ones.
@@ -27,22 +27,9 @@ Choose the narrowest intervention that fixes a confirmed mechanism, in this orde
 
 ## Portability lessons from the pilots
 
-Apply what transfers across repository kinds without flattening genuine architectural differences into one template.
+The nine areas and remediation hierarchy above transfer across repository kinds without assuming one contract layout or forcing changes onto effective suites. Respect genuine architectural differences instead of flattening repositories into one template:
 
-### What transfers cleanly
-
-- **Single local navigation owner:** route testing-contract discovery from `AGENTS.md` (directly or via an existing conventions guide) without duplicating local validation commands or incident chronology.
-- **Data-only contract separation:** separate normative conditions from illustrative examples and supply testing guidance strictly as data so product modules and ADRs retain behavioral authority.
-- **Observable causality and teardown:** witness state or completion before cancelling, asserting, or returning from fixture cleanup; separate deliberate expiry checks from racy deadlines; isolate package-level overrides sequentially with post-join restoration.
-- **Pointer-first discovery and no-change outcomes:** follow the repository's own pointer rather than assuming `docs/testing/CONTRACTS.md`, and treat a reasoned no-change confirmation as a successful outcome.
-
-### Where repository kinds differ
-
-- **Stateful application repositories** often benefit from one focused testing-contract document consolidating recurring fixture premises (such as callback-entry witnessing, deliberate deadline versus liveness backstop separation, pending-retry request identity, content-reuse guards, and witnessed-stage manual expiry with blocking barriers where cancellation must precede the next step).
-- **Protocol and systems libraries** often route focused per-contract documents through an existing conventions guide (for example, `docs/agents/conventions.md`). Controlled virtual-time sleeps (`testing/synctest`), socket-free simulated endpoints, real kernel UDP/TLS socket tests, real wire-packer coverage, and per-draw `crypto/rand` checks are required evidence mechanisms, while randomized network loss/corruption schedules stay split into deterministic mandatory CI schedules, captured-mechanism regressions, and opt-in random stress, and frozen historical captures remain untouched.
+- **Stateful application repositories** often consolidate recurring fixture premises into one focused testing-contract document (covering patterns such as callback-entry witnessing, deliberate deadline versus liveness backstop separation, pending-retry request identity, content-reuse guards, and witnessed-stage manual expiry with blocking barriers where cancellation must precede the next step).
+- **Protocol and systems libraries** often route focused per-contract documents through an existing conventions guide (for example, `docs/agents/conventions.md`). Audits preserve repository-owned evidence mechanisms — such as controlled virtual-time sleeps (for example, `testing/synctest`), socket-free simulated endpoints, real kernel UDP/TLS socket tests, real wire-packer coverage, and per-draw randomness checks — whenever product guarantees rely on them, while splitting randomized network loss or corruption schedules into deterministic mandatory CI schedules, captured-mechanism regressions, and opt-in random stress, and leaving frozen historical captures untouched.
 - **Tooling and script repositories** (such as shell-fixture test suites) depend primarily on isolated temporary homes, stripped inherited environment variables, explicit subprocess exit/output checks, and non-mutating source checks; audits there commonly record concrete coverage limitations or confirm no change without adding a heavyweight contract document.
-
-### Workflow noise control
-
-- Conditional test-reliability review (`preflight-code-review`) omits diffs that cannot affect test evidence (such as pure prose edits); preserve that boundary instead of forcing testing reviews onto unrelated changes.
-- Reassess stale testing guidance against current product guarantees rather than enforcing outdated rules or creating churn on effective tests.
+- **Workflow noise control:** conditional test-reliability review (`preflight-code-review`) omits diffs that cannot affect test evidence (such as pure prose edits); preserve that boundary instead of forcing testing reviews onto unrelated changes.
