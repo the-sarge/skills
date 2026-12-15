@@ -14,7 +14,6 @@ plus any scripts, assets, or agent configs it needs.
   agents/           # optional per-agent configuration
 _shared/            # protocol documents and shared helpers several skills compose
   scripts/          # shared helpers: mq (merge-queue helper), test-mq.sh, testdata/
-  ci-queue/         # canonical in-run CI scripts for the merge queue (policy.sh, placeholder.sh) and test-ci-queue.sh
 _releases/          # reviewed installation states that are not installed
 vendor/<source>/    # third-party skills, pinned and checked (see Vendored skills)
 scripts/            # install-skills.sh, the vendor tools and the CI helpers, with their tests
@@ -30,7 +29,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 
 These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
-`_shared/` also holds shared helpers, which skills call as `<skill-base-dir>/../_shared/scripts/<name>`, resolved at run time like a skill's own scripts. `_shared/scripts/mq` is executable and finds `policy.sh` at `<mq dir>/../ci-queue/policy.sh`, so the two directories must stay together; the installer links `_shared` as a whole, which keeps them together in both skill roots. Run `mq --help` for its commands.
+`_shared/` also holds shared helpers, which skills call as `<skill-base-dir>/../_shared/scripts/<name>`, resolved at run time like a skill's own scripts. `_shared/scripts/mq` is executable and standalone (requiring only `gh`, `jq`, and `git`); the installer links `_shared` as a whole into both skill roots. Run `mq --help` for its commands.
 
 ## Installing
 
@@ -87,7 +86,7 @@ operation is not yet clear. The rest map to one RAS operation each:
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.
-`dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `standardize-github-ci`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy and local tool access.
+`dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `standardize-github-ci`, `standardize-testing`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy, testing reliability, and local tool access (`standardize-testing` is explicitly user-invoked to audit one repository against the portfolio testing standard, plan minimal adoption, route approved changes through the repository's existing workflow, and verify drift).
 
 `orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and the vendored `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
 
@@ -158,13 +157,11 @@ task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH,
 task ci             # the PR gate: a change only to docs/ or licence files runs task docs-check alone
 ```
 
-`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `_shared/scripts/test-mq.sh`, `_shared/ci-queue/test-ci-queue.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. The two merge-queue suites need `jq`, mikefarah `yq` v4 (`scripts/ci-tools.sh` pins yq), `git`, and `sha256sum` or `shasum`, and use a sequenced fake `gh`; `test-mq.sh` also uses a fake clock. They run in CI on Linux and on macOS bash 3.2, and by hand on either:
+`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `_shared/scripts/test-mq.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
 
 ```bash
 /bin/bash _shared/scripts/test-mq.sh        # macOS bash 3.2
-/bin/bash _shared/ci-queue/test-ci-queue.sh
 bash _shared/scripts/test-mq.sh             # Linux
-bash _shared/ci-queue/test-ci-queue.sh
 ```
 
 The tests use temporary homes and fixture repositories and need no network. The exception is `scripts/ci-tools.sh`, which downloads the pinned `actionlint`, `rg` or `yq` and verifies its checksum when neither its cache (`RUNNER_TEMP`, else `~/.cache/skills-ci-tools`; a cached binary must match its pinned checksum) nor `PATH` already holds that version.
