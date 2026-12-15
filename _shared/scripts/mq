@@ -448,9 +448,9 @@ mq_read_pr() { # <out-var> <repo> <pr> [<node-id> <command>] -> returns 0 on ok,
     ) then "conflict"
     elif (.errors | length > 0) then "failed"
     elif $cmd != "status" and ($target | complete | not) then "incomplete"
+    elif ($cmd == "enqueue" or ($cmd == "wait" and $head != null)) and
+         ($head | complete | not) then "incomplete"
     elif ($pr | type) != "object" then "failed"
-    elif $cmd == "status" or ($cmd == "wait" and $head == null) then $pr
-    elif ($head | complete | not) then "incomplete"
     elif $cmd == "enqueue" and $head.id != $id then "fork"
     else $pr end' <<<"$_rp_body" 2>/dev/null) || _rp_pr_json=incomplete
   case $_rp_pr_json in

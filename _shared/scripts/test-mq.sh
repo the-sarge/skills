@@ -939,6 +939,13 @@ check_pending_admission() {
   sc_call "$n" 'api graphql *timelineItems*number=7' tl.json
   sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
   sc_call "$n" 'api graphql *pullRequest*number=7' "$reread"
+  if [ "$reread" = absent.json ]; then
+    sc_file "$n" absent.json "$(jq '.data.repository.pullRequest=null' "$(sc_dir "$n")/pr.json")"
+    run_mq -C "$co_plain" -d "$(sc_dir "$n")" -e 'repository identity' "$n" 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+    assert_calls "$n" '^sleep 120$' 1
+    assert_calls "$n" 'enqueuePullRequest' 0
+    return
+  fi
   sc_call "$n" 'api repos/o/r/branches/main' branch.json
   sc_call "$n" "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
   sc_call "$n" "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -953,6 +960,7 @@ check_pending_admission() {
 }
 check_pending_admission enq_pr_wait_then_admit pr.json
 check_pending_admission enq_transient error.json
+check_pending_admission enq_absent_request absent.json
 
 # 6b. Missing assessed-base commit in local git fails closed BEFORE polling (exit 20, zero sleeps/mutations; C-019).
 setup_enq_base enq_missing_base_commit_20 "$SHA_BASE2"
