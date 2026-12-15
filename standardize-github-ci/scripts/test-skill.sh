@@ -1529,6 +1529,22 @@ reject_retired_wording \
   -e 'composed review/validation/merge protocol' -e 'composed exact-head' \
   -e 'Repositories may overlay'
 
+# Full loops enter preparation once through the shared algorithm. A slice may
+# point back to the preparation rules when resuming a scoped re-audit.
+require_loop_rule 'Load and run the installed [`preflight-code-review`](../preflight-code-review/SKILL.md) skill once'
+require_loop_rule 'An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.'
+awk '
+  /^## / { bounded = ($0 == "## Bounded review algorithm") }
+  bounded && /Every full PR review loop starts with the .*#code-review-preparation-pass.*Complete it once before requesting the initial RAS review/ { entry++; start=NR }
+  bounded && /obtain a fully briefed fresh review/ { review=NR }
+  END { exit !(entry == 1 && start < review) }
+' "$review_loop" || fail '_shared/REVIEW-LOOP.md: bounded review must enter preparation once before the initial RAS review'
+reject_retired_wording -F -e 'When the invoking workflow requires this pass' -e 'Workflows that do not request this pass' -e 'Run the shared [code-review preparation pass]'
+for workflow in planit implement-architecture-slice loop-review loop-review-merge ras-review-loop; do
+  rg -Fq '../_shared/REVIEW-LOOP.md#bounded-review-algorithm' "$repo_root/$workflow/SKILL.md" \
+    || fail "$workflow: must use the shared bounded review algorithm"
+done
+
 # Replacement review: one decision for the whole accepted fix set; polish by effect.
 require_loop_rule 'once, for the whole accepted fix set from the initial review'
 require_loop_rule 'Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review.'
