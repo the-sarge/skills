@@ -114,7 +114,7 @@ else
     j '(.on|type=="object") and ((.on|keys|sort)==["merge_group","pull_request"])
        and (.on.pull_request|type=="object") and (.on.pull_request|keys)==["types"]
        and ((.on.pull_request.types|sort)==["opened","ready_for_review","reopened","synchronize"])
-       and (.on.merge_group == null or (.on.merge_group|type=="object" and ((.on.merge_group|keys)==[] or ((.on.merge_group|keys)==["types"] and .on.merge_group.types==["checks_requested"]))))' \
+       and (.on.merge_group as $mg | $mg == null or (($mg|type=="object") and (($mg|keys)==[] or (($mg|keys)==["types"] and $mg.types==["checks_requested"]))))' \
       || deviate CI-TRIGGER 'ci.yml: trigger must be pull_request (types [opened, synchronize, reopened, ready_for_review]) with optional unfiltered merge_group and no paths or branches filters'
     j '(.concurrency.group|type=="string") and (.concurrency.group|contains("github.event.pull_request.number")) and (.concurrency.group|contains("github.event.merge_group.head_sha")) and .concurrency["cancel-in-progress"]==true' \
       || deviate CI-CONCURRENCY 'ci.yml: concurrency with merge_group must group by github.event.pull_request.number and github.event.merge_group.head_sha with cancel-in-progress: true'
@@ -157,12 +157,24 @@ else
         || deviate CI-PIN "ci.yml: job $job uses unpinned action $uses"
     done <<< "$(printf '%s' "$stepsjson" | jq -r '.[] | select(type=="object" and has("uses")) | .uses' 2>/dev/null || true)"
     if test "$has_merge_group" -eq 1; then
-      jj '(.if|type=="string") and (.if|contains("github.event_name == \u0027merge_group\u0027") or contains("github.event_name == \"merge_group\"")) and (.if|contains("!github.event.pull_request.draft")) and (.if|contains("github.event.pull_request.head.repo.full_name == github.repository"))' \
-        || deviate CI-GUARD "ci.yml: job $job with merge_group must guard with github.event_name == 'merge_group' || (!github.event.pull_request.draft && head.repo.full_name == github.repository)"
+      jj '(.if|type=="string")
+          and (.if
+               | gsub("^\\s*\\$\\{\\{\\s*|\\s*\\}\\}\\s*$"; "")
+               | gsub("\\s+"; " ") | gsub("^ | $"; "")
+               | gsub("\\( "; "(") | gsub(" \\)"; ")") | gsub("! "; "!")
+               | test("^github\\.event_name == (\u0027merge_group\u0027|\"merge_group\") \\|\\| \\((!github\\.event\\.pull_request\\.draft && github\\.event\\.pull_request\\.head\\.repo\\.full_name == github\\.repository|github\\.event\\.pull_request\\.head\\.repo\\.full_name == github\\.repository && !github\\.event\\.pull_request\\.draft)\\)$"))' \
+        || deviate CI-GUARD "ci.yml: job $job with merge_group must guard with github.event_name == 'merge_group' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)"
     else
-      jj '(.if|type=="string") and (.if|contains("!github.event.pull_request.draft")) and (.if|contains("github.event.pull_request.head.repo.full_name == github.repository"))' \
-        || deviate CI-GUARD "ci.yml: job $job must guard with !github.event.pull_request.draft && head.repo.full_name == github.repository"
+      jj '(.if|type=="string")
+          and (.if
+               | gsub("^\\s*\\$\\{\\{\\s*|\\s*\\}\\}\\s*$"; "")
+               | gsub("\\s+"; " ") | gsub("^ | $"; "")
+               | gsub("\\( "; "(") | gsub(" \\)"; ")") | gsub("! "; "!")
+               | test("^\\(?(!github\\.event\\.pull_request\\.draft && github\\.event\\.pull_request\\.head\\.repo\\.full_name == github\\.repository|github\\.event\\.pull_request\\.head\\.repo\\.full_name == github\\.repository && !github\\.event\\.pull_request\\.draft)\\)?$"))' \
+        || deviate CI-GUARD "ci.yml: job $job must guard with !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository"
     fi
+    jj '(has("continue-on-error") | not) or .["continue-on-error"] == false' \
+      || deviate CI-TARGET "ci.yml: job $job must not set continue-on-error (required checks must never mask failures)"
     jj '.["timeout-minutes"]|type=="number"' \
       || deviate CI-TIMEOUT "ci.yml: job $job must set timeout-minutes"
     # needs: is permitted for (a) a cross-runner artifact exchange (destination ci-<lane>, never ci-required)
@@ -216,36 +228,46 @@ else
     jj '(has("strategy")|not) or ((.strategy|type=="object") and (.strategy.matrix == null))' \
       || deviate CI-MATRIX "ci.yml: job $job must not use a matrix; route by job, not by matrix"
     if test "$job" = ci-health; then
-      # ci-health checks out the trusted base SHA (fetch-depth 1 or 0) and runs scripts/main-ci-health.sh (or task ci-health).
+      # ci-health checks out the exact trusted base SHA expression (fetch-depth 1 or 0) and runs scripts/main-ci-health.sh (or task ci-health).
       if test "$has_merge_group" -eq 1; then
         js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@")))] as $co
             | ($co | length) == 1
-            and (($co[0].with.ref // "" | tostring) | (contains("github.event.merge_group.base_sha") and contains("github.event.pull_request.base.sha") and ((contains("head.sha") or contains("head_sha") or contains("github.sha")) | not)))
+            and (($co[0].with.ref // "") | type=="string")
+            and ($co[0].with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
             and (($co[0].with["fetch-depth"] // 1) | (. == 0 or . == 1))' \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must check out the trusted base SHA using both github.event.merge_group.base_sha and github.event.pull_request.base.sha (never head/github.sha) with fetch-depth 1 or 0"
+          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must check out the trusted base SHA using exactly \${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }} with fetch-depth 1 or 0"
       else
         js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@")))] as $co
             | ($co | length) == 1
-            and (($co[0].with.ref // "" | tostring) | (contains("github.event.pull_request.base.sha") and ((contains("head.sha") or contains("head_sha") or contains("github.sha")) | not)))
+            and (($co[0].with.ref // "") | type=="string")
+            and ($co[0].with.ref | test("^\\s*\\$\\{\\{\\s*(github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*github\\.event\\.pull_request\\.base\\.sha|github\\.event\\.pull_request\\.base\\.sha\\s*\\|\\|\\s*github\\.event\\.merge_group\\.base_sha)\\s*\\}\\}\\s*$"))
             and (($co[0].with["fetch-depth"] // 1) | (. == 0 or . == 1))' \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must check out the trusted base SHA (github.event.pull_request.base.sha, never head/github.sha) with fetch-depth 1 or 0"
+          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must check out the trusted base SHA using exactly \${{ github.event.pull_request.base.sha }} (or dual-trigger base_sha fallback) with fetch-depth 1 or 0"
       fi
       js '[.[] | select(type=="object" and has("run"))] as $runs
+          | [.[] | select(type=="object" and (has("run") | not) and (((.name // "") == "Health gate") or ((.name // "") == "Health") or ((.name // "") | test("^Run .*main-ci-health\\.sh$|^Run task ci-health$"))))] as $collisions
           | ($runs | length) == 1
+          and ($collisions | length) == 0
           and ($runs[0].run | type=="string")
           and ($runs[0].run | test("^(\\./scripts/main-ci-health\\.sh|task ci-health)[[:space:]]*$"))
-          and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Health gate") or ($runs[0].name == "Health"))' \
-        || deviate CI-TARGET "ci.yml: job ci-health must run exactly one step invoking ./scripts/main-ci-health.sh or task ci-health (unnamed, or named 'Health gate' / 'Health')"
+          and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Health gate") or ($runs[0].name == "Health"))
+          and (($runs[0] | has("if")) | not)
+          and ((($runs[0] | has("continue-on-error")) | not) or ($runs[0]["continue-on-error"] == false))' \
+        || deviate CI-TARGET "ci.yml: job ci-health must have one unconditional, non-masked run step invoking ./scripts/main-ci-health.sh or task ci-health (unnamed, or named 'Health gate' / 'Health') and no other step colliding with those names"
       if ! test -x "$repo_root/scripts/main-ci-health.sh"; then
         deviate CI-HEALTH-SCRIPT "scripts/main-ci-health.sh: missing or not executable (required by ci-health job)"
       fi
     else
       printf '%s' "$stepsjson" | jq -e --arg t "$target" '
         [.[] | select(type=="object" and has("run"))] as $runs
+        | [.[] | select(type=="object" and (has("run") | not) and (((.name // "") == "Task") or ((.name // "") == ("Run " + $t))))] as $collisions
         | ($runs | length) == 1
+        and ($collisions | length) == 0
         and $runs[0].run == $t
-        and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Task"))' >/dev/null 2>&1 \
-        || deviate CI-TARGET "ci.yml: job $job must run exactly one step: $target (unnamed, or named 'Task')"
+        and ((($runs[0] | has("name")) | not) or ($runs[0].name == "Task"))
+        and (($runs[0] | has("if")) | not)
+        and ((($runs[0] | has("continue-on-error")) | not) or ($runs[0]["continue-on-error"] == false))' >/dev/null 2>&1 \
+        || deviate CI-TARGET "ci.yml: job $job must have one unconditional, non-masked run step: $target (unnamed, or named 'Task') and no other step colliding with those names"
       js '[.[] | select(type=="object" and ((.uses? // "") | type=="string") and ((.uses? // "") | startswith("actions/checkout@"))) | ((.with? // {}) | if type=="object" then .["fetch-depth"] else null end)] | length > 0 and all(. == 0)' \
         || deviate CI-FETCH-DEPTH "ci.yml: job $job must check out with fetch-depth: 0"
       if test "$has_merge_group" -eq 1; then
@@ -476,8 +498,8 @@ if test "$rules_configured" -eq 1; then
     if test "$mq_rule_count" -gt 1; then
       deviate RULES-MQ "default branch: expected exactly one merge_queue rule, found $mq_rule_count"
     fi
-    r 'any(.[]; .type=="merge_queue" and .parameters.merge_method=="SQUASH" and .parameters.grouping_strategy=="ALLGREEN")' \
-      || deviate RULES-MQ 'default branch: merge_queue rule must use SQUASH merge_method and ALLGREEN grouping_strategy'
+    r 'any(.[]; .type=="merge_queue" and .parameters.merge_method=="SQUASH" and .parameters.grouping_strategy=="ALLGREEN" and .parameters.max_entries_to_build==1)' \
+      || deviate RULES-MQ 'default branch: merge_queue rule must use SQUASH merge_method, ALLGREEN grouping_strategy, and sequential max_entries_to_build: 1'
     r 'any(.[]; .type=="required_status_checks") and all(.[] | select(.type=="required_status_checks"); .parameters.strict_required_status_checks_policy==false)' \
       || deviate RULES-STRICT 'default branch: queue mode sets strict_required_status_checks_policy to false across all contributing required_status_checks rules (the merge queue builds on live base)'
     if test "$has_merge_group" -ne 1; then

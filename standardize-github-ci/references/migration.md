@@ -14,7 +14,7 @@ Migrate one repository at a time to the [portfolio CI standard](ci-policy.md). E
 
 Produce, per repository: the mapping from old jobs to `ci-required` / `ci-<lane>` / non-required workflows; the `runs-on` per job; the `task check` and `task docs-check` bodies (existing lanes renamed, not rewritten); any `CI_DOCS_GLOBS` extension; the ruleset diff including any `ci-<lane>` contexts to add; and the bootstrap note below; and, for every caller found in §1.5, the purpose-named target it will call (`release-gate` for tag-push workflows — `check` plus the repository's deep checks; `nightly` or a descriptive name for scheduled ones); and, for every path-gated `ci-<lane>`, the glob variable name and value it will use (for example `CI_CODEC_GLOBS: 'codec/* internal/codec/*'`) and the body of that target.
 
-Enabling GitHub's native merge queue ([ci-policy.md Merge-queue option](ci-policy.md#merge-queue-option)) is the repository owner's decision for an eligible repository. When authorized, include the `merge_group:` additions in §3 and follow §9 to apply [`assets/ruleset.merge-queue.json`](../assets/ruleset.merge-queue.json) after qualification.
+Enabling GitHub's native merge queue ([ci-policy.md Merge-queue option](ci-policy.md#merge-queue-option)) is a separate, owner-authorized cutover for an eligible repository. When planned, include the `merge_group:` workflow additions in §3, keep the direct-standard ruleset (`assets/ruleset.json`) through §6–§8 so the workflow lands on the default branch first, and perform §9 to apply [`assets/ruleset.merge-queue.json`](../assets/ruleset.merge-queue.json) only after §8 merges and qualification is approved.
 
 ## 3. Apply (on a feature branch, after approval)
 
@@ -41,7 +41,7 @@ While the PR is a draft, `ci.yml` runs but every `ci-*` job is skipped by the dr
 
 ## 6. Apply the ruleset (external mutation, needs explicit authorization)
 
-Apply the direct-standard ruleset (`assets/ruleset.json`), or follow §9 when enabling GitHub's native merge queue.
+Apply the direct-standard ruleset (`assets/ruleset.json`) for the bootstrap migration through §8. Do not apply `assets/ruleset.merge-queue.json` here; queue activation happens separately in §9 after `ci.yml` (with `merge_group:`) has landed on the default branch and qualification is complete.
 
 1. Edit a copy of `assets/ruleset.json` to list every `ci-*` job as a required check.
 2. Create it: `gh api --method POST repos/<o>/<r>/rulesets --input <copy>.json`. If a ruleset for the default branch already exists, `gh api repos/<o>/<r>/rulesets` to find its id and `--method PUT repos/<o>/<r>/rulesets/<id>` instead.
@@ -56,7 +56,7 @@ Until the migration PR merges, the *old* required check names may still be refer
 2. `gh pr ready`. Expect a new `ci` run on the live head (both runs show `event: pull_request`; the new one has a later `createdAt`) whose head SHA equals `gh pr view --json headRefOid` and in which every `ci-*` job reports `success` in `gh run view <id> --json jobs`, not `skipped`.
 3. Push a docs-only commit (for example a line in `DEV-JOURNAL.md` or `docs/`). Expect the run's `ci-required` log to show `task docs-check` ran and no `task check`.
 4. Push a source commit. Expect `task check` to run.
-5. If possible, land an unrelated change on the default branch and confirm `gh pr view --json mergeStateStatus` becomes `BEHIND` and the merge button is blocked until `gh pr update-branch` (or a rebase) re-runs CI.
+5. In direct mode, if possible, land an unrelated change on the default branch and confirm `gh pr view --json mergeStateStatus` becomes `BEHIND` and the merge button is blocked until `gh pr update-branch` (or a rebase) re-runs CI.
 6. Confirm the merge is blocked while any `ci-*` check is pending or failed.
 7. Confirm the merge rule end to end: immediately after `gh pr ready` and before the new run completes, `gh pr checks` may still show the draft-phase `skipped` check — record that this is not accepted as merge evidence; merge only after the latest post-ready `ci` run on the live head reports `success` for every `ci-*` job.
 
@@ -72,17 +72,18 @@ Because every required `ci-*` job runs for real on both ready `pull_request` and
 
 ### Enable queue mode
 
-1. Prerequisites: `ci.yml` on the default branch already includes `merge_group:`, the combined concurrency key and job guard, `CI_BASE_SHA`, and any optional terminal `ci-health` job; repository settings have squash-only merges (`allow_squash_merge: true`, `allow_merge_commit: false`, `allow_rebase_merge: false`), `allow_auto_merge: false`, and `allow_forking: false`; scratch qualification is complete and approved.
-2. Drain any active direct-mode merge turn, confirm no armed auto-merge requests exist, and check any declared post-merge CI health.
+1. Prerequisites: the bootstrap PR (§3–§8) has already merged so `ci.yml` on the default branch includes `merge_group:`, the combined concurrency key and job guard, `CI_BASE_SHA`, and any optional terminal `ci-health` job; repository settings have squash-only merges (`allow_squash_merge: true`, `allow_merge_commit: false`, `allow_rebase_merge: false`), `allow_auto_merge: false`, and `allow_forking: false`; scratch qualification is complete and explicitly approved for cutover.
+2. Drain any active direct-mode merge turn, confirm no armed native `autoMergeRequest` entries exist across open PRs, and check any declared post-merge CI health.
 3. The owner applies [`assets/ruleset.merge-queue.json`](../assets/ruleset.merge-queue.json) (listing every required `ci-*` job on `ci.yml`). Confirm `mq mode` prints `queue` and `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` reports zero deviations.
 4. Land one canary PR through `mq enqueue` + `mq wait` and verify its closure receipt before ending direct-mode turn serialization.
 
 ### Roll back to direct mode
 
-1. The owner announces the direct-mode turn owner (when applicable) and checks live queue entries (`mq status`).
-2. For any outstanding queue entries, either let them finish or dequeue them (`dequeuePullRequest` / GitHub UI) and reconcile their live PR state (`mq status <pr> --head <sha>`). Because ready PRs ran real `ci-*` checks (never placeholders), ready PRs do not carry unsafe placeholder passes.
-3. The owner updates the ruleset back to [`assets/ruleset.json`](../assets/ruleset.json) (removing `merge_queue` and restoring `strict_required_status_checks_policy: true`, keeping the exact same required `ci-*` check list including `ci-health` when present). Confirm `mq mode` prints `direct`.
-4. Resume direct-mode merges; GitHub's strict up-to-date check ensures any ready PR whose base advanced updates and re-runs real CI before merging.
+1. **Quiesce admissions first:** the owner pauses helper (`mq enqueue`) and native GitHub UI/API queue admissions and announces the direct-mode turn owner (when applicable).
+2. **Reconcile armed requests and drain entries:** inspect open PRs for any armed native `autoMergeRequest` (which can remain armed even when repository `allow_auto_merge` is false) and inspect live queue entries (`mq status`). Disarm or reconcile any armed native requests, and either let every outstanding queue entry finish or explicitly dequeue it (`dequeuePullRequest` / GitHub UI), reconciling each admitted head (`mq status <pr> --head <sha>` / `mq wait`).
+3. **Confirm empty inventory before ruleset change:** immediately before mutating the ruleset, re-run `mq status` and confirm zero live queue entries and zero armed native requests (removing the `merge_queue` rule while entries remain can erase them without removal events). Because ready PRs ran real `ci-*` checks (never placeholders), ready PRs do not carry unsafe placeholder passes.
+4. **Update ruleset atomically:** the owner updates the ruleset back to [`assets/ruleset.json`](../assets/ruleset.json) (removing `merge_queue` and restoring `strict_required_status_checks_policy: true`, keeping the exact same required `ci-*` check list including `ci-health` when present). Confirm `mq mode` prints `direct`.
+5. **Reconcile before resuming:** verify no admitted head disappeared across the ruleset transition (reconcile or escalate any unaccounted head before resuming), then resume direct-mode merges; GitHub's strict up-to-date check ensures any ready PR whose base advanced updates and re-runs real CI before merging.
 
 ## Rollback
 

@@ -52,7 +52,7 @@ Follow §1–§2 of [references/migration.md](references/migration.md). The plan
 
 ## Apply
 
-Proceed only when the user explicitly asks to implement or has approved the plan. Follow §3–§8 of [references/migration.md](references/migration.md) in order. In particular:
+Proceed only when the user explicitly asks to implement or has approved the plan. Follow §3–§8 of [references/migration.md](references/migration.md) in order using the direct-standard ruleset (`assets/ruleset.json`) so the standardized workflow lands on the default branch first; treat §9 (enabling or disabling GitHub's native merge queue) as a separately authorized cutover after §8 merges and qualification completes. In particular:
 
 - work in an isolated worktree and feature branch;
 - copy assets verbatim ([assets/ci.yml](assets/ci.yml), [assets/ci-classify.sh](assets/ci-classify.sh), [assets/Taskfile.ci.yml](assets/Taskfile.ci.yml), and [assets/ruleset.json](assets/ruleset.json) or [assets/ruleset.merge-queue.json](assets/ruleset.merge-queue.json) for owner-authorized ruleset updates); customize `ci.yml` only within the allowances in [references/ci-policy.md](references/ci-policy.md) (`runs-on`, the toolchain setup step keeping `cache: false` on self-hosted runners, `ci-<lane>` jobs, optional `merge_group:` / terminal `ci-health`, and cross-runner `needs:` with `actions/upload-artifact` / `actions/download-artifact`);

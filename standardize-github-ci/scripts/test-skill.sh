@@ -1037,6 +1037,115 @@ if ! { test "$audit_rc" -eq 3 && rg -Fq '`WF-PR-TRIGGER`' <<< "$out"; }; then
 $out"
 fi
 
+# C-004: merge_group accepts null, {}, and {types: [checks_requested]}, rejects unsupported filters.
+mq_mg_empty="$tmp/mq-mg-empty-obj"
+make_mq_repo "$mq_mg_empty" 0
+yq -i '.on.merge_group = {}' "$mq_mg_empty/.github/workflows/ci.yml"
+run_audit "$mq_mg_empty"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: merge_group: {} must conform (rc=$audit_rc):
+$out"
+
+mq_mg_types="$tmp/mq-mg-types-ok"
+make_mq_repo "$mq_mg_types" 0
+yq -i '.on.merge_group = {"types": ["checks_requested"]}' "$mq_mg_types/.github/workflows/ci.yml"
+run_audit "$mq_mg_types"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: merge_group: {types: [checks_requested]} must conform (rc=$audit_rc):
+$out"
+
+mq_mg_bad="$tmp/mq-mg-types-bad"
+make_mq_repo "$mq_mg_bad" 0
+yq -i '.on.merge_group = {"types": ["other"]}' "$mq_mg_bad/.github/workflows/ci.yml"
+run_audit "$mq_mg_bad"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TRIGGER`' <<< "$out"; }; then
+  fail "audit: merge_group with unsupported types must fail CI-TRIGGER (rc=$audit_rc):
+$out"
+fi
+
+# C-006 + C-021: ci-health checkout rejects conjunction (&&) and github.ref precedence.
+mq_health_and="$tmp/mq-health-and-ref"
+make_mq_repo "$mq_health_and" 1
+yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.event.merge_group.base_sha && github.event.pull_request.base.sha }}"' "$mq_health_and/.github/workflows/ci.yml"
+run_audit "$mq_health_and"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health ref using && must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_health_ghref="$tmp/mq-health-ghref"
+make_mq_repo "$mq_health_ghref" 1
+yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.ref || github.event.merge_group.base_sha || github.event.pull_request.base.sha }}"' "$mq_health_ghref/.github/workflows/ci.yml"
+run_audit "$mq_health_ghref"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health ref prioritizing github.ref must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# C-014 + C-025: Reject continue-on-error masking on required jobs and execution steps (including ci-health).
+mq_coe_job="$tmp/mq-coe-job"
+make_mq_repo "$mq_coe_job" 0
+yq -i '.jobs["ci-required"]["continue-on-error"] = true' "$mq_coe_job/.github/workflows/ci.yml"
+run_audit "$mq_coe_job"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: job-level continue-on-error must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
+
+mq_coe_step="$tmp/mq-coe-step"
+make_mq_repo "$mq_coe_step" 0
+yq -i '.jobs["ci-required"].steps[-1]["continue-on-error"] = true' "$mq_coe_step/.github/workflows/ci.yml"
+run_audit "$mq_coe_step"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: task step continue-on-error must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
+
+mq_coe_health="$tmp/mq-coe-health"
+make_mq_repo "$mq_coe_health" 1
+yq -i '.jobs["ci-health"].steps[1]["continue-on-error"] = true' "$mq_coe_health/.github/workflows/ci.yml"
+run_audit "$mq_coe_health"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: ci-health step continue-on-error must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
+
+# C-020: Reject colliding setup step name and conditional execution step.
+mq_collide="$tmp/mq-step-collide"
+make_mq_repo "$mq_collide" 0
+yq -i '.jobs["ci-required"].steps[0].name = "Task"' "$mq_collide/.github/workflows/ci.yml"
+run_audit "$mq_collide"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: non-run step colliding with reserved name Task must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
+
+mq_cond_step="$tmp/mq-cond-step"
+make_mq_repo "$mq_cond_step" 0
+yq -i '.jobs["ci-required"].steps[-1].if = "false"' "$mq_cond_step/.github/workflows/ci.yml"
+run_audit "$mq_cond_step"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: conditional execution step (if:) must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
+
+# C-023: max_entries_to_build != 1 must fail RULES-MQ.
+mq_rules_par="$tmp/mq-rules-parallel.json"
+jq 'map(if .type=="merge_queue" then .parameters.max_entries_to_build=2 else . end)' "$mq_rules" > "$mq_rules_par"
+run_audit "$mq_repo" CI_AUDIT_RULESET_JSON="$mq_rules_par"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`RULES-MQ`' <<< "$out"; }; then
+  fail "audit: merge_queue with max_entries_to_build=2 must fail RULES-MQ (rc=$audit_rc):
+$out"
+fi
+
+# C-026: Regrouped guard (merge_group || !draft) && same_repo must fail CI-GUARD.
+mq_bad_guard="$tmp/mq-bad-guard"
+make_mq_repo "$mq_bad_guard" 0
+yq -i '.jobs["ci-required"].if = "${{ (github.event_name == '\''merge_group'\'' || !github.event.pull_request.draft) && github.event.pull_request.head.repo.full_name == github.repository }}"' "$mq_bad_guard/.github/workflows/ci.yml"
+run_audit "$mq_bad_guard"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-GUARD`' <<< "$out"; }; then
+  fail "audit: regrouped guard (merge_group || !draft) && same_repo must fail CI-GUARD (rc=$audit_rc):
+$out"
+fi
+
 # --- task ci end to end (only when `task` is installed)
 
 # Proves the Taskfile branch, not just the classifier: the asset's docs-check and
@@ -1402,7 +1511,9 @@ require_loop_rule '### Post-merge CI health (opt-in)'
 require_loop_rule 'this contract applies consistently across direct-mode pre-merge, queue admission, and terminal `ci-health` verification'
 require_loop_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
 require_loop_rule 'agents are strictly prohibited from creating recovery authorization comments (`<!-- mq-health-recovery:v1 ... -->`) without Josh'\''s specific authorization for that exact recovery'
+require_loop_rule '<!-- mq-health-recovery:v1 pr=<N> head=<40-hex> incident=<N> run=<id> -->'
 require_loop_rule 'lastEditedAt == null'
+require_loop_rule '**Health invocation interface (all four contexts):**'
 require_loop_rule 'discover any repository-declared verified base ref from repository documentation or documented health query output, and resolve its revision when available; never invent a fallback ref'
 require_loop_rule 'omit those automated incident issues from OmniFocus mirroring (both orchestrated and standalone); ordinary follow-up issues created from them retain normal OmniFocus updates.'
 rg -Fq 'They may use `schedule`, `push: tags`, `workflow_dispatch`, or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`.' "$policy" \

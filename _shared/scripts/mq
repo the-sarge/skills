@@ -415,7 +415,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
           __typename
           ... on PullRequestCommit { commit { oid } }
           ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } }
-          ... on ReadyForReviewEvent { createdAt }
+          ... on ReadyForReviewEvent { id createdAt }
           ... on ConvertToDraftEvent { createdAt }
           ... on BaseRefChangedEvent { createdAt }
           ... on AddedToMergeQueueEvent { createdAt }
@@ -499,58 +499,112 @@ mq_enqueue_cleanup() {
   fi
 }
 
-# Find the ReadyForReviewEvent timestamp that strictly follows the latest head update,
-# draft conversion, or base retarget. Prints ISO-8601 timestamp or empty string.
+# Find the ReadyForReviewEvent signature strictly following the latest head update,
+# draft conversion, or base retarget. Prints "<createdAt>|<id-or-idx>|<reset-count>" or empty string.
 mq_ready_after_head() { # <timeline-json> <head-sha>
   jq -r --arg s "$2" "$MQ_TL_HEAD_JQ"'
     head_index($s) as $hi
     | if $hi < 0 then "" else
         [to_entries[] | select(.key > $hi and (.value.__typename == "ConvertToDraftEvent" or .value.__typename == "BaseRefChangedEvent")) | .key] as $resets
-        | (if ($resets | length) > 0 then ($resets | max) else $hi end) as $floor
-        | [to_entries[] | select(.key > $floor and .value.__typename == "ReadyForReviewEvent" and (.value.createdAt | type == "string")) | .value.createdAt]
-        | if length > 0 then last else "" end
+        | ($resets | length) as $rcnt
+        | (if $rcnt > 0 then ($resets | max) else $hi end) as $floor
+        | [to_entries[] | select(.key > $floor and .value.__typename == "ReadyForReviewEvent" and (.value.createdAt | type == "string"))]
+        | if length > 0 then
+            (last) as $r
+            | "\($r.value.createdAt)|\($r.value.id // ("idx:" + ($r.key | tostring)))|\($rcnt)"
+          else "" end
       end
   ' <<<"$1"
 }
 
-# Verify every required check job succeeded (not skipped) in a pull_request run.
-# Returns 0 on verified pass, 1 on failure/mismatch.
-mq_verify_pr_jobs() { # <jobs-json> <req-checks-json> <head-sha> <run-id> <run-attempt>
-  jq -e --argjson req "$2" --arg head "$3" --argjson rid "$4" --argjson att "$5" '
-    def has_task_step($chk):
-      (.steps | type == "array")
-      and (any(.steps[]; (.name // "") == "Placeholder") | not)
-      and (any(.steps[]; .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required") | not)
-      and (if $chk == "ci-health" then
-             any(.steps[]; .conclusion == "success" and (((.name // "") == "Health gate") or ((.name // "") == "Health") or ((.name // "") | test("^Run .*main-ci-health\\.sh|^Run task ci-health$"))))
-           elif $chk == "ci-required" then
-             any(.steps[]; .conclusion == "success" and (((.name // "") == "Task") or ((.name // "") == "Run task ci")))
-           else
-             any(.steps[]; .conclusion == "success" and (((.name // "") == "Task") or ((.name // "") == ("Run task " + $chk))))
-           end);
-    . as $jobs
-    | ($req | length) > 0
-    and all($req[]; . as $chk
-      | [$jobs[] | select(type == "object" and .name == $chk)] as $m
-      | ($m | length) == 1
-      and $m[0].run_id == $rid
-      and $m[0].run_attempt == $att
-      and $m[0].head_sha == $head
-      and $m[0].status == "completed"
-      and $m[0].conclusion == "success"
-      and ($m[0] | has_task_step($chk)))
-  ' >/dev/null 2>&1 <<<"$1"
+# Classify workflow-run jobs into "ok", "incomplete:<reason>", or "fail:<reason>".
+# Shared by pull_request (enqueue) and merge_group (wait closure verification).
+# When check_all_ci=1, every ci-* job present in attempt 1 must also succeed (C-018).
+mq_classify_jobs() { # <jobs-json> <req-checks-json> <sha> <run-id> <run-attempt> <merged-at-or-empty> <check-all-ci:0|1>
+  jq -r --argjson req "$2" --arg sha "$3" --argjson rid "$4" --argjson att "$5" --arg merged "$6" --argjson all_ci "$7" '
+    def is_exec_step($chk):
+      if $chk == "ci-health" then
+        ((.name // "") == "Health gate")
+        or ((.name // "") == "Health")
+        or ((.name // "") | test("^Run .*main-ci-health\\.sh$|^Run task ci-health$"))
+      elif $chk == "ci-required" then
+        ((.name // "") == "Task") or ((.name // "") == "Run task ci")
+      else
+        ((.name // "") == "Task") or ((.name // "") == ("Run task " + $chk))
+      end;
+    def eval_job($j; $chk):
+      if $j.run_id != $rid or $j.run_attempt != $att or $j.head_sha != $sha then
+        "fail:identity-mismatch(\($chk))"
+      elif ($j.status // "") != "completed" then
+        "incomplete:job-status-\($j.status // "empty")(\($chk))"
+      elif ($j.conclusion // "") == "" then
+        "incomplete:missing-conclusion(\($chk))"
+      elif $j.conclusion != "success" then
+        "fail:job-conclusion-\($j.conclusion)(\($chk))"
+      elif $merged != "" and (($j.completed_at | type != "string") or $j.completed_at == "") then
+        "incomplete:missing-completed-at(\($chk))"
+      elif $merged != "" and (($j.completed_at | fromdateiso8601? // null) == null) then
+        "fail:unparseable-completed-at(\($chk))"
+      elif $merged != "" and (($j.completed_at | fromdateiso8601) > ($merged | fromdateiso8601)) then
+        "fail:completed-after-merge(\($chk))"
+      elif ($j.steps | type != "array") or ($j.steps | length == 0) then
+        "incomplete:missing-steps(\($chk))"
+      elif any($j.steps[]; (.name // "") == "Placeholder") then
+        "fail:placeholder-step(\($chk))"
+      elif any($j.steps[]; .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required" or .conclusion == "neutral") then
+        "fail:failed-step(\($chk))"
+      else
+        [$j.steps[] | select(is_exec_step($chk))] as $exec
+        | if ($exec | length) > 1 then
+            "fail:duplicate-exec-step(\($chk))"
+          elif ($exec | length) == 0 then
+            if any($j.steps[]; (.status // "completed") != "completed") then
+              "incomplete:steps-in-progress(\($chk))"
+            else
+              "fail:missing-exec-step(\($chk))"
+            end
+          elif (($exec[0].status // "completed") != "completed") or (($exec[0].conclusion // "") == "") then
+            "incomplete:exec-step-in-progress(\($chk))"
+          elif $exec[0].conclusion != "success" then
+            "fail:exec-step-\($exec[0].conclusion)(\($chk))"
+          else
+            "ok"
+          end
+      end;
+    if type != "array" then
+      "incomplete:malformed-jobs"
+    elif ($req | length) == 0 then
+      "fail:no-required-checks"
+    elif length == 0 then
+      "incomplete:no-jobs"
+    else
+      . as $jobs
+      | (if $all_ci == 1 then
+           ($req + [$jobs[] | select(type == "object" and (.name | type == "string") and (.name | startswith("ci-"))) | .name]) | unique
+         else
+           $req | unique
+         end) as $targets
+      | [$targets[] | . as $chk
+          | [$jobs[] | select(type == "object" and .name == $chk)] as $m
+          | if ($m | length) > 1 then "fail:duplicate-job(\($chk))"
+            elif ($m | length) == 0 then "incomplete:missing-job(\($chk))"
+            else eval_job($m[0]; $chk)
+            end] as $res
+      | ([$res[] | select(startswith("fail:"))] | first)
+        // ([$res[] | select(startswith("incomplete:"))] | first)
+        // "ok"
+    end
+  ' <<<"$1" 2>/dev/null || printf 'incomplete:jq-error'
 }
 
-# Check repository-declared post-merge CI health from the trusted assessed_base archive.
-# Sets MQ_HEALTH_RAN=0|1, MQ_HEALTH_STATE, MQ_HEALTH_MAIN_SHA, MQ_HEALTH_DETAIL.
-# Returns: 0 eligible, 15 refused, 20 indeterminate/missing commit, 2 missing --checkout.
-mq_check_trusted_health() { # <repo> <pr> <head> <assessed_base> <req-checks-json> <checkout-dir>
-  local repo=$1 pr=$2 head=$3 base=$4 req_json=$5 co=$6
-  local needs_ci_health=0 top='' has_script=0 _probe_body='' h_out='' h_rc=0 h_auth='' h_inc='' h_reason=''
-  MQ_HEALTH_RAN=0
-  MQ_HEALTH_STATE=''
-  MQ_HEALTH_MAIN_SHA=''
+# Preflight local checkout, pinned base object, and health script declaration BEFORE polling (C-001, C-019).
+# Sets MQ_HEALTH_TOP, MQ_HEALTH_HAS_SCRIPT, MQ_HEALTH_DETAIL.
+# Returns: 0 ok, 2 missing/bad --checkout, 15 missing/non-executable declared script, 20 indeterminate/missing commit.
+mq_preflight_health_prereqs() { # <repo> <assessed_base> <req-checks-json> <checkout-dir>
+  local repo=$1 base=$2 req_json=$3 co=$4
+  local needs_ci_health=0 top='' has_script=0 _probe_body='' mode=''
+  MQ_HEALTH_TOP=''
+  MQ_HEALTH_HAS_SCRIPT=0
   MQ_HEALTH_DETAIL=''
 
   if jq -e 'index("ci-health") != null' >/dev/null 2>&1 <<<"$req_json"; then
@@ -567,12 +621,17 @@ mq_check_trusted_health() { # <repo> <pr> <head> <assessed_base> <req-checks-jso
   fi
 
   if [ -n "$top" ]; then
-    if ! git -C "$top" cat-file -e "${base}^{commit}" 2>/dev/null; then
+    if ! git --no-replace-objects -C "$top" cat-file -e "${base}^{commit}" 2>/dev/null; then
       MQ_HEALTH_DETAIL="assessed-base $base not found in local git checkout $top (fetch origin first)"
       return 20
     fi
-    if git -C "$top" cat-file -e "${base}:scripts/main-ci-health.sh" 2>/dev/null; then
+    if git --no-replace-objects -C "$top" cat-file -e "${base}:scripts/main-ci-health.sh" 2>/dev/null; then
       has_script=1
+      mode=$(git --no-replace-objects -C "$top" ls-tree "$base" -- scripts/main-ci-health.sh 2>/dev/null | awk '{print $1}')
+      if [ "$mode" != "100755" ]; then
+        MQ_HEALTH_DETAIL="scripts/main-ci-health.sh at assessed-base $base is not executable (mode ${mode:-unknown})"
+        return 15
+      fi
     fi
   else
     if [ "$needs_ci_health" -eq 1 ]; then
@@ -592,19 +651,35 @@ mq_check_trusted_health() { # <repo> <pr> <head> <assessed_base> <req-checks-jso
     fi
   fi
 
-  if [ "$has_script" -eq 0 ]; then
-    if [ "$needs_ci_health" -eq 1 ]; then
-      MQ_HEALTH_DETAIL="ci-health is required on target, but scripts/main-ci-health.sh is missing at assessed-base $base"
-      return 15
-    fi
-    return 0
+  if [ "$has_script" -eq 0 ] && [ "$needs_ci_health" -eq 1 ]; then
+    MQ_HEALTH_DETAIL="ci-health is required on target, but scripts/main-ci-health.sh is missing at assessed-base $base"
+    return 15
   fi
+  MQ_HEALTH_TOP=$top
+  MQ_HEALTH_HAS_SCRIPT=$has_script
+  return 0
+}
+
+# Check repository-declared post-merge CI health from the trusted assessed_base archive (C-001, C-013).
+# Assumes mq_preflight_health_prereqs has already validated MQ_HEALTH_TOP and MQ_HEALTH_HAS_SCRIPT.
+# Sets MQ_HEALTH_RAN=0|1, MQ_HEALTH_STATE, MQ_HEALTH_MAIN_SHA, MQ_HEALTH_DETAIL.
+# Returns: 0 eligible, 15 refused, 20 indeterminate/missing commit, 2 missing --checkout.
+mq_check_trusted_health() { # <repo> <pr> <head> <assessed_base>
+  local repo=$1 pr=$2 head=$3 base=$4
+  local top=$MQ_HEALTH_TOP h_out='' h_rc=0 h_auth='' h_inc='' h_reason=''
+  MQ_HEALTH_RAN=0
+  MQ_HEALTH_STATE=''
+  MQ_HEALTH_MAIN_SHA=''
+  MQ_HEALTH_DETAIL=''
+
+  [ "${MQ_HEALTH_HAS_SCRIPT:-0}" -eq 1 ] || return 0
+  [ -n "$top" ] || { MQ_HEALTH_DETAIL="missing local checkout for scripts/main-ci-health.sh"; return 2; }
 
   _MQ_ARCH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mq-health.XXXXXX") || {
     MQ_HEALTH_DETAIL="cannot create temporary directory for trusted base archive"
     return 2
   }
-  if ! git -C "$top" archive "$base" | tar -x -C "$_MQ_ARCH_DIR" 2>/dev/null; then
+  if ! git --no-replace-objects -C "$top" archive "$base" | tar -x -C "$_MQ_ARCH_DIR" 2>/dev/null; then
     rm -rf "$_MQ_ARCH_DIR"
     _MQ_ARCH_DIR=''
     MQ_HEALTH_DETAIL="failed to archive assessed-base $base from $top"
@@ -634,10 +709,11 @@ mq_check_trusted_health() { # <repo> <pr> <head> <assessed_base> <req-checks-jso
   h_inc=$(jq -r 'if type == "object" and (.incident | type == "object") and (.incident.number | type == "number") then "#\(.incident.number)" else "" end' <<<"$h_out")
 
   case "$h_rc:$MQ_HEALTH_STATE:$h_auth" in
-    0:green:* | 0:pending:*)
-      return 0
-      ;;
-    0:red:true | 0:unknown:true)
+    0:green:* | 0:pending:* | 0:red:true)
+      if ! mq_valid_sha "$MQ_HEALTH_MAIN_SHA" || [ "$MQ_HEALTH_MAIN_SHA" != "$base" ]; then
+        MQ_HEALTH_DETAIL="health-revision-mismatch: health reported main_sha '${MQ_HEALTH_MAIN_SHA:-<missing>}' != assessed-base $base"
+        return 15
+      fi
       return 0
       ;;
     *)
@@ -645,6 +721,20 @@ mq_check_trusted_health() { # <repo> <pr> <head> <assessed_base> <req-checks-jso
       return 15
       ;;
   esac
+}
+
+# Verify exactly the requested PR is open on head_branch at certified head SHA (C-016).
+mq_check_unique_open_pr() { # <repo> <pr> <head-ref> <head-sha>
+  local repo=$1 pr=$2 head_ref=$3 head=$4 open_prs='' open_head_q=''
+  open_head_q=$(mq_uri_encode "${repo%/*}:$head_ref")
+  gh_paginate open_prs '.' "repos/$repo/pulls?state=open&head=$open_head_q"
+  [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable open PRs for head branch $head_ref"
+  if ! jq -e --arg s "$head" --argjson prnum "$pr" '
+    [.[] | select(type == "object" and .head.sha == $s)] as $m
+    | ($m | length) == 1 and $m[0].number == $prnum
+  ' >/dev/null 2>&1 <<<"$open_prs"; then
+    die 20 "enqueue: indeterminate: open PR inventory for head branch $head_ref at $head does not uniquely match PR #$pr"
+  fi
 }
 
 cmd_enqueue() {
@@ -744,25 +834,29 @@ cmd_enqueue() {
   [ "$pr_armed" = false ] || { printf 'refused: armed-auto-merge\n'; exit 15; }
   [ "$pr_mergeable" != CONFLICTING ] || { printf 'refused: merge-conflict\n'; exit 15; }
 
-  # 3. Verify target tip matches --assessed-base.
+  # 3. Verify target tip matches --assessed-base and preflight local health prerequisites before polling (C-019).
   mq_read_branch_tip tip "$repo" "$target" || die 20 "enqueue: unreadable branch tip for $repo:$target"
   if [ "$tip" != "$assessed_base" ]; then
     printf 'base-moved %s\n' "$tip"
     exit 14
   fi
+  hrc=0
+  mq_preflight_health_prereqs "$repo" "$assessed_base" "$req_checks" "$checkout" || hrc=$?
+  case $hrc in
+    0) ;;
+    2) die 2 "enqueue: $MQ_HEALTH_DETAIL" ;;
+    15) printf 'refused: %s\n' "$MQ_HEALTH_DETAIL"; exit 15 ;;
+    *) die 20 "enqueue: indeterminate: $MQ_HEALTH_DETAIL" ;;
+  esac
 
   # 4. Require post-ready pull_request required checks on certified head (wait while pending).
-  # Refuse/escalate if another open PR shares the same head branch at this SHA (ambiguous PR run ownership).
-  local open_prs='' open_head_q=''
-  open_head_q=$(mq_uri_encode "${repo%/*}:$pr_head_ref")
-  gh_paginate open_prs '.' "repos/$repo/pulls?state=open&head=$open_head_q"
-  [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable open PRs for head branch $pr_head_ref"
-  if [ "$(jq -r --arg s "$head" '[.[] | select(type == "object" and .head.sha == $s)] | length' <<<"$open_prs")" -gt 1 ]; then
-    die 20 "enqueue: indeterminate: multiple open PRs share head branch $pr_head_ref at $head"
-  fi
+  # Require unique open PR match on head_branch at certified SHA (C-016).
+  mq_check_unique_open_pr "$repo" "$pr" "$pr_head_ref" "$head"
   mq_read_timeline tl "$repo" "$pr" || die 20 "enqueue: unreadable timeline for PR #$pr"
-  ready_at=$(mq_ready_after_head "$tl" "$head")
-  if [ -z "$ready_at" ]; then
+  local ready_sig='' ready_after_sig='' run_sel='' run_sel_kind='' job_class=''
+  ready_sig=$(mq_ready_after_head "$tl" "$head")
+  ready_at=${ready_sig%%|*}
+  if [ -z "$ready_sig" ]; then
     printf 'refused: not-ready-on-head: no ReadyForReviewEvent after head %s became current\n' "$head"
     exit 15
   fi
@@ -782,17 +876,37 @@ cmd_enqueue() {
     fi
     backoff=0
     last_ok_t=$(now)
-    run_pick=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" '
+    # Exclude runs attributed to another PR/target and same-second draft-skipped workflows (C-016, C-022).
+    # Require positive PR attribution OR a single unambiguous empty-pull_requests run (Phase 0 Q14).
+    run_sel=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" '
       [.[] | select(type == "object"
         and .path == ".github/workflows/ci.yml"
         and .head_branch == $br
         and (.created_at | type == "string")
+        and ((.created_at | fromdateiso8601? // null) != null)
         and ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
+        and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not)
         and (if (.pull_requests | type == "array" and length > 0) then
                any(.pull_requests[]; .number == $prnum and ((.base.ref // $tgt) == $tgt))
-             else true end))]
-      | sort_by(.id) | last // null
+             else true end))] as $cands
+      | [$cands[] | select(.pull_requests | type == "array" and length > 0)] as $attr
+      | [$cands[] | select((.pull_requests | type == "array" and length > 0) | not)] as $unattr
+      | if ($attr | length) > 0 and ($unattr | length) == 0 then
+          {kind: "pick", run: ($attr | sort_by(.id) | last)}
+        elif ($attr | length) == 0 and ($unattr | length) == 1 then
+          {kind: "pick", run: $unattr[0]}
+        elif ($attr | length) == 0 and ($unattr | length) == 0 then
+          {kind: "none", run: null}
+        else
+          {kind: "ambiguous", run: null}
+        end
     ' <<<"$runs_json" 2>/dev/null) || die 20 "enqueue: malformed workflow runs payload"
+
+    run_sel_kind=$(jq -r '.kind' <<<"$run_sel")
+    if [ "$run_sel_kind" = ambiguous ]; then
+      die 20 "enqueue: indeterminate: multiple unattributed pull_request ci.yml runs on $pr_head_ref@$head"
+    fi
+    run_pick=$(jq -c '.run' <<<"$run_sel")
 
     if [ "$run_pick" != null ]; then
       run_id=$(jq -r '.id' <<<"$run_pick")
@@ -808,17 +922,26 @@ cmd_enqueue() {
         fi
         gh_paginate jobs_json '.jobs' "repos/$repo/actions/runs/$run_id/attempts/$run_att/jobs"
         [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable jobs for PR run $run_id"
-        if mq_verify_pr_jobs "$jobs_json" "$req_checks" "$head" "$run_id" "$run_att"; then
-          break
-        fi
-        # A draft-phase all-skipped run at the exact same second as ReadyForReviewEvent may
-        # appear before the post-ready run is indexed; keep waiting until timeout.
-        if [ "$run_created" = "$ready_at" ] && jq -e 'length > 0 and all(.[]; .conclusion == "skipped")' >/dev/null 2>&1 <<<"$jobs_json"; then
-          :
-        else
-          printf 'refused: pr-checks-incomplete: run %s did not execute all required checks (%s)\n' "$run_id" "$run_url"
-          exit 15
-        fi
+        job_class=$(mq_classify_jobs "$jobs_json" "$req_checks" "$head" "$run_id" "$run_att" "" 0)
+        case $job_class in
+          ok)
+            break
+            ;;
+          incomplete:*)
+            # Jobs or step metadata still settling in GitHub REST; wait within existing 3h window (C-012).
+            :
+            ;;
+          *)
+            # A draft-phase all-skipped run at the exact same second as ReadyForReviewEvent may
+            # report workflow conclusion=success before the post-ready run is indexed; keep waiting (C-022).
+            if [ "$run_created" = "$ready_at" ] && jq -e 'length > 0 and all(.[]; .conclusion == "skipped")' >/dev/null 2>&1 <<<"$jobs_json"; then
+              :
+            else
+              printf 'refused: pr-checks-incomplete: run %s failed verification (%s) (%s)\n' "$run_id" "$job_class" "$run_url"
+              exit 15
+            fi
+            ;;
+        esac
       fi
     fi
 
@@ -846,20 +969,9 @@ cmd_enqueue() {
     fi
   done
 
-  # If the poll loop waited, re-verify the ready cycle did not reset (e.g., retargeted away and back).
-  if [ "$waited" -gt 0 ]; then
-    local ready_after=''
-    mq_read_timeline tl "$repo" "$pr" || die 20 "enqueue: unreadable post-wait timeline for PR #$pr"
-    ready_after=$(mq_ready_after_head "$tl" "$head")
-    if [ -z "$ready_after" ] || ! jq -en --arg rc "$run_created" --arg ra "$ready_after" '($rc | fromdateiso8601) >= ($ra | fromdateiso8601)' >/dev/null 2>&1; then
-      printf 'refused: not-ready-on-head: PR ready cycle changed during wait (re-ready required)\n'
-      exit 15
-    fi
-  fi
-
   # 5. Mandatory trusted-base post-merge health check (when declared by repository).
   hrc=0
-  mq_check_trusted_health "$repo" "$pr" "$head" "$assessed_base" "$req_checks" "$checkout" || hrc=$?
+  mq_check_trusted_health "$repo" "$pr" "$head" "$assessed_base" || hrc=$?
   case $hrc in
     0) ;;
     2) die 2 "enqueue: $MQ_HEALTH_DETAIL" ;;
@@ -867,14 +979,15 @@ cmd_enqueue() {
     *) die 20 "enqueue: indeterminate: $MQ_HEALTH_DETAIL" ;;
   esac
 
-  # 6. Final reconfirmation of target tip, health revision, and PR head right before mutation.
+  # 6. Final unconditional reconfirmation of target tip, health revision, PR head, open-PR uniqueness,
+  # and ready cycle right before mutation (C-003, C-013, C-016).
   mq_read_branch_tip tip "$repo" "$target" || die 20 "enqueue: unreadable final target tip for $repo:$target"
   if [ "$tip" != "$assessed_base" ]; then
     printf 'base-moved %s\n' "$tip"
     exit 14
   fi
-  if [ "$MQ_HEALTH_RAN" -eq 1 ] && [ -n "$MQ_HEALTH_MAIN_SHA" ] && [ "$MQ_HEALTH_STATE" != unknown ] && [ "$MQ_HEALTH_MAIN_SHA" != "$tip" ]; then
-    printf 'refused: health-revision-mismatch: health reported main_sha %s != confirmed tip %s\n' "$MQ_HEALTH_MAIN_SHA" "$tip"
+  if [ "$MQ_HEALTH_RAN" -eq 1 ] && [ "$MQ_HEALTH_MAIN_SHA" != "$tip" ]; then
+    printf 'refused: health-revision-mismatch: health reported main_sha %s != confirmed tip %s\n' "${MQ_HEALTH_MAIN_SHA:-<missing>}" "$tip"
     exit 15
   fi
   mq_read_pr pr_json "$repo" "$pr" || die 20 "enqueue: unreadable final PR #$pr state"
@@ -882,6 +995,7 @@ cmd_enqueue() {
   pr_state=$(jq -r '.state // ""' <<<"$pr_json")
   pr_draft=$(jq -r '.isDraft // false' <<<"$pr_json")
   pr_head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
+  pr_head_ref=$(jq -r '.headRefName // ""' <<<"$pr_json")
   pr_base=$(jq -r '.baseRefName // ""' <<<"$pr_json")
   pr_armed=$(jq -r 'if .autoMergeRequest != null then "true" else "false" end' <<<"$pr_json")
   pr_queued=$(jq -r 'if .mergeQueueEntry != null then "true" else "false" end' <<<"$pr_json")
@@ -892,6 +1006,13 @@ cmd_enqueue() {
   [ "$pr_head" = "$head" ] || { printf 'head-changed: live head is %s, certified %s\n' "$pr_head" "$head"; exit 12; }
   [ "$pr_queued" = false ] || { printf 'refused: already-queued\n'; exit 15; }
   [ "$pr_armed" = false ] || { printf 'refused: armed-auto-merge\n'; exit 15; }
+  mq_check_unique_open_pr "$repo" "$pr" "$pr_head_ref" "$head"
+  mq_read_timeline tl "$repo" "$pr" || die 20 "enqueue: unreadable final timeline for PR #$pr"
+  ready_after_sig=$(mq_ready_after_head "$tl" "$head")
+  if [ -z "$ready_after_sig" ] || [ "$ready_after_sig" != "$ready_sig" ]; then
+    printf 'refused: not-ready-on-head: PR ready cycle changed before admission (re-ready required)\n'
+    exit 15
+  fi
 
   # 7. At-most-once head-pinned enqueuePullRequest mutation (NEVER auto-retried).
   # shellcheck disable=SC2016 # GraphQL variables, not shell expansions
@@ -933,59 +1054,104 @@ cmd_enqueue() {
 }
 
 # --- wait -----------------------------------------------------------------------------
+# Confirm PID is positively absent on this host (C-005). Permission denial (EPERM) or
+# indeterminate liveness returns 1 so the caller preserves the existing lock and exits 20.
+mq_pid_confirmed_dead() { # <pid>
+  local pid=$1 kerr='' kerr_lc=''
+  if kerr=$(kill -0 "$pid" 2>&1); then
+    return 1
+  fi
+  kerr_lc=$(printf '%s' "$kerr" | tr '[:upper:]' '[:lower:]')
+  case $kerr_lc in
+    *"no such process"*) ;;
+    *) return 1 ;;
+  esac
+  if ps -p "$pid" -o pid= >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
 mq_watch_lock_release() {
+  local mtx='' got_mtx=0 i=0
   if [ "${_MQ_LOCK_OWNED:-0}" -eq 1 ] && [ -n "${_MQ_LOCK_DIR:-}" ]; then
+    mtx="${_MQ_LOCK_DIR}.mtx"
+    while [ "$i" -lt 10 ]; do
+      if mkdir "$mtx" 2>/dev/null; then
+        got_mtx=1
+        break
+      fi
+      sleep 0.05
+      i=$((i + 1))
+    done
     if [ -f "$_MQ_LOCK_DIR/pid" ] && [ "$(cat "$_MQ_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
       rm -rf "$_MQ_LOCK_DIR" 2>/dev/null || true
+    fi
+    if [ "$got_mtx" -eq 1 ]; then
+      rmdir "$mtx" 2>/dev/null || true
     fi
     _MQ_LOCK_OWNED=0
   fi
 }
 
 mq_watch_lock_acquire() { # <repo> <pr> <head>
-  local repo_lc state_root lock_parent lock_dir stale_dir existing_pid='' moved_pid='' tries=0
+  local repo_lc state_root lock_parent lock_dir mtx existing_pid='' mtx_tries=0
   repo_lc=$(jq -rn --arg s "$1" '$s | ascii_downcase')
   state_root="${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/mq-watch"
   lock_parent="$state_root/$(mq_sha256_str "$repo_lc")"
   lock_dir="$lock_parent/pr-$2-$3.lock"
+  mtx="${lock_dir}.mtx"
   mkdir -p "$lock_parent" || die 2 "wait: cannot create watcher lock directory $lock_parent"
-  while [ "$tries" -lt 2 ]; do
+
+  # Serialize lock acquisition and confirmed-dead reclaim with a short-lived local mutex (C-009).
+  while ! mkdir "$mtx" 2>/dev/null; do
+    mtx_tries=$((mtx_tries + 1))
+    if [ "$mtx_tries" -ge 40 ]; then
+      printf 'mq: wait: watcher lock mutex %s busy; escalate without starting a second watcher\n' "$mtx" >&2
+      exit 20
+    fi
+    sleep 0.05
+  done
+
+  if mkdir "$lock_dir" 2>/dev/null; then
+    printf '%s\n' "$$" >"$lock_dir/pid"
+    _MQ_LOCK_DIR=$lock_dir
+    _MQ_LOCK_OWNED=1
+    rmdir "$mtx" 2>/dev/null || true
+    trap mq_watch_lock_release EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    return 0
+  fi
+
+  existing_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+  if [[ $existing_pid =~ ^[0-9]+$ ]] && mq_pid_confirmed_dead "$existing_pid"; then
+    rm -rf "$lock_dir" 2>/dev/null || {
+      rmdir "$mtx" 2>/dev/null || true
+      printf 'mq: wait: failed to clear stale watcher lock %s\n' "$lock_dir" >&2
+      exit 20
+    }
     if mkdir "$lock_dir" 2>/dev/null; then
       printf '%s\n' "$$" >"$lock_dir/pid"
       _MQ_LOCK_DIR=$lock_dir
       _MQ_LOCK_OWNED=1
+      rmdir "$mtx" 2>/dev/null || true
       trap mq_watch_lock_release EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
       return 0
     fi
-    [ -f "$lock_dir/pid" ] || sleep 0.05
-    existing_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-    if [[ $existing_pid =~ ^[0-9]+$ ]]; then
-      if kill -0 "$existing_pid" 2>/dev/null; then
-        printf 'mq: wait: another watcher (pid %s) is already active for %s#%s@%s\n' "$existing_pid" "$1" "$2" "$3" >&2
-        exit 20
-      fi
-      # Confirmed dead PID on this host: atomically rename before removing so a racing starter's live lock is never deleted.
-      stale_dir="$lock_dir.stale.$$"
-      if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
-        moved_pid=$(cat "$stale_dir/pid" 2>/dev/null || true)
-        if [ "$moved_pid" = "$existing_pid" ]; then
-          rm -rf "$stale_dir" 2>/dev/null || true
-        else
-          # Another process replaced the lock before mv; restore if possible and escalate.
-          mv "$stale_dir" "$lock_dir" 2>/dev/null || true
-          printf 'mq: wait: watcher lock %s changed during stale reclaim; escalate\n' "$lock_dir" >&2
-          exit 20
-        fi
-      fi
-      tries=$((tries + 1))
-    else
-      printf 'mq: wait: watcher lock %s exists with unreadable pid; escalate without starting a second watcher\n' "$lock_dir" >&2
-      exit 20
-    fi
-  done
-  printf 'mq: wait: could not acquire watcher lock %s\n' "$lock_dir" >&2
+    rmdir "$mtx" 2>/dev/null || true
+    printf 'mq: wait: could not recreate watcher lock %s\n' "$lock_dir" >&2
+    exit 20
+  fi
+
+  rmdir "$mtx" 2>/dev/null || true
+  if [[ $existing_pid =~ ^[0-9]+$ ]]; then
+    printf 'mq: wait: another watcher (pid %s) is already active or liveness is uncertain for %s#%s@%s\n' "$existing_pid" "$1" "$2" "$3" >&2
+  else
+    printf 'mq: wait: watcher lock %s exists with unreadable pid; escalate without starting a second watcher\n' "$lock_dir" >&2
+  fi
   exit 20
 }
 
@@ -1055,22 +1221,47 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
     MQ_VERIFY_DETAIL="multiple ($run_count) matching merge_group ci.yml runs on $landed"
     return 13
   fi
-  run_id=$(jq -r '.[0].id' <<<"$match_runs")
-  run_att=$(jq -r '.[0].run_attempt // 1' <<<"$match_runs")
+  run_id=$(jq -r '.[0].id // ""' <<<"$match_runs")
   run_url=$(jq -r '.[0].html_url // ""' <<<"$match_runs")
+  if ! [[ $run_id =~ ^[1-9][0-9]*$ ]]; then
+    MQ_VERIFY_DETAIL="malformed merge_group run id '$run_id' on $landed"
+    return 13
+  fi
+  # Validate positive integral run_attempt explicitly (never default null/missing to 1; C-011).
+  local run_att_kind=''
+  run_att_kind=$(jq -r '
+    .[0].run_attempt as $a
+    | if $a == null then "missing"
+      elif ($a | type == "number") and $a >= 1 and ($a == ($a | floor)) then "ok"
+      else "invalid"
+      end
+  ' <<<"$match_runs")
+  case $run_att_kind in
+    ok) run_att=$(jq -r '.[0].run_attempt' <<<"$match_runs") ;;
+    missing)
+      MQ_VERIFY_DETAIL="merge_group run $run_id missing run_attempt count (incomplete)"
+      return 1
+      ;;
+    *)
+      MQ_VERIFY_DETAIL="merge_group run $run_id has invalid run_attempt count"
+      return 13
+      ;;
+  esac
 
-  # 4. Read attempt 1 specifically (prevents post-merge reruns from forging success).
+  # 4. Read attempt 1 specifically (prevents post-merge reruns from forging success; verify identity C-011).
   gh_call att1_body api "repos/$repo/actions/runs/$run_id/attempts/1"
   if [ "$MQ_ERR" != ok ] || ! mq_one_json "$att1_body"; then
     MQ_VERIFY_DETAIL="unreadable attempt 1 of run $run_id"
     return 1
   fi
-  att1_status=$(jq -r '.status // ""' <<<"$att1_body")
-  att1_conc=$(jq -r '.conclusion // ""' <<<"$att1_body")
-  if [ "$(jq -r '.head_sha // ""' <<<"$att1_body")" != "$landed" ]; then
-    MQ_VERIFY_DETAIL="attempt 1 of run $run_id head_sha does not match landed $landed"
+  if ! jq -e --argjson rid "$run_id" --arg landed "$landed" '
+    type == "object" and .id == $rid and .run_attempt == 1 and .head_sha == $landed
+  ' >/dev/null 2>&1 <<<"$att1_body"; then
+    MQ_VERIFY_DETAIL="attempt 1 of run $run_id identity mismatch (id/run_attempt/head_sha)"
     return 13
   fi
+  att1_status=$(jq -r '.status // ""' <<<"$att1_body")
+  att1_conc=$(jq -r '.conclusion // ""' <<<"$att1_body")
   if [ "$att1_status" != completed ]; then
     MQ_VERIFY_DETAIL="attempt 1 of run $run_id status is $att1_status (not completed)"
     return 1
@@ -1080,14 +1271,18 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
     return 13
   fi
 
-  # If a second attempt exists, positively prove it started strictly AFTER mergedAt (post-merge rerun).
-  # If attempt 2 is queued/waiting without run_started_at yet, retry (do not fall back to attempt-1 created_at).
-  # Any start timestamp <= mergedAt or unparseable timestamp fails closed (13).
+  # If a second attempt exists, positively prove identity and start strictly AFTER mergedAt (C-011).
   if [ "$run_att" -gt 1 ]; then
     gh_call att2_body api "repos/$repo/actions/runs/$run_id/attempts/2"
     if [ "$MQ_ERR" != ok ] || ! mq_one_json "$att2_body"; then
       MQ_VERIFY_DETAIL="unreadable attempt 2 of rerun run $run_id"
       return 1
+    fi
+    if ! jq -e --argjson rid "$run_id" --arg landed "$landed" '
+      type == "object" and .id == $rid and .run_attempt == 2 and .head_sha == $landed
+    ' >/dev/null 2>&1 <<<"$att2_body"; then
+      MQ_VERIFY_DETAIL="attempt 2 of run $run_id identity mismatch (id/run_attempt/head_sha)"
+      return 13
     fi
     att2_started=$(jq -r '.run_started_at // ""' <<<"$att2_body")
     if [ -z "$att2_started" ]; then
@@ -1110,40 +1305,26 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
     fi
   fi
 
-  # 5. Paginate attempt-1 jobs: every required check must succeed with real task/health execution <= mergedAt.
+  # 5. Paginate attempt-1 jobs: every required check AND every ci-* lane present in attempt 1
+  # must succeed with unique task/health execution <= mergedAt; incomplete metadata retries (C-012, C-018, C-020).
   gh_paginate jobs_json '.jobs' "repos/$repo/actions/runs/$run_id/attempts/1/jobs"
   if [ "$MQ_ERR" != ok ]; then
     MQ_VERIFY_DETAIL="unreadable attempt-1 jobs for run $run_id"
     return 1
   fi
-  if ! jq -e --argjson req "$req_checks" --arg landed "$landed" --argjson rid "$run_id" --arg merged "$merged_at" '
-    def has_task_step($chk):
-      (.steps | type == "array")
-      and (any(.steps[]; (.name // "") == "Placeholder") | not)
-      and (any(.steps[]; .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required") | not)
-      and (if $chk == "ci-health" then
-             any(.steps[]; .conclusion == "success" and (((.name // "") == "Health gate") or ((.name // "") == "Health") or ((.name // "") | test("^Run .*main-ci-health\\.sh|^Run task ci-health$"))))
-           elif $chk == "ci-required" then
-             any(.steps[]; .conclusion == "success" and (((.name // "") == "Task") or ((.name // "") == "Run task ci")))
-           else
-             any(.steps[]; .conclusion == "success" and (((.name // "") == "Task") or ((.name // "") == ("Run task " + $chk))))
-           end);
-    . as $jobs
-    | all($req[]; . as $chk
-      | [$jobs[] | select(type == "object" and .name == $chk)] as $m
-      | ($m | length) == 1
-      and $m[0].run_id == $rid
-      and $m[0].run_attempt == 1
-      and $m[0].head_sha == $landed
-      and $m[0].status == "completed"
-      and $m[0].conclusion == "success"
-      and ($m[0].completed_at | type == "string")
-      and (($m[0].completed_at | fromdateiso8601) <= ($merged | fromdateiso8601))
-      and ($m[0] | has_task_step($chk)))
-  ' >/dev/null 2>&1 <<<"$jobs_json"; then
-    MQ_VERIFY_DETAIL="attempt-1 jobs for run $run_id failed required check/step/timestamp verification"
-    return 13
-  fi
+  local job_class=''
+  job_class=$(mq_classify_jobs "$jobs_json" "$req_checks" "$landed" "$run_id" 1 "$merged_at" 1)
+  case $job_class in
+    ok) ;;
+    incomplete:*)
+      MQ_VERIFY_DETAIL="attempt-1 jobs for run $run_id incomplete ($job_class)"
+      return 1
+      ;;
+    *)
+      MQ_VERIFY_DETAIL="attempt-1 jobs for run $run_id failed verification ($job_class)"
+      return 13
+      ;;
+  esac
 
   MQ_VERIFY_RUN=$run_id
   MQ_VERIFY_URL=$run_url
@@ -1168,7 +1349,7 @@ cmd_wait() {
   local pr='' head='' base='' repo='' target='' default_br=''
   local pr_json='' pr_state='' pr_head='' pr_base='' landed='' merged_at='' queued=''
   local tl='' last_rem='' rem_reason='' rem_actor='' rem_before='' rem_url=''
-  local last_ok_t now_t backoff=0 unqueued_since=0 verify_since=0 tl_err_since=0 vrc=0
+  local last_ok_t now_t backoff=0 unqueued_since=0 verify_since=0 tl_err_since=0 vrc=0 saw_queued=0 seen_enqueued_at=''
   mq_opts_seen=' '
   if [ "$#" -gt 0 ]; then
     case $1 in
@@ -1280,6 +1461,8 @@ cmd_wait() {
       exit 12
     fi
     if [ "$queued" = true ]; then
+      saw_queued=1
+      seen_enqueued_at=$(jq -r '.mergeQueueEntry.enqueuedAt // ""' <<<"$pr_json")
       backoff=0
       unqueued_since=0
       tl_err_since=0
@@ -1287,8 +1470,24 @@ cmd_wait() {
       continue
     fi
 
-    # OPEN and not in queue: inspect latest RemovedFromMergeQueueEvent after head became current
-    # and strictly after the latest AddedToMergeQueueEvent for this head.
+    # OPEN and not in queue: if this watcher has NEVER observed the PR in the queue yet,
+    # a prior admission's RemovedFromMergeQueueEvent may still be the latest event while a new
+    # entry/AddedToMergeQueueEvent lags behind GraphQL reads (C-024). Wait within visibility grace
+    # for live entry or terminal state; expired grace alone never proves removal ownership.
+    if [ "$saw_queued" -eq 0 ]; then
+      now_t=$(now)
+      [ "$unqueued_since" -gt 0 ] || unqueued_since=$now_t
+      if [ "$((now_t - unqueued_since))" -ge 300 ]; then
+        printf 'indeterminate pr=%s head=%s detail=unqueued-never-observed-in-queue\n' "$pr" "$head"
+        exit 20
+      fi
+      backoff=0
+      mq_sleep 120
+      continue
+    fi
+
+    # Previously observed in queue, now OPEN and unqueued: inspect latest RemovedFromMergeQueueEvent
+    # after head became current, after latest AddedToMergeQueueEvent, and >= seen_enqueued_at.
     if ! mq_read_timeline tl "$repo" "$pr"; then
       now_t=$(now)
       [ "$tl_err_since" -gt 0 ] || tl_err_since=$now_t
@@ -1302,12 +1501,20 @@ cmd_wait() {
     fi
     backoff=0
     tl_err_since=0
-    last_rem=$(jq -c --arg s "$head" "$MQ_TL_HEAD_JQ"'
+    last_rem=$(jq -c --arg s "$head" --arg enq "$seen_enqueued_at" "$MQ_TL_HEAD_JQ"'
       head_index($s) as $hi
       | if $hi < 0 then null else
           [to_entries[] | select(.key > $hi and .value.__typename == "AddedToMergeQueueEvent") | .key] as $adds
           | (if ($adds | length) > 0 then ($adds | max) else $hi end) as $floor
-          | [to_entries[] | select(.key > $floor and .value.__typename == "RemovedFromMergeQueueEvent") | .value]
+          | [to_entries[] | select(
+              .key > $floor
+              and .value.__typename == "RemovedFromMergeQueueEvent"
+              and (if $enq != "" then
+                     (.value.createdAt | type == "string")
+                     and ((.value.createdAt | fromdateiso8601? // null) != null)
+                     and (($enq | fromdateiso8601? // null) != null)
+                     and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))
+                   else true end)) | .value]
           | last // null
         end
     ' <<<"$tl")
