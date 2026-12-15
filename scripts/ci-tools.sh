@@ -39,9 +39,12 @@ tool_dir() { # tool version
   printf '%s/%s-%s' "$root" "$1" "$2"
 }
 
+managed_dirs=("$(tool_dir actionlint "$actionlint_version")"
+              "$(tool_dir ripgrep "$ripgrep_version")"
+              "$(tool_dir yq "$yq_version")")
 case "$mode" in
   path)
-    printf '%s:%s:%s\n' "$(tool_dir actionlint "$actionlint_version")" "$(tool_dir ripgrep "$ripgrep_version")" "$(tool_dir yq "$yq_version")"
+    printf '%s:%s:%s\n' "${managed_dirs[@]}"
     exit 0
     ;;
   install) ;;
@@ -79,23 +82,27 @@ sha256() { # file
 # Keep empty components and stop at the first external executable, even when
 # its version is wrong. One lookup per component avoids parsing line lists.
 external_tool() {
-  local rest="$PATH:" part candidate resolved
+  local rest="$PATH:" part candidate resolved managed
   while test -n "$rest"; do
     part="${rest%%:*}"
     rest="${rest#*:}"
     # With just one directory, type -P can report a non-executable file.
     # Bash enumerates only executable matches with -aP.
     candidate="$(PATH="${part:-.}" type -aP "$bin")" || continue
+    resolved="$candidate"
+    if test -L "$candidate"; then
+      resolved="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0]) // exit 1' -- "$candidate")" || return 1
+    fi
+    # Only the current stale entry disappears with this fallback. An
+    # external hard link survives, and a sibling tool may replace its own
+    # binary later. Neither can be skipped to reach a pin behind it.
     if test "$candidate" -ef "$dir/$bin"; then
-      # After cleanup this directory contains only one file. A symlink to
-      # that entry becomes dangling, but an external hard link survives.
-      resolved="$candidate"
-      if test -L "$candidate"; then
-        resolved="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0]) // exit 1' -- "$candidate")" || return 1
-      fi
       test "${resolved%/*}" -ef "$dir" && continue
       return 1
     fi
+    for managed in "${managed_dirs[@]}"; do
+      test "${resolved%/*}" -ef "$managed" && return 1
+    done
     printf '%s\n' "$candidate"
     return 0
   done
@@ -155,7 +162,11 @@ cache_transaction() { # inspect | fallback | publish [verified binary]
       rm -f "$dir/$bin" || return 1
     fi
   fi
-  if test "$action" = publish; then
+  # Keep lookup and identity checks in the same inspection. A peer could
+  # otherwise unlink the stale file between Bash finding it and our -ef test.
+  if test "$action" = inspect; then
+    onpath="$(external_tool || true)"
+  elif test "$action" = publish; then
     # The verified stage is on the same filesystem, so replacement is atomic.
     mkdir -p "$dir" && mv -f "$2" "$dir/$bin"
   fi
@@ -168,14 +179,13 @@ cache_transaction() { # inspect | fallback | publish [verified binary]
 #   unsupported platform.
 ensure() {
   local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7" binsum="$8"
-  local dir stage lock ready=0
+  local dir stage lock onpath ready=0
   dir="$(tool_dir "$tool" "$version")"
 
   lock="$root/.$tool-$version.lock"
   cache_transaction inspect 9<>"$lock"
   test "$ready" = 0 || return 0
-  local onpath
-  onpath="$(external_tool || true)"
+  # Never run a version probe or download while holding the lock.
   if test -n "$onpath" && reports "$onpath" "$want"; then
     cache_transaction fallback 9<>"$lock"
     return 0

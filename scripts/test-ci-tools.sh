@@ -150,6 +150,69 @@ if install_tools "$dir:$t/wrong:$tools"; then fail 'a failed probe authorized a 
 test -f "$dir/actionlint" || fail 'failed probe authorized stale removal'
 ok 'matching output from a failed version probe cannot authorize removal'
 
+# Unlike a stray file, the sibling's own binary survives the initial sweep.
+# A symlink to it would be lost when the later ripgrep fallback removes rg.
+stub "$root/ripgrep-16.0.0/rg" 1.7.12
+ln -sf "$root/ripgrep-16.0.0/rg" "$t/alias/actionlint"
+rm -f "$t/downloads"
+if install_tools "$t/alias:$tools"; then fail 'accepted a pin owned by a later repair'; fi
+test -s "$t/downloads" || fail 'expected to seek a stable actionlint release'
+ok 'a link to a sibling managed binary cannot serve as an external pin'
+
+# Pause A after Bash finds the stale entry. B either finishes removal or
+# encounters A's lock and signals before waiting. The timeouts guard only
+# against a broken fixture, never decide which ordering occurred.
+root="$t/lookup"
+dir="$root/actionlint-1.7.12"
+mkdir -p "$dir" "$t/peer"
+stub "$dir/actionlint" stale
+rm -f "$t/downloads"
+cat >"$t/pause-lookup" <<'EOF'
+type() {
+  local found event
+  found="$(builtin type "$@")" || return 1
+  if test "$found" = "$FIXTURE/lookup/actionlint-1.7.12/actionlint"; then
+    echo found >&7
+    read -r -t 30 event <&8 || exit 1
+    echo "$event" >"$FIXTURE/ordering"
+  fi
+  printf '%s\n' "$found"
+}
+EOF
+cat >"$t/peer/perl" <<'EOF'
+#!/bin/sh
+# Observe contention without replacing the installer's blocking flock.
+if test -f /dev/stdin; then
+  "$FIXTURE/bin/perl" -MFcntl=:flock -e '
+    if (!flock(STDIN, LOCK_EX | LOCK_NB)) {
+      die "unexpected lock error: $!" unless $!{EWOULDBLOCK};
+      print "waiting\n";
+    }
+  ' >&8 || exit 1
+fi
+exec "$FIXTURE/bin/perl" "$@"
+EOF
+chmod +x "$t/peer/perl"
+mkfifo "$t/start" "$t/resume"
+(
+  exec 7<>"$t/start" 8<>"$t/resume"
+  (
+    read -r -t 30 event <&7 && test "$event" = found || exit 1
+    install_tools "$t/peer:$t/pin:$tools"
+    echo finished >&8
+  ) &
+  peer=$!
+  rc=0
+  BASH_ENV="$t/pause-lookup" install_tools "$dir:$t/pin:$tools" || rc=$?
+  wait "$peer" || fail 'peer repair failed'
+  test -s "$t/ordering" || fail 'did not observe lookup and peer removal'
+  test "$rc" = 0 && test ! -e "$t/downloads" || fail 'peer removal hid the offline pin'
+)
+for search in "$dir:$t/pin:$tools" "$t/peer:$t/pin:$tools"; do
+  test "$(resolve "$search")" = "$t/pin/actionlint"$'\n1.7.12' || fail 'pin unavailable after peer removal'
+done
+ok 'both offline callers keep the pin when a peer attempts removal during lookup'
+
 root="$t/checksums"
 reject_release() {
   if ARCHIVE="$1" install_tools "$tools" 2>"$t/error"; then fail "$2 accepted"; fi
