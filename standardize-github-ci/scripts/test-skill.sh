@@ -877,11 +877,14 @@ YAML
       issues: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: trusted-base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          ref: ${{ (github.event_name == 'merge_group' && (github.event.merge_group.base_sha || 'invalid..missing-merge-group-base-sha')) || (github.event_name == 'pull_request' && (github.event.repository.default_branch || 'invalid..missing-default-branch')) || 'invalid..unsupported-event' }}
           fetch-depth: 1
       - name: Health gate
+        env:
+          MQ_BASE_SHA: ${{ (github.event_name == 'merge_group' && (github.event.merge_group.base_sha || 'invalid..missing-merge-group-base-sha')) || (github.event_name == 'pull_request' && (steps.trusted-base.outputs.commit || 'invalid..missing-checkout-commit')) || 'invalid..unsupported-event' }}
         run: ./scripts/main-ci-health.sh
 YAML
     printf '#!/usr/bin/env bash\necho "{\"state\":\"green\"}"\n' > "$dir/scripts/main-ci-health.sh"
@@ -1355,6 +1358,213 @@ yq -i '.tasks["ci-health"].cmds = ["./scripts/main-ci-health.sh"]' "$mq_h_task_o
 run_audit "$mq_h_task_ok"; out="$audit_out"
 test "$audit_rc" -eq 0 || fail "audit: task ci-health with Taskfile ci-health target must conform (rc=$audit_rc):
 $out"
+
+# Single-resolution ci-health contract: checkout id, fail-closed event-branched ref, and paired MQ_BASE_SHA.
+# Reject legacy || pull_request.base.sha fallback under merge_group.
+mq_h_legacy_ref="$tmp/mq-health-legacy-ref"
+make_mq_repo "$mq_h_legacy_ref" 1
+yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}"' "$mq_h_legacy_ref/.github/workflows/ci.yml"
+run_audit "$mq_h_legacy_ref"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health using legacy pull_request.base.sha fallback under merge_group must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# Reject unguarded merge_group.base_sha || repository.default_branch fallback (missing merge_group.base_sha would fall back to PR behavior).
+mq_h_unguarded_fb="$tmp/mq-health-unguarded-fallback"
+make_mq_repo "$mq_h_unguarded_fb" 1
+yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.event.merge_group.base_sha || github.event.repository.default_branch }}" | .jobs["ci-health"].steps[1].env.MQ_BASE_SHA = "${{ github.event.merge_group.base_sha || steps.trusted-base.outputs.commit }}"' "$mq_h_unguarded_fb/.github/workflows/ci.yml"
+run_audit "$mq_h_unguarded_fb"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: unguarded merge_group.base_sha || repository.default_branch fallback must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# Reject missing checkout step id, duplicate step id, missing MQ_BASE_SHA, and mismatched MQ_BASE_SHA step id.
+mq_h_noid="$tmp/mq-health-no-id"
+make_mq_repo "$mq_h_noid" 1
+yq -i 'del(.jobs["ci-health"].steps[0].id)' "$mq_h_noid/.github/workflows/ci.yml"
+run_audit "$mq_h_noid"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health checkout without step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_dupid="$tmp/mq-health-dup-id"
+make_mq_repo "$mq_h_dupid" 1
+yq -i '.jobs["ci-health"].steps[1].id = "trusted-base"' "$mq_h_dupid/.github/workflows/ci.yml"
+run_audit "$mq_h_dupid"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health duplicate checkout step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_nomqbase="$tmp/mq-health-no-mq-base"
+make_mq_repo "$mq_h_nomqbase" 1
+yq -i 'del(.jobs["ci-health"].steps[1].env.MQ_BASE_SHA)' "$mq_h_nomqbase/.github/workflows/ci.yml"
+run_audit "$mq_h_nomqbase"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health missing step env MQ_BASE_SHA must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_mismatch_id="$tmp/mq-health-mismatch-id"
+make_mq_repo "$mq_h_mismatch_id" 1
+yq -i '.jobs["ci-health"].steps[0].id = "base_co"' "$mq_h_mismatch_id/.github/workflows/ci.yml"
+run_audit "$mq_h_mismatch_id"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health MQ_BASE_SHA referencing wrong checkout step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# Custom unique checkout step id matched in MQ_BASE_SHA conforms.
+mq_h_custom_id="$tmp/mq-health-custom-id"
+make_mq_repo "$mq_h_custom_id" 1
+yq -i '.jobs["ci-health"].steps[0].id = "base_co" | .jobs["ci-health"].steps[1].env.MQ_BASE_SHA = "${{ (github.event_name == '\''merge_group'\'' && (github.event.merge_group.base_sha || '\''invalid..missing-merge-group-base-sha'\'')) || (github.event_name == '\''pull_request'\'' && (steps.base_co.outputs.commit || '\''invalid..missing-checkout-commit'\'')) || '\''invalid..unsupported-event'\'' }}"' "$mq_h_custom_id/.github/workflows/ci.yml"
+run_audit "$mq_h_custom_id"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: ci-health with custom unique step id matched in MQ_BASE_SHA must conform (rc=$audit_rc):
+$out"
+actionlint "$mq_h_custom_id/.github/workflows/ci.yml" || fail 'actionlint: custom step id ci-health ci.yml must pass'
+
+# Direct-only ci-health compatibility: legacy pull_request.base.sha, canonical default_branch + outputs.commit, and migration dual-event.
+make_direct_health_repo() {
+  local dir=$1 mode=$2
+  make_conformant_repo "$dir"
+  printf '#!/usr/bin/env bash\necho "{\"state\":\"green\"}"\n' > "$dir/scripts/main-ci-health.sh"
+  chmod +x "$dir/scripts/main-ci-health.sh"
+  case "$mode" in
+    legacy-no-env)
+      cat >> "$dir/.github/workflows/ci.yml" <<'YAML'
+  ci-health:
+    needs: [ci-required]
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+      - name: Health gate
+        run: ./scripts/main-ci-health.sh
+YAML
+      ;;
+    legacy-with-env)
+      cat >> "$dir/.github/workflows/ci.yml" <<'YAML'
+  ci-health:
+    needs: [ci-required]
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+      - name: Health gate
+        env:
+          MQ_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/main-ci-health.sh
+YAML
+      ;;
+    canonical-direct)
+      cat >> "$dir/.github/workflows/ci.yml" <<'YAML'
+  ci-health:
+    needs: [ci-required]
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - id: trusted-base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ (github.event_name == 'pull_request' && (github.event.repository.default_branch || 'invalid..missing-default-branch')) || 'invalid..unsupported-event' }}
+          fetch-depth: 1
+      - name: Health gate
+        env:
+          MQ_BASE_SHA: ${{ (github.event_name == 'pull_request' && (steps.trusted-base.outputs.commit || 'invalid..missing-checkout-commit')) || 'invalid..unsupported-event' }}
+        run: ./scripts/main-ci-health.sh
+YAML
+      ;;
+    dual-migration)
+      cat >> "$dir/.github/workflows/ci.yml" <<'YAML'
+  ci-health:
+    needs: [ci-required]
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - id: trusted-base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ (github.event_name == 'merge_group' && (github.event.merge_group.base_sha || 'invalid..missing-merge-group-base-sha')) || (github.event_name == 'pull_request' && (github.event.repository.default_branch || 'invalid..missing-default-branch')) || 'invalid..unsupported-event' }}
+          fetch-depth: 1
+      - name: Health gate
+        env:
+          MQ_BASE_SHA: ${{ (github.event_name == 'merge_group' && (github.event.merge_group.base_sha || 'invalid..missing-merge-group-base-sha')) || (github.event_name == 'pull_request' && (steps.trusted-base.outputs.commit || 'invalid..missing-checkout-commit')) || 'invalid..unsupported-event' }}
+        run: ./scripts/main-ci-health.sh
+YAML
+      ;;
+  esac
+  git -C "$dir" add -A
+  git -C "$dir" commit -qm "direct-health-$mode"
+}
+
+for dh_mode in legacy-no-env legacy-with-env canonical-direct dual-migration; do
+  dh_repo="$tmp/direct-health-$dh_mode"
+  make_direct_health_repo "$dh_repo" "$dh_mode"
+  run_audit "$dh_repo"; out="$audit_out"
+  test "$audit_rc" -eq 0 || fail "audit: direct-only ci-health ($dh_mode) must conform (rc=$audit_rc):
+$out"
+  actionlint "$dh_repo/.github/workflows/ci.yml" || fail "actionlint: direct-only ci-health ($dh_mode) must pass"
+done
+
+dh_bad_env="$tmp/direct-health-legacy-bad-env"
+make_direct_health_repo "$dh_bad_env" legacy-with-env
+yq -i '.jobs["ci-health"].steps[1].env.MQ_BASE_SHA = "HEAD"' "$dh_bad_env/.github/workflows/ci.yml"
+run_audit "$dh_bad_env"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: direct-only legacy ci-health with wrong MQ_BASE_SHA must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+dh_job_env="$tmp/direct-health-legacy-job-env"
+make_direct_health_repo "$dh_job_env" legacy-no-env
+yq -i '.jobs["ci-health"].env.MQ_BASE_SHA = "HEAD"' "$dh_job_env/.github/workflows/ci.yml"
+run_audit "$dh_job_env"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: direct-only legacy ci-health with bogus job-level MQ_BASE_SHA must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+dh_canon_nomq="$tmp/direct-health-canon-no-mq"
+make_direct_health_repo "$dh_canon_nomq" canonical-direct
+yq -i 'del(.jobs["ci-health"].steps[1].env.MQ_BASE_SHA)' "$dh_canon_nomq/.github/workflows/ci.yml"
+run_audit "$dh_canon_nomq"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: direct-only default-branch ci-health without paired MQ_BASE_SHA must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
 
 # --- task ci end to end (only when `task` is installed)
 
