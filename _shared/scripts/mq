@@ -278,10 +278,23 @@ now() {
   printf '%s\n' "$v"
 }
 
-mq_lock_mkdir() { # <dir> — exclusive directory creation (prefer GNU mkdir on Ubuntu 26.04 uutils hosts)
-  local lock_mkdir=mkdir
-  if command -v gnumkdir >/dev/null 2>&1; then lock_mkdir=gnumkdir; fi
-  "$lock_mkdir" "$1" 2>/dev/null
+mq_lock_mkdir() { # <dir> — exclusive directory creation (prefer GNU mkdir; O_CREAT|O_EXCL guard fallback)
+  if command -v gnumkdir >/dev/null 2>&1; then
+    gnumkdir "$1" 2>/dev/null
+    return $?
+  fi
+  # When gnumkdir is absent, guard against Ubuntu 26.04 uutils mkdir false-success races
+  # (uutils/coreutils#13970) using Bash's kernel O_CREAT|O_EXCL noclobber file creation.
+  (set -C; printf '%s\n' "$$" >"${1}.excl") 2>/dev/null || return 1
+  if [ -e "$1" ] || ! mkdir "$1" 2>/dev/null || [ ! -d "$1" ]; then
+    rm -f "${1}.excl" 2>/dev/null || true
+    return 1
+  fi
+}
+
+mq_lock_rmdir() { # <dir> — release a directory lock created by mq_lock_mkdir
+  rmdir "$1" 2>/dev/null || true
+  rm -f "${1}.excl" 2>/dev/null || true
 }
 
 mq_sleep() { # <seconds>
@@ -297,10 +310,10 @@ mq_sleep() { # <seconds>
     [ "$tries" -lt 3000 ] || die 2 "fake clock lock $MQ_CLOCK_FILE.lock held for 30 s"
     sleep 0.01
   done
-  t=$(now) || { rmdir "$MQ_CLOCK_FILE.lock"; exit 2; }
+  t=$(now) || { mq_lock_rmdir "$MQ_CLOCK_FILE.lock"; exit 2; }
   printf '%s\n' "$((t + s))" >"$MQ_CLOCK_FILE.tmp"
   mv "$MQ_CLOCK_FILE.tmp" "$MQ_CLOCK_FILE"
-  rmdir "$MQ_CLOCK_FILE.lock"
+  mq_lock_rmdir "$MQ_CLOCK_FILE.lock"
   if [ -n "${MQ_TEST_CALLS:-}" ]; then printf 'sleep %s\n' "$s" >>"$MQ_TEST_CALLS"; fi
 }
 
@@ -1240,10 +1253,10 @@ mq_watch_lock_release() {
       i=$((i + 1))
     done
     if [ -f "$_MQ_LOCK_DIR/pid" ] && [ "$(cat "$_MQ_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
-      rm -rf "$_MQ_LOCK_DIR" 2>/dev/null || true
+      rm -rf "$_MQ_LOCK_DIR" "${_MQ_LOCK_DIR}.excl" 2>/dev/null || true
     fi
     if [ "$got_mtx" -eq 1 ]; then
-      rmdir "$mtx" 2>/dev/null || true
+      mq_lock_rmdir "$mtx"
     fi
     _MQ_LOCK_OWNED=0
   fi
@@ -1272,7 +1285,7 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
     printf '%s\n' "$$" >"$lock_dir/pid"
     _MQ_LOCK_DIR=$lock_dir
     _MQ_LOCK_OWNED=1
-    rmdir "$mtx" 2>/dev/null || true
+    mq_lock_rmdir "$mtx"
     trap mq_watch_lock_release EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -1281,8 +1294,8 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
 
   existing_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
   if [[ $existing_pid =~ ^[0-9]+$ ]] && mq_pid_confirmed_dead "$existing_pid"; then
-    rm -rf "$lock_dir" 2>/dev/null || {
-      rmdir "$mtx" 2>/dev/null || true
+    rm -rf "$lock_dir" "${lock_dir}.excl" 2>/dev/null || {
+      mq_lock_rmdir "$mtx"
       printf 'mq: wait: failed to clear stale watcher lock %s\n' "$lock_dir" >&2
       exit 20
     }
@@ -1290,18 +1303,18 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
       printf '%s\n' "$$" >"$lock_dir/pid"
       _MQ_LOCK_DIR=$lock_dir
       _MQ_LOCK_OWNED=1
-      rmdir "$mtx" 2>/dev/null || true
+      mq_lock_rmdir "$mtx"
       trap mq_watch_lock_release EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
       return 0
     fi
-    rmdir "$mtx" 2>/dev/null || true
+    mq_lock_rmdir "$mtx"
     printf 'mq: wait: could not recreate watcher lock %s\n' "$lock_dir" >&2
     exit 20
   fi
 
-  rmdir "$mtx" 2>/dev/null || true
+  mq_lock_rmdir "$mtx"
   if [[ $existing_pid =~ ^[0-9]+$ ]]; then
     printf 'mq: wait: another watcher (pid %s) is already active or liveness is uncertain for %s#%s@%s\n' "$existing_pid" "$1" "$2" "$3" >&2
   else

@@ -4,13 +4,25 @@
 # Harness synchronization in the concurrent-reader checks uses real sleeps.
 # shellcheck disable=SC2016 # snippets and jq scripts are single-quoted on purpose
 set -euo pipefail
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset MQ_SLEEP MQ_TEST_NOW MQ_TEST_STATE MQ_TEST_CALLS MQ_TEST_SCENARIO GH_TOKEN GITHUB_TOKEN GH_HOST GH_REPO
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 mq="$here/mq"
 fake_gh="$here/testdata/mq/fake-gh"
 
 t=$(mktemp -d "${TMPDIR:-/tmp}/test-mq.XXXXXX")
-trap 'rm -rf "$t"' EXIT
+completed=0
+cleanup() {
+  local cleanup_rc=$?
+  rm -rf "$t"
+  if [ "$cleanup_rc" -eq 0 ] && [ "$completed" -ne 1 ]; then
+    printf 'FAIL test-mq.sh exited prematurely before final verdict\n' >&2
+    cleanup_rc=1
+  fi
+  exit "$cleanup_rc"
+}
+trap cleanup EXIT
 
 pass=0
 fail=0
@@ -39,6 +51,13 @@ make_sandbox() { # <name> -> sets SB_DIR, SB_BIN, SB_HOME, SB_STATE, SB_CALLS
 exec "$BASH" "$fake_gh" "\$@"
 EOF
   chmod +x "$SB_BIN/gh"
+}
+
+check_unconsumed() { # <out-var> <rc-var> <state> <scen> <calls>
+  local _cu_out='' _cu_rc=0
+  _cu_out=$(MQ_TEST_STATE="$3" MQ_TEST_SCENARIO="$4" MQ_TEST_CALLS="$5" "$BASH" "$fake_gh" __mq_unconsumed 2>&1) || _cu_rc=$?
+  printf -v "$1" '%s' "$_cu_out"
+  printf -v "$2" '%s' "$_cu_rc"
 }
 
 run_mq() { # [-C dir] [-d scen_dir] [-e stderr_re] [-E K=V] <name> <want_rc> <stdout_re> -- <args...>
@@ -93,9 +112,11 @@ run_mq() { # [-C dir] [-d scen_dir] [-e stderr_re] [-E K=V] <name> <want_rc> <st
   if [ -s "$SB_STATE/errors" ]; then
     errs="${errs:+$errs; }fake-gh errors: $(tr '\n' ' ' <"$SB_STATE/errors")"
   fi
-  local unconsumed=''
-  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$scen" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
-  if [ -n "$unconsumed" ]; then
+  local unconsumed='' unconsumed_rc=0
+  check_unconsumed unconsumed unconsumed_rc "$SB_STATE" "$scen" "$SB_CALLS"
+  if [ "$unconsumed_rc" -ne 0 ]; then
+    errs="${errs:+$errs; }fake-gh __mq_unconsumed failed (exit $unconsumed_rc): $(printf '%s' "$unconsumed" | tr '\n' ' ')"
+  elif [ -n "$unconsumed" ]; then
     errs="${errs:+$errs; }$(printf '%s' "$unconsumed" | tr '\n' ' ')"
   fi
 
@@ -1015,18 +1036,41 @@ printf '999999\n' >"$race_lock/pid"
 r_pids=()
 for idx in 1 2 3; do
   (
+    c_rc=0
     PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
       MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_HOLD_AT=wait-locked \
       MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir wait_three_starters_stale_lock)" MQ_TEST_CALLS="$SB_CALLS" \
-      "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r
+      "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r || c_rc=$?
+    printf '%s\n' "$c_rc" >"$SB_DIR/r$idx.done"
+    exit "$c_rc"
   ) >"$SB_DIR/r$idx.out" 2>"$SB_DIR/r$idx.err" &
   r_pids+=("$!")
 done
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [ -f "$SB_STATE/held-wait-locked" ] && break
+winner_held=0
+for ((poll=0; poll<200; poll++)); do
+  if [ -f "$SB_STATE/held-wait-locked" ]; then
+    winner_held=1
+    break
+  fi
   sleep 0.05
 done
-sleep 0.1
+contenders_refused=0
+if [ "$winner_held" -eq 1 ]; then
+  for ((poll=0; poll<200; poll++)); do
+    ref_done=0
+    for idx in 1 2 3; do
+      if [ -f "$SB_DIR/r$idx.done" ] && [ "$(cat "$SB_DIR/r$idx.done")" = 20 ] \
+        && grep -Eq 'already active or liveness is uncertain|watcher lock mutex .* busy' "$SB_DIR/r$idx.err"; then
+        ref_done=$((ref_done + 1))
+      fi
+    done
+    if [ "$ref_done" -eq 2 ]; then
+      contenders_refused=1
+      break
+    fi
+    sleep 0.05
+  done
+fi
 : >"$SB_STATE/release-wait-locked"
 win_11=0 ref_20=0 other_rc=0
 for p in "${r_pids[@]}"; do
@@ -1038,10 +1082,10 @@ for p in "${r_pids[@]}"; do
     *) other_rc=$((other_rc + 1)) ;;
   esac
 done
-if [ "$win_11" -eq 1 ] && [ "$ref_20" -eq 2 ] && [ "$other_rc" -eq 0 ]; then
+if [ "$winner_held" -eq 1 ] && [ "$contenders_refused" -eq 1 ] && [ "$win_11" -eq 1 ] && [ "$ref_20" -eq 2 ] && [ "$other_rc" -eq 0 ]; then
   ok wait_three_starters_stale_lock_one_winner
 else
-  not_ok wait_three_starters_stale_lock_one_winner "win_11=$win_11 ref_20=$ref_20 other_rc=$other_rc"
+  not_ok wait_three_starters_stale_lock_one_winner "winner_held=$winner_held contenders_refused=$contenders_refused win_11=$win_11 ref_20=$ref_20 other_rc=$other_rc"
 fi
 assert_calls wait_three_starters_stale_lock '^gh api repos/o/r$' 1
 
@@ -1672,8 +1716,11 @@ run_sourced_mq() { # <name> <scen_dir> <snippet>
 
 # 10a. Concurrent fake-gh consumption (PR #101): 5 groups of 4 overlapping readers consume 20 answers.
 if run_sourced_mq fake_gh_concurrent_consumption "$readers_dir" '. "$MQ_TEST_SCENARIO/readers.sh" normal'; then
-  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$readers_dir" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
-  if [ "$(cat "$SB_DIR/out")" = 20 ] && [ ! -s "$SB_STATE/errors" ] && [ -z "$unconsumed" ]; then
+  unconsumed='' unconsumed_rc=0
+  check_unconsumed unconsumed unconsumed_rc "$SB_STATE" "$readers_dir" "$SB_CALLS"
+  if [ "$unconsumed_rc" -ne 0 ]; then
+    not_ok fake_gh_concurrent_consumption "fake-gh __mq_unconsumed failed (exit $unconsumed_rc): $unconsumed"
+  elif [ "$(cat "$SB_DIR/out")" = 20 ] && [ ! -s "$SB_STATE/errors" ] && [ -z "$unconsumed" ]; then
     ok fake_gh_concurrent_consumption
   else
     not_ok fake_gh_concurrent_consumption "out=$(cat "$SB_DIR/out") errors=$(cat "$SB_STATE/errors" 2>/dev/null || true) unconsumed=$unconsumed"
@@ -1685,14 +1732,16 @@ assert_calls fake_gh_concurrent_consumption '^gh api repos/o/r/pulls/1$' 20
 
 # 10b. Injected reader failure diagnostics (PR #101): require the injected failure alone.
 expect_reader_failure() { # <mode> <stderr_re>
-  local mode=$1 re=$2 name="fake_gh_reader_$1" rc=0 unconsumed=''
+  local mode=$1 re=$2 name="fake_gh_reader_$1" rc=0 unconsumed='' unconsumed_rc=0
   run_sourced_mq "$name" "$readers_dir" ". \"\$MQ_TEST_SCENARIO/readers.sh\" $mode" || rc=$?
-  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$readers_dir" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
+  check_unconsumed unconsumed unconsumed_rc "$SB_STATE" "$readers_dir" "$SB_CALLS"
   if [ "$rc" -eq 0 ]; then
     not_ok "$name: expected nonzero exit"
+  elif [ "$unconsumed_rc" -ne 0 ]; then
+    not_ok "$name: fake-gh __mq_unconsumed failed (exit $unconsumed_rc)" "$unconsumed"
   elif ! grep -Eq -- "$re" "$SB_DIR/err"; then
     not_ok "$name: stderr lacks /$re/" "$(tr '\n' ' ' <"$SB_DIR/err")"
-  elif [ "$(cat "$SB_DIR/out")" != 19 ] || [ -s "$SB_STATE/errors" ] || grep -Eq 'overlap unconfirmed|fake gh: cannot list unconsumed lines' "$SB_DIR/err"; then
+  elif [ "$(cat "$SB_DIR/out")" != 19 ] || [ -s "$SB_STATE/errors" ] || grep -Eq 'overlap unconfirmed' "$SB_DIR/err"; then
     not_ok "$name: expected only the injected failure" "out=$(cat "$SB_DIR/out") err=$(tr '\n' ' ' <"$SB_DIR/err")"
   elif [ "$mode" = startup ]; then
     if grep -Eq 'unconsumed: line 1: .* \(1 left\)$' <<<"$unconsumed"; then
@@ -1715,8 +1764,11 @@ sc_init fake_gh_rejects_excess_repeat
 sc_file fake_gh_rejects_excess_repeat pr-a.json '{"number":1,"title":"a"}'
 sc_call fake_gh_rejects_excess_repeat 'api repos/o/r/pulls/1' 'pr-a.json*3'
 if run_sourced_mq fake_gh_rejects_excess_repeat "$(sc_dir fake_gh_rejects_excess_repeat)" 'r=; for i in 1 2 3 4; do gh_call x api repos/o/r/pulls/1; r="$r $MQ_ERR"; done; echo $r'; then
-  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir fake_gh_rejects_excess_repeat)" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
-  if [ "$(cat "$SB_DIR/out")" = 'ok ok ok transport' ] && grep -Eq 'unexpected call: api repos/o/r/pulls/1$' "$SB_STATE/errors" && [ -z "$unconsumed" ]; then
+  unconsumed='' unconsumed_rc=0
+  check_unconsumed unconsumed unconsumed_rc "$SB_STATE" "$(sc_dir fake_gh_rejects_excess_repeat)" "$SB_CALLS"
+  if [ "$unconsumed_rc" -ne 0 ]; then
+    not_ok fake_gh_rejects_excess_repeat "fake-gh __mq_unconsumed failed (exit $unconsumed_rc): $unconsumed"
+  elif [ "$(cat "$SB_DIR/out")" = 'ok ok ok transport' ] && grep -Eq 'unexpected call: api repos/o/r/pulls/1$' "$SB_STATE/errors" && [ -z "$unconsumed" ]; then
     ok fake_gh_rejects_excess_repeat
   else
     not_ok fake_gh_rejects_excess_repeat "out=$(cat "$SB_DIR/out") err=$(cat "$SB_STATE/errors" 2>/dev/null || true) unconsumed=$unconsumed"
@@ -1725,7 +1777,7 @@ else
   not_ok fake_gh_rejects_excess_repeat "snippet failed"
 fi
 
-# 10d. mq_lock_mkdir prefers gnumkdir when present on PATH (Ubuntu 26.04 uutils mkdir safety).
+# 10d. mq_lock_mkdir prefers gnumkdir across all 5 exclusive lock sites (acquire/release mtx, fresh lock, stale reclaim, clock lock).
 make_sandbox wait_prefers_gnumkdir_shim
 shim_bin="$SB_BIN"
 real_mkdir=$(command -v mkdir)
@@ -1737,14 +1789,36 @@ exec "$real_mkdir" "\$@"
 EOF
 chmod +x "$shim_bin/gnumkdir"
 run_mq -d "$(sc_dir wait_merged_ahead_another_pr_landed)" -E "PATH=$shim_bin:$PATH" wait_prefers_gnumkdir 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
-if grep -Eq '\.lock\.mtx$' "$gnumkdir_log" && grep -Eq '\.lock$' "$gnumkdir_log"; then
+mtx_hits=$(grep -Ec '\.lock\.mtx$' "$gnumkdir_log" || true)
+lock_hits=$(grep -Ec '\.lock$' "$gnumkdir_log" || true)
+if [ "$mtx_hits" -eq 2 ] && [ "$lock_hits" -eq 1 ]; then
   ok wait_prefers_gnumkdir_invoked
 else
-  not_ok wait_prefers_gnumkdir_invoked "log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
+  not_ok wait_prefers_gnumkdir_invoked "mtx_hits=$mtx_hits lock_hits=$lock_hits log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
 fi
+: >"$gnumkdir_log"
+make_sandbox wait_reclaim_prefers_gnumkdir
+reclaim_lock="$SB_HOME/.local/state/mq-watch/$repo_hash/pr-7-$SHA_HEAD.lock"
+mkdir -p "$reclaim_lock"
+printf '999999\n' >"$reclaim_lock/pid"
+rc=0
+(
+  PATH="$shim_bin:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
+    MQ_SLEEP=fake MQ_TEST_NOW=1796083200 \
+    MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir wait_merged_ahead_another_pr_landed)" MQ_TEST_CALLS="$SB_CALLS" \
+    "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r
+) >"$SB_DIR/out" 2>"$SB_DIR/err" || rc=$?
+rmtx_hits=$(grep -Ec '\.lock\.mtx$' "$gnumkdir_log" || true)
+rlock_hits=$(grep -Ec '\.lock$' "$gnumkdir_log" || true)
+if [ "$rc" -eq 0 ] && [ "$rmtx_hits" -eq 2 ] && [ "$rlock_hits" -eq 2 ]; then
+  ok wait_reclaim_prefers_gnumkdir_invoked
+else
+  not_ok wait_reclaim_prefers_gnumkdir_invoked "rc=$rc mtx_hits=$rmtx_hits lock_hits=$rlock_hits log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
+fi
+: >"$gnumkdir_log"
 sc_init sleep_prefers_gnumkdir
 if run_sourced_mq sleep_prefers_gnumkdir "$(sc_dir sleep_prefers_gnumkdir)" "PATH=\"$shim_bin:\$PATH\"; mq_sleep 60"; then
-  if grep -Eq 'clock\.lock$' "$gnumkdir_log"; then
+  if [ "$(grep -Ec 'clock\.lock$' "$gnumkdir_log" || true)" -eq 1 ]; then
     ok sleep_prefers_gnumkdir_invoked
   else
     not_ok sleep_prefers_gnumkdir_invoked "log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
@@ -1753,5 +1827,80 @@ else
   not_ok sleep_prefers_gnumkdir_invoked "mq_sleep failed"
 fi
 
+# 10e. C-007: Without gnumkdir, even a non-exclusive uutils-style mkdir shim cannot grant two simultaneous watchers.
+make_sandbox wait_uutils_mkdir_fallback
+uutils_bin="$SB_DIR/uutils-bin"
+mkdir -p "$uutils_bin"
+for tool in env bash jq git awk grep sed tr cat rm rmdir mv mktemp cut date shasum sha256sum sleep kill ps; do
+  p=$(command -v "$tool" || true)
+  [ -n "$p" ] && ln -sf "$p" "$uutils_bin/$tool"
+done
+ln -sf "$SB_BIN/gh" "$uutils_bin/gh"
+cat >"$uutils_bin/mkdir" <<EOF
+#!/usr/bin/env bash
+# Reproduce uutils/coreutils#13970: concurrent non-exclusive mkdir returns 0 even if directory already exists.
+if [ "\${1:-}" = -p ]; then exec "$real_mkdir" "\$@"; fi
+"$real_mkdir" -p "\$@"
+exit 0
+EOF
+chmod +x "$uutils_bin/mkdir"
+sc_init wait_uutils_mkdir_fallback
+sc_file wait_uutils_mkdir_fallback repo.json '{"default_branch":"main"}'
+sc_file wait_uutils_mkdir_fallback pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
+sc_call wait_uutils_mkdir_fallback 'api repos/o/r' repo.json
+sc_call wait_uutils_mkdir_fallback 'api graphql *mergeQueueEntry*number=7' pr-closed.json
+u_pids=()
+for idx in 1 2; do
+  (
+    c_rc=0
+    PATH="$uutils_bin" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
+      MQ_SLEEP=fake MQ_TEST_NOW=1796083200 MQ_TEST_HOLD_AT=wait-locked \
+      MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir wait_uutils_mkdir_fallback)" MQ_TEST_CALLS="$SB_CALLS" \
+      "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r || c_rc=$?
+    printf '%s\n' "$c_rc" >"$SB_DIR/u$idx.done"
+    exit "$c_rc"
+  ) >"$SB_DIR/u$idx.out" 2>"$SB_DIR/u$idx.err" &
+  u_pids+=("$!")
+done
+u_held=0
+for ((poll=0; poll<200; poll++)); do
+  if [ -f "$SB_STATE/held-wait-locked" ]; then
+    u_held=1
+    break
+  fi
+  sleep 0.05
+done
+u_refused=0
+if [ "$u_held" -eq 1 ]; then
+  for ((poll=0; poll<200; poll++)); do
+    for idx in 1 2; do
+      if [ -f "$SB_DIR/u$idx.done" ] && [ "$(cat "$SB_DIR/u$idx.done")" = 20 ] \
+        && grep -Eq 'already active or liveness is uncertain|watcher lock mutex .* busy' "$SB_DIR/u$idx.err"; then
+        u_refused=1
+        break 2
+      fi
+    done
+    sleep 0.05
+  done
+fi
+: >"$SB_STATE/release-wait-locked"
+u_win=0 u_ref=0 u_other=0
+for p in "${u_pids[@]}"; do
+  rc=0
+  wait "$p" || rc=$?
+  case $rc in
+    11) u_win=$((u_win + 1)) ;;
+    20) u_ref=$((u_ref + 1)) ;;
+    *) u_other=$((u_other + 1)) ;;
+  esac
+done
+if [ "$u_held" -eq 1 ] && [ "$u_refused" -eq 1 ] && [ "$u_win" -eq 1 ] && [ "$u_ref" -eq 1 ] && [ "$u_other" -eq 0 ]; then
+  ok wait_uutils_mkdir_fallback_single_owner
+else
+  not_ok wait_uutils_mkdir_fallback_single_owner "held=$u_held refused=$u_refused win=$u_win ref=$u_ref other=$u_other"
+fi
+assert_calls wait_uutils_mkdir_fallback '^gh api repos/o/r$' 1
+
+completed=1
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
