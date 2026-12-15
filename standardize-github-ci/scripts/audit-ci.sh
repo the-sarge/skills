@@ -239,82 +239,95 @@ else
     if test "$job" = ci-health; then
       # ci-health checks out trusted base code unconditionally (non-masked, case-insensitive
       # checkout inputs) into workspace root BEFORE running the health step, and validates
-      # checkout step ID, trusted ref, and step-level MQ_BASE_SHA binding together.
+      # checkout step ID (case-insensitively unique), trusted ref, and MQ_BASE_SHA binding
+      # together (failing closed on dynamic non-object env or case-variant mq_base_sha).
       # Under merge_group: merge_group strictly binds github.event.merge_group.base_sha with a
       # git-illegal sentinel (never falling back to pull_request or empty ref/candidate code),
       # while pull_request resolves github.event.repository.default_branch once via checkout
       # outputs.commit and passes that exact immutable SHA as MQ_BASE_SHA.
-      if test "$has_merge_group" -eq 1; then
-        printf '%s' "$wf" | jq -e --arg job "$job" '
-          (.jobs[$job].steps? // []) as $steps
-          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? // "") | type=="string") and (($steps[.].uses? // "") | startswith("actions/checkout@")))] as $co_idx
-          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
-          | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
+      if ! printf '%s' "$wf" | jq -e --arg job "$job" --argjson has_mg "$has_merge_group" '
+        def env_is_valid($e): $e == null or ($e | type == "object");
+        def mq_base_entries($e):
+          if $e == null then []
+          elif ($e | type) == "object" then [$e | to_entries[] | select((.key | ascii_downcase) == "mq_base_sha")]
+          else ["non-object"] end;
+        def dual_ref_ok($r):
+          ($r | type == "string")
+          and ($r | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027merge_group\u0027\\s*&&\\s*\\(\\s*github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-merge-group-base-sha\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*github\\.event\\.repository\\.default_branch\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-default-branch\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"));
+        def dual_base_ok($v; $cid):
+          ($v | type == "string")
+          and ($v | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027merge_group\u0027\\s*&&\\s*\\(\\s*github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-merge-group-base-sha\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*steps\\." + $cid + "\\.outputs\\.commit\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-checkout-commit\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"));
+        def direct_ref_ok($r):
+          ($r | type == "string")
+          and ($r | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*github\\.event\\.repository\\.default_branch\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-default-branch\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"));
+        def direct_base_ok($v; $cid):
+          ($v | type == "string")
+          and ($v | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*steps\\." + $cid + "\\.outputs\\.commit\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-checkout-commit\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"));
+        def legacy_pr_sha($v):
+          ($v | type == "string")
+          and ($v | test("^\\s*\\$\\{\\{\\s*github\\.event\\.pull_request\\.base\\.sha\\s*\\}\\}\\s*$"));
+        def exact_step_mq_base($e):
+          env_is_valid($e)
+          and (mq_base_entries($e) as $m | ($m | length) == 1 and $m[0].key == "MQ_BASE_SHA");
+        (.jobs[$job].steps? // []) as $steps
+        | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? // "") | type=="string") and (($steps[.].uses? // "") | startswith("actions/checkout@")))] as $co_idx
+        | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
+        | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
+        and (
+          $steps[$co_idx[0]] as $co
+          | $steps[$run_idx[0]] as $run
+          | (($co.id? // "") | if type=="string" then . else "" end) as $cid
+          | ($cid | ascii_downcase) as $cid_lc
+          | (($co.with? // {}) | if type=="object" then with_entries(.key |= ascii_downcase) else {} end) as $w
+          | ($run.env? // null) as $step_env
+          | (.jobs[$job].env? // null) as $job_env
+          | (.env? // null) as $wf_env
+          | (($co | has("if")) | not)
+          and ((($co | has("continue-on-error")) | not) or ($co["continue-on-error"] == false))
+          and ((($w | has("path")) | not) or ($w.path == "") or ($w.path == "."))
+          and (($w | has("repository")) | not)
+          and (($w["fetch-depth"] // 1) | (. == 0 or . == 1))
+          and ((($run["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
           and (
-            $steps[$co_idx[0]] as $co
-            | $steps[$run_idx[0]] as $run
-            | (($co.id? // "") | if type=="string" then . else "" end) as $cid
-            | (($co.with? // {}) | if type=="object" then with_entries(.key |= ascii_downcase) else {} end) as $w
-            | (($run.env? // {}) | if type=="object" then . else {} end) as $renv
-            | ($cid | test("^[A-Za-z_][A-Za-z0-9_-]*$"))
-            and ([$steps[] | select(type=="object" and (.id? // "") == $cid)] | length == 1)
-            and (($co | has("if")) | not)
-            and ((($co | has("continue-on-error")) | not) or ($co["continue-on-error"] == false))
-            and ((($w | has("path")) | not) or ($w.path == "") or ($w.path == "."))
-            and (($w | has("repository")) | not)
-            and (($w.ref // "") | type=="string")
-            and ($w.ref | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027merge_group\u0027\\s*&&\\s*\\(\\s*github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-merge-group-base-sha\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*github\\.event\\.repository\\.default_branch\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-default-branch\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"))
-            and (($renv.MQ_BASE_SHA // "") | type=="string")
-            and ($renv.MQ_BASE_SHA | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027merge_group\u0027\\s*&&\\s*\\(\\s*github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-merge-group-base-sha\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*steps\\." + $cid + "\\.outputs\\.commit\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-checkout-commit\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"))
-            and (($w["fetch-depth"] // 1) | (. == 0 or . == 1))
-            and ((($run["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
-          )' >/dev/null 2>&1 \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must unconditionally check out this repository (non-masked, fetch-depth 1 or 0, workspace root) with a unique step id and fail-closed event-branched ref (merge_group -> github.event.merge_group.base_sha, pull_request -> github.event.repository.default_branch) paired with step env MQ_BASE_SHA binding merge_group.base_sha and steps.<id>.outputs.commit"
-      else
-        printf '%s' "$wf" | jq -e --arg job "$job" '
-          (.jobs[$job].steps? // []) as $steps
-          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and (($steps[.].uses? // "") | type=="string") and (($steps[.].uses? // "") | startswith("actions/checkout@")))] as $co_idx
-          | [range(0; ($steps | length)) | select(($steps[.] | type=="object") and ($steps[.] | has("run")))] as $run_idx
-          | ($co_idx | length) == 1 and ($run_idx | length) == 1 and ($co_idx[0] < $run_idx[0])
-          and (
-            $steps[$co_idx[0]] as $co
-            | $steps[$run_idx[0]] as $run
-            | (($co.id? // "") | if type=="string" then . else "" end) as $cid
-            | (($co.with? // {}) | if type=="object" then with_entries(.key |= ascii_downcase) else {} end) as $w
-            | (($run.env? // {}) | if type=="object" then . else {} end) as $renv
-            | (($co | has("if")) | not)
-            and ((($co | has("continue-on-error")) | not) or ($co["continue-on-error"] == false))
-            and ((($w | has("path")) | not) or ($w.path == "") or ($w.path == "."))
-            and (($w | has("repository")) | not)
-            and (($w.ref // "") | type=="string")
-            and (($w["fetch-depth"] // 1) | (. == 0 or . == 1))
-            and ((($run["working-directory"] // .jobs[$job].defaults.run["working-directory"] // .defaults.run["working-directory"] // "") | (. == "" or . == ".")))
-            and (
+            if $has_mg == 1 then
+              ($cid | test("^[A-Za-z_][A-Za-z0-9_-]*$"))
+              and ([$steps[] | select(type=="object" and ((.id? | if type=="string" then ascii_downcase else "" end) == $cid_lc))] | length == 1)
+              and dual_ref_ok($w.ref // "")
+              and exact_step_mq_base($step_env)
+              and dual_base_ok($step_env.MQ_BASE_SHA; $cid)
+            else
               (
                 ($cid | test("^[A-Za-z_][A-Za-z0-9_-]*$"))
-                and ([$steps[] | select(type=="object" and (.id? // "") == $cid)] | length == 1)
-                and (($renv.MQ_BASE_SHA // "") | type=="string")
+                and ([$steps[] | select(type=="object" and ((.id? | if type=="string" then ascii_downcase else "" end) == $cid_lc))] | length == 1)
+                and exact_step_mq_base($step_env)
                 and (
-                  (
-                    ($w.ref | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*github\\.event\\.repository\\.default_branch\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-default-branch\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"))
-                    and ($renv.MQ_BASE_SHA | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*steps\\." + $cid + "\\.outputs\\.commit\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-checkout-commit\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"))
-                  )
-                  or (
-                    ($w.ref | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027merge_group\u0027\\s*&&\\s*\\(\\s*github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-merge-group-base-sha\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*github\\.event\\.repository\\.default_branch\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-default-branch\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"))
-                    and ($renv.MQ_BASE_SHA | test("^\\s*\\$\\{\\{\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027merge_group\u0027\\s*&&\\s*\\(\\s*github\\.event\\.merge_group\\.base_sha\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-merge-group-base-sha\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\\(\\s*github\\.event_name\\s*==\\s*\u0027pull_request\u0027\\s*&&\\s*\\(\\s*steps\\." + $cid + "\\.outputs\\.commit\\s*\\|\\|\\s*\u0027invalid\\.\\.missing-checkout-commit\u0027\\s*\\)\\s*\\)\\s*\\|\\|\\s*\u0027invalid\\.\\.unsupported-event\u0027\\s*\\}\\}\\s*$"))
-                  )
+                  (direct_ref_ok($w.ref // "") and direct_base_ok($step_env.MQ_BASE_SHA; $cid))
+                  or (dual_ref_ok($w.ref // "") and dual_base_ok($step_env.MQ_BASE_SHA; $cid))
                 )
               )
               or (
-                ($w.ref | test("^\\s*\\$\\{\\{\\s*github\\.event\\.pull_request\\.base\\.sha\\s*\\}\\}\\s*$"))
-                and (
-                  ((($renv | has("MQ_BASE_SHA")) | not) and (((.jobs[$job].env? // {}) | has("MQ_BASE_SHA")) | not) and (((.env? // {}) | has("MQ_BASE_SHA")) | not))
-                  or (($renv.MQ_BASE_SHA | type=="string") and ($renv.MQ_BASE_SHA | test("^\\s*\\$\\{\\{\\s*github\\.event\\.pull_request\\.base\\.sha\\s*\\}\\}\\s*$")))
-                )
+                legacy_pr_sha($w.ref // "")
+                and env_is_valid($step_env) and env_is_valid($job_env) and env_is_valid($wf_env)
+                and (mq_base_entries($step_env) as $sm | mq_base_entries($job_env) as $jm | mq_base_entries($wf_env) as $wm
+                  | ($sm | length) <= 1 and ($jm | length) <= 1 and ($wm | length) <= 1
+                  and (
+                    (($sm | length) == 0 and ($jm | length) == 0 and ($wm | length) == 0)
+                    or (
+                      (if ($sm | length) == 1 then $sm[0]
+                       elif ($jm | length) == 1 then $jm[0]
+                       else $wm[0] end) as $eff
+                      | $eff.key == "MQ_BASE_SHA" and legacy_pr_sha($eff.value)
+                    )
+                  ))
               )
-            )
-          )' >/dev/null 2>&1 \
-          || deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must unconditionally check out this repository (non-masked, fetch-depth 1 or 0, workspace root) using either the fail-closed default-branch checkout (with unique step id and paired MQ_BASE_SHA referencing steps.<id>.outputs.commit) or legacy \${{ github.event.pull_request.base.sha }} before the health run step"
+            end
+          )
+        )' >/dev/null 2>&1; then
+        if test "$has_merge_group" -eq 1; then
+          deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health with merge_group must unconditionally check out this repository (non-masked, fetch-depth 1 or 0, workspace root) with a case-insensitively unique step id and fail-closed event-branched ref (merge_group -> github.event.merge_group.base_sha, pull_request -> github.event.repository.default_branch) paired with step env MQ_BASE_SHA binding merge_group.base_sha and steps.<id>.outputs.commit"
+        else
+          deviate CI-HEALTH-CHECKOUT "ci.yml: job ci-health must unconditionally check out this repository (non-masked, fetch-depth 1 or 0, workspace root) using either the fail-closed default-branch checkout (with a case-insensitively unique step id and paired step env MQ_BASE_SHA referencing steps.<id>.outputs.commit) or legacy \${{ github.event.pull_request.base.sha }} (with effective MQ_BASE_SHA omitted or set to \${{ github.event.pull_request.base.sha }}) before the health run step"
+        fi
       fi
       printf '%s' "$wf" | jq -e --arg job "$job" '
         (.jobs[$job].steps? // []) as $steps

@@ -1370,13 +1370,22 @@ if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; th
 $out"
 fi
 
-# Reject unguarded merge_group.base_sha || repository.default_branch fallback (missing merge_group.base_sha would fall back to PR behavior).
-mq_h_unguarded_fb="$tmp/mq-health-unguarded-fallback"
-make_mq_repo "$mq_h_unguarded_fb" 1
-yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.event.merge_group.base_sha || github.event.repository.default_branch }}" | .jobs["ci-health"].steps[1].env.MQ_BASE_SHA = "${{ github.event.merge_group.base_sha || steps.trusted-base.outputs.commit }}"' "$mq_h_unguarded_fb/.github/workflows/ci.yml"
-run_audit "$mq_h_unguarded_fb"; out="$audit_out"
+# Reject unguarded merge_group.base_sha || repository.default_branch fallback independently on ref and MQ_BASE_SHA.
+mq_h_unguarded_ref="$tmp/mq-health-unguarded-ref"
+make_mq_repo "$mq_h_unguarded_ref" 1
+yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.event.merge_group.base_sha || github.event.repository.default_branch }}"' "$mq_h_unguarded_ref/.github/workflows/ci.yml"
+run_audit "$mq_h_unguarded_ref"; out="$audit_out"
 if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
-  fail "audit: unguarded merge_group.base_sha || repository.default_branch fallback must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+  fail "audit: unguarded merge_group.base_sha || repository.default_branch checkout ref must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_unguarded_env="$tmp/mq-health-unguarded-env"
+make_mq_repo "$mq_h_unguarded_env" 1
+yq -i '.jobs["ci-health"].steps[1].env.MQ_BASE_SHA = "${{ github.event.merge_group.base_sha || steps.trusted-base.outputs.commit }}"' "$mq_h_unguarded_env/.github/workflows/ci.yml"
+run_audit "$mq_h_unguarded_env"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: unguarded merge_group.base_sha || steps.trusted-base.outputs.commit MQ_BASE_SHA must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
 $out"
 fi
 
@@ -1396,6 +1405,24 @@ yq -i '.jobs["ci-health"].steps[1].id = "trusted-base"' "$mq_h_dupid/.github/wor
 run_audit "$mq_h_dupid"; out="$audit_out"
 if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
   fail "audit: ci-health duplicate checkout step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_dupid_case="$tmp/mq-health-dup-id-case"
+make_mq_repo "$mq_h_dupid_case" 1
+yq -i '.jobs["ci-health"].steps[1].id = "TRUSTED-BASE"' "$mq_h_dupid_case/.github/workflows/ci.yml"
+run_audit "$mq_h_dupid_case"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health case-insensitive duplicate checkout step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+mq_h_case_env="$tmp/mq-health-case-env"
+make_mq_repo "$mq_h_case_env" 1
+yq -i '.jobs["ci-health"].steps[1].env.mq_base_sha = "HEAD"' "$mq_h_case_env/.github/workflows/ci.yml"
+run_audit "$mq_h_case_env"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health duplicate case-variant mq_base_sha must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
 $out"
 fi
 
@@ -1525,6 +1552,9 @@ YAML
         run: ./scripts/main-ci-health.sh
 YAML
       ;;
+    *)
+      fail "make_direct_health_repo: unknown mode: $mode"
+      ;;
   esac
   git -C "$dir" add -A
   git -C "$dir" commit -qm "direct-health-$mode"
@@ -1536,8 +1566,21 @@ for dh_mode in legacy-no-env legacy-with-env canonical-direct dual-migration; do
   run_audit "$dh_repo"; out="$audit_out"
   test "$audit_rc" -eq 0 || fail "audit: direct-only ci-health ($dh_mode) must conform (rc=$audit_rc):
 $out"
+  rg -Fq 'Terminal health job (`ci-health`): present' <<< "$out" || fail "audit: direct-only ci-health ($dh_mode) must witness ci-health presence:
+$out"
   actionlint "$dh_repo/.github/workflows/ci.yml" || fail "actionlint: direct-only ci-health ($dh_mode) must pass"
 done
+
+# Legacy direct-only ci-health with valid job-level MQ_BASE_SHA must remain conformant.
+dh_legacy_job_ok="$tmp/direct-health-legacy-job-ok"
+make_direct_health_repo "$dh_legacy_job_ok" legacy-no-env
+yq -i '.jobs["ci-health"].env.MQ_BASE_SHA = "${{ github.event.pull_request.base.sha }}"' "$dh_legacy_job_ok/.github/workflows/ci.yml"
+run_audit "$dh_legacy_job_ok"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "audit: direct-only legacy ci-health with valid job-level MQ_BASE_SHA must conform (rc=$audit_rc):
+$out"
+rg -Fq 'Terminal health job (`ci-health`): present' <<< "$out" || fail "audit: direct-only legacy job-level MQ_BASE_SHA must witness ci-health presence:
+$out"
+actionlint "$dh_legacy_job_ok/.github/workflows/ci.yml" || fail 'actionlint: legacy job-level MQ_BASE_SHA must pass'
 
 dh_bad_env="$tmp/direct-health-legacy-bad-env"
 make_direct_health_repo "$dh_bad_env" legacy-with-env
@@ -1557,12 +1600,39 @@ if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; th
 $out"
 fi
 
+dh_dyn_env="$tmp/direct-health-legacy-dyn-env"
+make_direct_health_repo "$dh_dyn_env" legacy-no-env
+yq -i '.jobs["ci-health"].steps[1].env = "${{ fromJSON('\''{\"MQ_BASE_SHA\":\"HEAD\"}'\'') }}"' "$dh_dyn_env/.github/workflows/ci.yml"
+run_audit "$dh_dyn_env"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: direct-only legacy ci-health with dynamic non-object step env must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+dh_case_env="$tmp/direct-health-legacy-case-env"
+make_direct_health_repo "$dh_case_env" legacy-no-env
+yq -i '.jobs["ci-health"].steps[1].env.mq_base_sha = "HEAD"' "$dh_case_env/.github/workflows/ci.yml"
+run_audit "$dh_case_env"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: direct-only legacy ci-health with case-variant mq_base_sha must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
 dh_canon_nomq="$tmp/direct-health-canon-no-mq"
 make_direct_health_repo "$dh_canon_nomq" canonical-direct
 yq -i 'del(.jobs["ci-health"].steps[1].env.MQ_BASE_SHA)' "$dh_canon_nomq/.github/workflows/ci.yml"
 run_audit "$dh_canon_nomq"; out="$audit_out"
 if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
   fail "audit: direct-only default-branch ci-health without paired MQ_BASE_SHA must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+dh_canon_dupid_case="$tmp/direct-health-canon-dup-id-case"
+make_direct_health_repo "$dh_canon_dupid_case" canonical-direct
+yq -i '.jobs["ci-health"].steps[1].id = "TRUSTED-BASE"' "$dh_canon_dupid_case/.github/workflows/ci.yml"
+run_audit "$dh_canon_dupid_case"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: direct-only canonical ci-health with case-insensitive duplicate step id must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
 $out"
 fi
 
