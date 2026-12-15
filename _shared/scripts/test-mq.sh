@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for _shared/scripts/mq. Offline: every gh call goes to the sequenced fake
-# (testdata/mq/fake-gh) and every sleep to the fake clock, so nothing reaches the
-# network or waits on the wall clock. Runs under macOS /bin/bash 3.2 and Linux bash;
+# (testdata/mq/fake-gh) and mq sleeps use the fake clock. Harness
+# synchronization uses real sleeps. Runs under macOS /bin/bash 3.2 and Linux bash;
 # mq and the fake run under the same interpreter as this script ($BASH).
 #
 # Harness:
@@ -451,14 +451,41 @@ run_scenario -s fake_gh_sequenced_reads 0 '^a b not_found$' -- \
 run_scenario -s fake_gh_repeat_count 0 '^ok ok ok$' -- \
   'r=; for i in 1 2 3; do gh_call x api repos/o/r/pulls/1; r="$r $MQ_ERR"; done; echo $r'
 assert_calls fake_gh_repeat_count '^gh api repos/o/r/pulls/1$' 3
-# Twenty concurrent readers share one line answering twenty calls: none lost, none doubled.
-run_scenario -s fake_gh_concurrent_consumption 0 '^20$' -- \
-  'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do (gh_call x api repos/o/r/pulls/1; echo "$MQ_ERR" >"r.$i") & done; wait; cat r.* | grep -c "^ok$"'
+readers_dir="$data/fake_gh_concurrent_consumption"
+run_scenario -s fake_gh_concurrent_consumption 0 '^20$' -- '. "$MQ_TEST_SCENARIO/readers.sh" normal'
+assert_calls fake_gh_concurrent_consumption '^gh api repos/o/r/pulls/1$' 20
+
+# Require the injected failure alone. A matching diagnostic must not hide
+# another reader failing, a missed overlap or an unrelated fixture error.
+expect_reader_failure() {
+  local name="fake_gh_reader_$1" detail="$t/harness.detail"
+  expect_harness_failure "$name" "$2" -s -d "$readers_dir" "$name" 0 '^20$' -- \
+    ". \"\$MQ_TEST_SCENARIO/readers.sh\" $1"
+  if [ "$(<"$t/s/$name/out")" != 19 ] || [ -s "$t/s/$name/fake/errors" ] || grep -Eq 'overlap unconfirmed|fake gh: cannot list unconsumed lines' "$detail"; then
+    not_ok "$name: expected only the injected failure" "$detail"
+  elif [ "$1" = startup ]; then
+    if ! grep -Eq 'unconsumed: line 1: .* \(1 left\)$' "$detail"; then
+      not_ok "$name: lost the spare answer" "$detail"
+    fi
+  elif grep -q 'unconsumed:' "$detail"; then
+    not_ok "$name: expected all answers consumed" "$detail"
+  fi
+}
+expect_reader_failure startup 'reader 3 .*stage=startup .*transport.*injected startup failure'
+expect_reader_failure missing 'reader 2 exit=0 .*missing result'
+expect_reader_failure response 'reader 4 .*stage=response .*transport.*injected lost response'
+
 expect_harness_failure fake_gh_rejects_unexpected_call 'unexpected call: api repos/o/r/pulls/2$' \
   -s fake_gh_rejects_unexpected_call 0 '^ok transport$' -- \
   'gh_call x api repos/o/r/pulls/1; a=$MQ_ERR; gh_call x api repos/o/r/pulls/2; printf "%s %s\n" "$a" "$MQ_ERR"'
 expect_harness_failure fake_gh_rejects_unconsumed_line 'unconsumed: line 3: api repos/o/r/pulls/2 404 \(1 left\)$' \
   -s fake_gh_rejects_unconsumed_line 0 '^ok$' -- 'gh_call x api repos/o/r/pulls/1; echo "$MQ_ERR"'
+expect_harness_failure fake_gh_rejects_excess_repeat 'fake gh: unexpected call: api repos/o/r/pulls/1$' \
+  -s -d "$data/fake_gh_rejects_unconsumed_repeat" fake_gh_rejects_excess_repeat 0 '^ok ok ok transport$' -- \
+  'r=; for i in 1 2 3 4; do gh_call x api repos/o/r/pulls/1; r="$r $MQ_ERR"; done; echo $r'
+if grep -Eq 'unconsumed:|cannot list unconsumed lines|step 1:' "$t/harness.detail"; then
+  not_ok "expected only an excess call after three successes" "$t/harness.detail"
+fi
 expect_harness_failure fake_gh_rejects_unconsumed_repeat 'unconsumed: line 1: .* \(1 left\)$' \
   -s fake_gh_rejects_unconsumed_repeat 0 '' -- 'gh_call x api repos/o/r/pulls/1; gh_call x api repos/o/r/pulls/1'
 run_scenario -s fake_gh_optional_line 0 '^ok$' -- 'gh_call x api repos/o/r/pulls/1; echo "$MQ_ERR"'
