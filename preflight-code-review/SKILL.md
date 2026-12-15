@@ -17,7 +17,7 @@ Their briefs live in [BRIEFS.md](BRIEFS.md). This skill prepares the candidate, 
 
 ## 1. Gather inputs
 
-- **Base and candidate:** the invoking workflow supplies the live target branch as the base. For a branch without a PR, use the repository default branch. The candidate is the committed branch head.
+- **Base and candidate:** for an existing PR, start from the live head and target confirmed by the invoking workflow under the [preparation rules](../_shared/REVIEW-LOOP.md#code-review-preparation-pass). For a branch without a PR, use the repository default branch and the committed branch head.
 - **Spec authority:** the exact accepted contract, from the invoking workflow.
 - **Review briefing:** from the invoking workflow.
 - **Standards sources:** every file in the repository that documents how code should be written. Always include `CODING_STANDARDS.md` and `CONTRIBUTING.md` when present.
