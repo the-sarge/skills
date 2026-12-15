@@ -8,7 +8,8 @@ reader() {
     3:startup) gh() { echo 'injected startup failure' >&2; return 98; } ;;
     4:response)
       gh() {
-        command gh "$@" | sed '1d'
+        # gh_call guards gh with ||, so errexit alone cannot protect this injection.
+        command gh "$@" | sed '1d' || return
         echo 'injected lost response' >&2
         return 98
       }
