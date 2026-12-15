@@ -615,7 +615,7 @@ mq_read_landed_ci_lanes() { # <out-var> <repo> <landed-sha>
   _rl_lanes=$(awk '
     /^jobs:[[:space:]]*(#.*)?$/ { in_jobs=1; indent=""; next }
     in_jobs && /^[^[:space:]#]/ { in_jobs=0 }
-    in_jobs && /^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ {
+    in_jobs && /^[[:space:]]+("ci-[A-Za-z0-9_-]+"|'\''ci-[A-Za-z0-9_-]+'\''|ci-[A-Za-z0-9_-]+):[[:space:]]*(#.*)?$/ {
       match($0, /^[[:space:]]+/)
       cur = substr($0, 1, RLENGTH)
       if (indent == "" || length(cur) == length(indent)) {
@@ -623,7 +623,8 @@ mq_read_landed_ci_lanes() { # <out-var> <repo> <landed-sha>
         name = $0
         sub(/^[[:space:]]+/, "", name)
         sub(/:.*/, "", name)
-        if (name ~ /^ci-/) print name
+        gsub(/^["'\'']|["'\'']$/, "", name)
+        print name
       }
     }
   ' <<<"$_rl_yml" | LC_ALL=C sort -u | jq -R . | jq -sc '.')
@@ -913,54 +914,83 @@ cmd_enqueue() {
     fi
     backoff=0
     last_ok_t=$(now)
-    # Exclude runs attributed to another PR/target and same-second draft-skipped workflows (C-016, C-022).
-    # Require positive PR attribution OR a single unambiguous empty-pull_requests run (Phase 0 Q14).
-    local excluded_ids='[]'
+    # Exclude runs attributed solely to another PR/target and same-second draft-skipped workflows (C-016, C-022).
+    # Fail closed on unreadable created_at or multi-PR association lists; require unique PR attribution
+    # OR a single unambiguous empty-pull_requests run (Phase 0 Q14).
+    local excluded_ids='[]' incomplete_disambig=0
     while :; do
       run_sel=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" --argjson excl "$excluded_ids" '
         [.[] | select(type == "object"
           and .path == ".github/workflows/ci.yml"
           and .head_branch == $br
           and ((.id as $id | any($excl[]; . == $id)) | not)
-          and (.created_at | type == "string")
-          and ((.created_at | fromdateiso8601? // null) != null)
-          and ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
-          and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not)
           and (if (.pull_requests | type == "array" and length > 0) then
                  any(.pull_requests[]; .number == $prnum and ((.base.ref // $tgt) == $tgt))
-               else true end))] as $cands
-        | [$cands[] | select(.pull_requests | type == "array" and length > 0)] as $attr
-        | [$cands[] | select((.pull_requests | type == "array" and length > 0) | not)] as $unattr
-        | if ($attr | length) > 0 and ($unattr | length) == 0 then
-            {kind: "pick", run: ($attr | sort_by(.id) | last), probe: []}
-          elif ($attr | length) == 0 and ($unattr | length) == 1 then
-            {kind: "pick", run: $unattr[0], probe: []}
-          elif ($attr | length) == 0 and ($unattr | length) == 0 then
-            {kind: "none", run: null, probe: []}
+               else true end))] as $br_runs
+        | if any($br_runs[]; (.created_at | type != "string") or ((.created_at | fromdateiso8601? // null) == null)) then
+            {kind: "bad_ts", run: null, probe: []}
           else
-            {kind: "ambiguous", run: null, probe: [$unattr[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: ((.run_attempt // 1) | floor)}]}
+            [$br_runs[] | select(
+              ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
+              and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not))] as $cands
+            | [$cands[] | select((.pull_requests | type == "array" and length == 1) and .pull_requests[0].number == $prnum and ((.pull_requests[0].base.ref // $tgt) == $tgt))] as $attr
+            | [$cands[] | select(((.pull_requests | type == "array" and length == 1) and .pull_requests[0].number == $prnum and ((.pull_requests[0].base.ref // $tgt) == $tgt)) | not)] as $unattr
+            | if any($cands[]; (.pull_requests | type == "array" and length > 1)) then
+                {kind: "ambiguous", run: null, probe: [$cands[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: (if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else null end)}]}
+              elif ($attr | length) > 0 and ($unattr | length) == 0 then
+                {kind: "pick", run: ($attr | sort_by(.id) | last), probe: []}
+              elif ($attr | length) == 0 and ($unattr | length) == 1 then
+                {kind: "pick", run: $unattr[0], probe: []}
+              elif ($attr | length) == 0 and ($unattr | length) == 0 then
+                {kind: "none", run: null, probe: []}
+              else
+                {kind: "ambiguous", run: null, probe: [$cands[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: (if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else null end)}]}
+              end
           end
       ' <<<"$runs_json" 2>/dev/null) || die 20 "enqueue: malformed workflow runs payload"
 
       run_sel_kind=$(jq -r '.kind' <<<"$run_sel")
+      if [ "$run_sel_kind" = bad_ts ]; then
+        die 20 "enqueue: indeterminate: matching pull_request ci.yml run has missing or unparseable created_at"
+      fi
       if [ "$run_sel_kind" = ambiguous ]; then
         local probe_list='' pid_p='' patt_p='' pjobs='' new_excl=0
-        probe_list=$(jq -r '.probe[] | "\(.id) \(.att)"' <<<"$run_sel")
+        incomplete_disambig=0
+        probe_list=$(jq -r '.probe[] | "\(.id) \(.att // "null")"' <<<"$run_sel")
         if [ -n "$probe_list" ]; then
           while read -r pid_p patt_p; do
             [ -n "$pid_p" ] || continue
+            if [ "$patt_p" = null ] || ! [[ $patt_p =~ ^[1-9][0-9]*$ ]]; then
+              incomplete_disambig=1
+              continue
+            fi
             gh_paginate pjobs '.jobs' "repos/$repo/actions/runs/$pid_p/attempts/$patt_p/jobs"
             [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable jobs while disambiguating same-second run $pid_p"
-            if jq -e 'length > 0 and all(.[]; .conclusion == "skipped")' >/dev/null 2>&1 <<<"$pjobs"; then
+            local p_len=0
+            p_len=$(jq -r 'length' <<<"$pjobs" 2>/dev/null || printf '0')
+            if [ "$p_len" -eq 0 ] || { [ -n "$MQ_LAST_TOTAL_COUNT" ] && [ "$p_len" -lt "$MQ_LAST_TOTAL_COUNT" ]; }; then
+              incomplete_disambig=1
+              continue
+            fi
+            if jq -e --argjson rid "$pid_p" --argjson att "$patt_p" --arg sha "$head" '
+              length > 0
+              and all(.[]; type == "object" and .run_id == $rid and .run_attempt == $att and .head_sha == $sha and .status == "completed" and .conclusion == "skipped")
+            ' >/dev/null 2>&1 <<<"$pjobs"; then
               excluded_ids=$(jq -cn --argjson e "$excluded_ids" --argjson id "$pid_p" '$e + [$id]')
               new_excl=1
+            elif jq -e 'any(.[]; type == "object" and (.status // "") != "completed")' >/dev/null 2>&1 <<<"$pjobs"; then
+              incomplete_disambig=1
             fi
           done <<<"$probe_list"
           if [ "$new_excl" -eq 1 ]; then
             continue
           fi
+          if [ "$incomplete_disambig" -eq 1 ]; then
+            run_sel='{"kind":"none","run":null}'
+            break
+          fi
         fi
-        die 20 "enqueue: indeterminate: multiple unattributed pull_request ci.yml runs on $pr_head_ref@$head"
+        die 20 "enqueue: indeterminate: multiple ambiguous pull_request ci.yml runs on $pr_head_ref@$head"
       fi
       break
     done
@@ -992,7 +1022,13 @@ cmd_enqueue() {
           *)
             # A draft-phase all-skipped run at the exact same second as ReadyForReviewEvent may
             # report workflow conclusion=success before the post-ready run is indexed; keep waiting (C-022).
-            if [ "$run_created" = "$ready_at" ] && jq -e 'length > 0 and all(.[]; .conclusion == "skipped")' >/dev/null 2>&1 <<<"$jobs_json"; then
+            local j_len=0
+            j_len=$(jq -r 'length' <<<"$jobs_json" 2>/dev/null || printf '0')
+            if [ "$run_created" = "$ready_at" ] \
+              && { [ -z "$MQ_LAST_TOTAL_COUNT" ] || [ "$j_len" -ge "$MQ_LAST_TOTAL_COUNT" ]; } \
+              && jq -e --argjson rid "$run_id" --argjson att "$run_att" --arg sha "$head" '
+                   length > 0 and all(.[]; type == "object" and .run_id == $rid and .run_attempt == $att and .head_sha == $sha and .status == "completed" and .conclusion == "skipped")
+                 ' >/dev/null 2>&1 <<<"$jobs_json"; then
               :
             else
               printf 'refused: pr-checks-incomplete: run %s failed verification (%s) (%s)\n' "$run_id" "$job_class" "$run_url"
@@ -1534,8 +1570,12 @@ cmd_wait() {
       exit 12
     fi
     if [ "$queued" = true ]; then
+      local eq_at=''
       saw_queued=1
-      seen_enqueued_at=$(jq -r '.mergeQueueEntry.enqueuedAt // ""' <<<"$pr_json")
+      eq_at=$(jq -r 'if (.mergeQueueEntry.enqueuedAt | type == "string") and ((.mergeQueueEntry.enqueuedAt | fromdateiso8601? // null) != null) then .mergeQueueEntry.enqueuedAt else "" end' <<<"$pr_json")
+      if [ -n "$eq_at" ]; then
+        seen_enqueued_at=$eq_at
+      fi
       backoff=0
       unqueued_since=0
       tl_err_since=0
@@ -1543,15 +1583,18 @@ cmd_wait() {
       continue
     fi
 
-    # OPEN and not in queue: if this watcher has NEVER observed the PR in the queue yet,
-    # a prior admission's RemovedFromMergeQueueEvent may still be the latest event while a new
-    # entry/AddedToMergeQueueEvent lags behind GraphQL reads (C-024). Wait within visibility grace
-    # for live entry or terminal state; expired grace alone never proves removal ownership.
-    if [ "$saw_queued" -eq 0 ]; then
+    # OPEN and not in queue: if this watcher has NEVER observed the PR in the queue yet, or
+    # observed an entry without a valid enqueuedAt timestamp, removal ownership cannot be bounded
+    # (C-024). Wait within visibility grace for live entry or terminal state, then escalate 20.
+    if [ "$saw_queued" -eq 0 ] || [ -z "$seen_enqueued_at" ]; then
       now_t=$(now)
       [ "$unqueued_since" -gt 0 ] || unqueued_since=$now_t
       if [ "$((now_t - unqueued_since))" -ge 300 ]; then
-        printf 'indeterminate pr=%s head=%s detail=unqueued-never-observed-in-queue\n' "$pr" "$head"
+        if [ "$saw_queued" -eq 0 ]; then
+          printf 'indeterminate pr=%s head=%s detail=unqueued-never-observed-in-queue\n' "$pr" "$head"
+        else
+          printf 'indeterminate pr=%s head=%s detail=unqueued-without-enqueued-at\n' "$pr" "$head"
+        fi
         exit 20
       fi
       backoff=0
@@ -1559,8 +1602,8 @@ cmd_wait() {
       continue
     fi
 
-    # Previously observed in queue, now OPEN and unqueued: inspect latest RemovedFromMergeQueueEvent
-    # after head became current, after latest AddedToMergeQueueEvent, and >= seen_enqueued_at.
+    # Previously observed in queue with valid enqueuedAt, now OPEN and unqueued: require both a
+    # corroborating AddedToMergeQueueEvent >= seen_enqueued_at and a later RemovedFromMergeQueueEvent.
     if ! mq_read_timeline tl "$repo" "$pr"; then
       now_t=$(now)
       [ "$tl_err_since" -gt 0 ] || tl_err_since=$now_t
@@ -1580,23 +1623,17 @@ cmd_wait() {
           [to_entries[] | select(
             .key > $hi
             and .value.__typename == "AddedToMergeQueueEvent"
-            and (if $enq != "" then
-                   (.value.createdAt | type == "string")
-                   and ((.value.createdAt | fromdateiso8601? // null) != null)
-                   and (($enq | fromdateiso8601? // null) != null)
-                   and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))
-                 else true end)) | .key] as $adds
+            and (.value.createdAt | type == "string")
+            and ((.value.createdAt | fromdateiso8601? // null) != null)
+            and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))) | .key] as $adds
           | if ($adds | length) == 0 then null else
               ($adds | max) as $floor
               | [to_entries[] | select(
                   .key > $floor
                   and .value.__typename == "RemovedFromMergeQueueEvent"
-                  and (if $enq != "" then
-                         (.value.createdAt | type == "string")
-                         and ((.value.createdAt | fromdateiso8601? // null) != null)
-                         and (($enq | fromdateiso8601? // null) != null)
-                         and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))
-                       else true end)) | .value]
+                  and (.value.createdAt | type == "string")
+                  and ((.value.createdAt | fromdateiso8601? // null) != null)
+                  and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))) | .value]
               | last // null
             end
         end

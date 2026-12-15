@@ -41,12 +41,17 @@ While the PR is a draft, `ci.yml` runs but every `ci-*` job is skipped by the dr
 
 ## 6. Apply the ruleset (external mutation, needs explicit authorization)
 
-For repositories starting in direct mode (no active `merge_queue` rule), apply the direct-standard ruleset (`assets/ruleset.json`) for the bootstrap migration through §8. Do not apply `assets/ruleset.merge-queue.json` here; queue activation happens separately in §9 after `ci.yml` (with `merge_group:`) has landed on the default branch and qualification is complete. For repositories already running in queue mode, preserve the active `merge_queue` ruleset (updating only required `ci-*` contexts if needed) and never remove `merge_queue` outside the separately authorized §9 rollback procedure (which quiesces admissions and reconciles armed requests and queue entries first).
+For repositories starting in **direct mode** (no active `merge_queue` rule), apply the direct-standard ruleset (`assets/ruleset.json`) for the bootstrap migration through §8 (queue activation happens separately in §9 after `ci.yml` with `merge_group:` has landed on the default branch and qualification is complete):
 
 1. Edit a copy of `assets/ruleset.json` to list every `ci-*` job as a required check.
-2. Create it: `gh api --method POST repos/<o>/<r>/rulesets --input <copy>.json`. If a ruleset for the default branch already exists, `gh api repos/<o>/<r>/rulesets` to find its id and `--method PUT repos/<o>/<r>/rulesets/<id>` instead.
+2. Create it: `gh api --method POST repos/<o>/<r>/rulesets --input <copy>.json`. If a direct-mode ruleset for the default branch already exists, `gh api repos/<o>/<r>/rulesets` to find its id and `--method PUT repos/<o>/<r>/rulesets/<id>` instead.
 3. Remove legacy branch protection when present: `gh api --method DELETE repos/<o>/<r>/branches/<default>/protection`.
 4. Re-run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect no `RULES-*` deviations.
+
+For repositories already running in **queue mode** (an active `merge_queue` rule is present), preserve the active queue ruleset during ordinary standardization and never replace it with `assets/ruleset.json` (any intentional removal of `merge_queue` must follow the separately authorized §9 rollback procedure, which quiesces admissions and reconciles armed requests and queue entries first):
+
+1. Read the live ruleset (`gh api repos/<o>/<r>/rulesets/<id>`) and update only `required_status_checks` contexts if the `ci-*` job list changed, preserving the `merge_queue` rule (`SQUASH`, `ALLGREEN`, `max_entries_to_build: 1`), `strict_required_status_checks_policy: false`, and all unrelated rules.
+2. Apply with `--method PUT repos/<o>/<r>/rulesets/<id>`, confirm `mq mode` still prints `queue`, and re-run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` expecting zero `RULES-*` deviations.
 
 Until the migration PR merges, the *old* required check names may still be referenced by open PRs; that is expected and resolves as they update.
 

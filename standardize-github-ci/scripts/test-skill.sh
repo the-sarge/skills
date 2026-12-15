@@ -1283,7 +1283,7 @@ rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$policy" || fail 'ci-policy.md:
 rg -Fq '## 9. Enabling or disabling GitHub'\''s native merge queue' "$migration" || fail 'migration.md: must document §9 enable/rollback'
 rg -Fq '### Roll back to direct mode' "$migration" || fail 'migration.md: must document atomic rollback to direct mode'
 rg -Fq 'For repositories already running in queue mode, preserve the active `merge_queue` ruleset' "$skill_md" || fail 'SKILL.md: must preserve active queue ruleset during ordinary standardization'
-rg -Fq 'For repositories already running in queue mode, preserve the active `merge_queue` ruleset' "$migration" || fail 'migration.md: must preserve active queue ruleset during ordinary standardization'
+rg -Fq 'For repositories already running in **queue mode** (an active `merge_queue` rule is present), preserve the active queue ruleset during ordinary standardization and never replace it with `assets/ruleset.json`' "$migration" || fail 'migration.md: must preserve active queue ruleset during ordinary standardization'
 
 # --- shared review-loop protocol: one protocol, replacement decision, base updates
 # Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or
