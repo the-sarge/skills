@@ -21,7 +21,7 @@ This skill stops when the shared bounded review algorithm finishes against the [
 
 ## Loop
 
-1. Follow `ras-review` to run each review requested by the shared [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm), passing the accepted work contract through `--prompt-file` as its guidance requires.
+1. Execute the shared [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) from its entry step or recorded resume point. For each RAS round, use `ras-review` and pass the accepted work contract through `--prompt-file`. Apply the remaining steps to RAS results.
 2. Inspect the cited code and apply the baseline's finding-disposition policy to every substantive item.
 3. If any item is `stop-for-decision`, preserve the branch, report the evidence and required choice, and stop before editing.
 4. If there are no `fix-now` items, report `defer` and `reject` items, apply the baseline's low/nit policy, complete the checks due through review and report what remains for later stages.
