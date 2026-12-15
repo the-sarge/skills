@@ -232,11 +232,12 @@ ok 'reject both a bad archive and a bad binary inside an accepted archive'
 repo="$t/repo"
 mkdir -p "$repo/scripts" "$repo/_shared/scripts" "$repo/standardize-github-ci/scripts" "$repo/docs"
 cp "$here/../Taskfile.yml" "$repo/"
-cp "$here"/ci-{tools,base,classify}.sh "$repo/scripts/"
+cp "$here"/ci-{tools,base,classify,checks}.sh "$repo/scripts/"
 for script in scripts/{check-vendor,test-check-vendor,test-install-skills,test-ci-tools}.sh \
-              _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,audit-ci}.sh; do
+              _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,test-validation,audit-ci}.sh; do
   cat >"$repo/$script" <<'EOF'
 echo "$0" >>"$FIXTURE/consumers"
+if test "${FAIL_SUITE:-}" = "$0"; then exit 1; fi
 case "$PATH" in
   "$EXPECTED/actionlint-1.7.12:$EXPECTED/ripgrep-16.0.0:$EXPECTED/yq-4.54.3:"*) ;;
   *) echo "unexpected tool prefix in $PATH" >&2; exit 1 ;;
@@ -291,6 +292,66 @@ check_root() {
   grep -q 'audit-ci.sh' "$t/consumers" || fail 'audit did not receive the prefix'
   ok "$2 passed the literal $3 path to install and consumers"
 }
+# Record actual script invocations through both Task entries. Each commit
+# below contributes exactly one new input relative to the previous base.
+export EXPECTED="$RUNNER_TEMP/skills-ci-tools"
+routes() {
+  local lane=$1 expected=$2 actual
+  rm -f "$t/consumers"
+  expect_task "$sample" "$lane"
+  actual=''
+  if test -f "$t/consumers"; then
+    actual=$(sed 's|.*/||; s/\.sh$//' "$t/consumers" | paste -sd ' ' -)
+  fi
+  test "$actual" = "$expected" || fail "$lane selected [$actual], expected [$expected]"
+}
+change() {
+  mkdir -p "$(dirname "$1")"
+  echo edit >>"$1"
+  sample="$(commit_fixture)"
+}
+original=$base
+all='check-vendor test-check-vendor test-install-skills test-ci-tools test-mq test-skill test-validation audit-ci'
+base=$full
+sample=$full
+routes ci "$all"
+change planit/SKILL.md
+routes ci 'test-install-skills test-skill audit-ci'
+routes ci-macos ''
+routes check "$all"
+# Same mix as the shared preparation change: README, instructions, review loop and skill test.
+change README.md
+change _shared/REVIEW-LOOP.md
+echo '# edit' >> standardize-github-ci/scripts/test-skill.sh
+sample="$(commit_fixture)"
+routes ci 'test-install-skills test-skill test-validation audit-ci'
+routes ci-macos 'test-install-skills test-skill test-validation audit-ci'
+base=$sample
+change _shared/scripts/testdata/mq/case
+routes ci 'test-install-skills test-mq test-skill audit-ci'
+base=$sample
+change _shared/scripts/mq
+routes ci-macos 'test-install-skills test-mq test-skill audit-ci'
+if FAIL_SUITE=_shared/scripts/test-mq.sh run_task "$sample" ci; then fail 'ignored queue suite failure'; fi
+base=$sample
+change vendor/example/demo/SKILL.md
+routes ci-macos 'check-vendor test-check-vendor test-install-skills test-skill audit-ci'
+base=$sample
+change scripts/install-skills.sh
+routes ci 'test-install-skills test-skill audit-ci'
+base=$sample
+change new-input
+routes ci "$all"
+routes ci-macos "$all"
+base=$sample
+git mv new-input docs/new-input
+sample="$(commit_fixture)"
+routes ci "$all"
+base=$sample
+change .github/workflows/ci.yml
+routes ci "$all"
+base=$original
+ok 'affected suites, mixed changes, both Bash paths, full fallback and failure propagation'
 check_root "$RUNNER_TEMP" ci RUNNER_TEMP
 unset RUNNER_TEMP
 check_root "$XDG_CACHE_HOME" ci-macos XDG_CACHE_HOME

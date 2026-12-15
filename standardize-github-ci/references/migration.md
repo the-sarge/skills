@@ -12,6 +12,8 @@ Migrate one repository at a time to the [portfolio CI standard](ci-policy.md). E
 
 ## 2. Plan (no edits)
 
+For independent checks on the same runner, include the [affected-check mapping and verification cases](affected-checks.md) when selection is justified. Keep the ordinary Taskfile asset for a single suite.
+
 Produce, per repository: the mapping from old jobs to `ci-required` / `ci-<lane>` / non-required workflows; the `runs-on` per job; the `task check` and `task docs-check` bodies (existing lanes renamed, not rewritten); any `CI_DOCS_GLOBS` extension; the ruleset diff including any `ci-<lane>` contexts to add; and the bootstrap note below; and, for every caller found in §1.5, the purpose-named target it will call (`release-gate` for tag-push workflows — `check` plus the repository's deep checks; `nightly` or a descriptive name for scheduled ones); and, for every path-gated `ci-<lane>`, the glob variable name and value it will use (for example `CI_CODEC_GLOBS: 'codec/* internal/codec/*'`) and the body of that target.
 
 Enabling GitHub's native merge queue ([ci-policy.md Merge-queue option](ci-policy.md#merge-queue-option)) is a separate, owner-authorized cutover for an eligible repository. When planned, include the `merge_group:` workflow additions in §3, keep the direct-standard ruleset (`assets/ruleset.json`) through §6–§8 so the workflow lands on the default branch first, and perform §9 to apply [`assets/ruleset.merge-queue.json`](../assets/ruleset.merge-queue.json) only after §8 merges and qualification is approved.
@@ -23,7 +25,7 @@ Enabling GitHub's native merge queue ([ci-policy.md Merge-queue option](ci-polic
 3. Merge `assets/Taskfile.ci.yml` into `Taskfile.yml`: add `ci`, `docs-check`, `check`, and one `ci-<lane>` per extra job; point `check` and `docs-check` at the repository's existing commands; for each path-gated lane, declare its glob variable under `vars:` and pass it as `CI_MATCH_GLOBS` in that `ci-<lane>` target exactly as the `ci-platform` example does.
 4. Remove `pull_request`, `pull_request_target` and `merge_group` from every other workflow; delete workflows that only existed to certify PRs (dispatch/label/status-bridge workflows). Keep deep, security, fuzz, cross-platform, and release workflows on their non-PR triggers, pinned and with timeouts.
 5. Define the purpose-named targets planned in §2 in `Taskfile.yml` and repoint every caller from §1.5 (`task ci` / `task ci-<lane>` in release or scheduled workflows, scripts, docs) to them; rename steps whose names no longer describe what runs.
-6. Run `task ci` locally on the branch (expect the docs-only or full path as appropriate); run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after.
+6. Run `task ci` locally on the branch (verify documentation, affected and full paths as applicable); run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after.
 7. Commit. Do not open the PR yet.
 
 ## 4. Bootstrap warning
@@ -60,7 +62,7 @@ Until the migration PR merges, the *old* required check names may still be refer
 1. Draft: `gh pr view --json isDraft,mergeable` shows draft; `gh run list --workflow ci.yml --branch <branch> --json event,conclusion` shows the run(s) with every `ci-*` job skipped (`gh run view <id> --json jobs`), and the PR cannot be merged.
 2. `gh pr ready`. Expect a new `ci` run on the live head (both runs show `event: pull_request`; the new one has a later `createdAt`) whose head SHA equals `gh pr view --json headRefOid` and in which every `ci-*` job reports `success` in `gh run view <id> --json jobs`, not `skipped`.
 3. Push a docs-only commit (for example a line in `DEV-JOURNAL.md` or `docs/`). Expect the run's `ci-required` log to show `task docs-check` ran and no `task check`.
-4. Push a source commit. Expect `task check` to run.
+4. Push a source commit. Expect the full gate or all applicable suites under the approved mapping. For selective execution, verify the full fallback separately.
 5. In direct mode, if possible, land an unrelated change on the default branch and confirm `gh pr view --json mergeStateStatus` becomes `BEHIND` and the merge button is blocked until `gh pr update-branch` (or a rebase) re-runs CI.
 6. Confirm the merge is blocked while any `ci-*` check is pending or failed.
 7. Confirm the merge rule end to end: immediately after `gh pr ready` and before the new run completes, `gh pr checks` may still show the draft-phase `skipped` check — record that this is not accepted as merge evidence; merge only after the latest post-ready `ci` run on the live head reports `success` for every `ci-*` job.

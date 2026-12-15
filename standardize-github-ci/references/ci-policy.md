@@ -17,14 +17,14 @@
 
 ## Purpose
 
-One CI shape for every repository: a `pull_request`-triggered workflow that skips draft PRs, one or more individually required jobs that each run one Taskfile target, and one identical default-branch ruleset. A repository using GitHub's native merge queue adds the `merge_group` trigger to that same `ci.yml` workflow and applies the [merge-queue ruleset](../assets/ruleset.merge-queue.json) (see [Merge-queue option](#merge-queue-option)); repositories with opt-in post-merge CI health may also add a single terminal `ci-health` job. The shape is identical across repositories so that any workflow, ruleset, or merge problem is the same problem everywhere. Cost control comes from drafts (no CI during review) and from a docs-only shortcut inside `task ci`, not from placeholder jobs or orchestration cleverness in YAML.
+One CI shape for every repository: a `pull_request`-triggered workflow that skips draft PRs, one or more individually required jobs that each run one Taskfile target, and one identical default-branch ruleset. A repository using GitHub's native merge queue adds the `merge_group` trigger to that same `ci.yml` workflow and applies the [merge-queue ruleset](../assets/ruleset.merge-queue.json) (see [Merge-queue option](#merge-queue-option)); repositories with opt-in post-merge CI health may also add a single terminal `ci-health` job. The shape is identical across repositories so that any workflow, ruleset, or merge problem is the same problem everywhere. Cost control comes from drafts (no CI during review) and from selecting applicable checks inside Task.
 
 ## Responsibility boundary
 
 | Layer | Owns |
 |---|---|
 | `.github/workflows/ci.yml` | Trigger, draft and same-repo guards, concurrency, permissions, timeouts, runner per job, pinned setup steps, one `task` call per job |
-| Taskfile and `scripts/ci-classify.sh` | What CI checks: `ci` decides docs-only vs. full, `docs-check` and `check` hold the repository's real commands, `ci-<lane>` holds any additional required lane |
+| Taskfile and `scripts/ci-classify.sh` | What CI checks: `ci` selects docs-only, affected or full checks, `docs-check` and `check` hold the repository's real commands, `ci-<lane>` holds any additional required lane |
 | Default-branch ruleset | Require PR, required `ci-*` checks, strict up-to-date in direct mode (or `merge_queue` with `strict: false` in queue mode, see [Merge-queue option](#merge-queue-option)), no force-push or deletion, squash-only |
 | Agent and review loop | Open PRs as drafts, review out of band, mark ready when locally certified; the shared [review loop](../../_shared/REVIEW-LOOP.md#merge-path) owns both direct and queue merge execution, and [Agent convention](#agent-convention) summarizes the CI-layer constraints (queue admission follows the [Agent convention](#agent-convention) and [Queue mode](../../_shared/REVIEW-LOOP.md#queue-mode)) |
 
@@ -77,7 +77,7 @@ Choice rule, three ways: a lane that is merge-blocking today **and** needs its o
 
 Copy [`assets/Taskfile.ci.yml`](../assets/Taskfile.ci.yml) into the repository `Taskfile.yml` and [`assets/ci-classify.sh`](../assets/ci-classify.sh) to `scripts/ci-classify.sh` unchanged.
 
-- `ci`: runs `scripts/ci-classify.sh`; on `docs_only=true` runs `docs-check`, otherwise runs `check`. Empty diffs, an unknown base, and unknown file types classify as not docs-only.
+- `ci`: runs `scripts/ci-classify.sh`; on `docs_only=true` runs `docs-check`, otherwise runs `check` by default. A repository with independently testable suites can use [affected checks](affected-checks.md) to run their union on fully covered changes. Empty diffs, unavailable comparisons and unclassified paths require `check` or its complete set of commands.
 - `docs-check`: repository-owned documentation checks.
 - `check`: repository-owned ordinary merge gate (format, vet, lint, unit tests, build smoke).
 - `ci-<lane>`: runs the classifier, exits successfully with a message on docs-only changes, otherwise runs the lane. A lane that only matters for some paths is **path-gated** the same way: `CI_MATCH_GLOBS='<globs>' scripts/ci-classify.sh` prints `matches=true|false` (fails closed to `true`), and the target runs its body only on a match — see `ci-platform` in the asset. The job still starts and reports a real `success`, so the required check is honest; GitHub never sees the shortcut. This is how a repository keeps fine-grained per-path lane selection under the standard: in the Taskfile, never in workflow `paths:` filters or job conditions.

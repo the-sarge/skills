@@ -7,13 +7,17 @@
 #     file match these globs? Prints `matches=true` or `matches=false`. Fails closed:
 #     any doubt (no base, empty diff) => true, so the lane runs.
 #
+#   --only 'path1 path2 ...': are ALL changed paths covered by this list?
+#     Prints only=true|false. Empty allowlists and uncertainty give only=false.
+#     This explicit mode is independent of CI_DOCS_GLOBS and CI_MATCH_GLOBS.
+#
 # Env:
 #   CI_BASE_SHA        explicit base commit (default: merge-base with the default branch)
 #   CI_HEAD_SHA        head commit (default: HEAD)
 #   CI_DEFAULT_BRANCH  default branch name (default: GITHUB_BASE_REF, else the origin/HEAD
 #                      target, else main)
 #   CI_REMOTE          remote name (default: origin)
-#   CI_DOCS_GLOBS      space-separated shell globs treated as documentation
+#   CI_DOCS_GLOBS      space-separated shell globs treated as documentation (empty => false)
 #                      (default: '*.md docs/* DEV-JOURNAL.md LICENSE LICENSE.*')
 #   CI_MATCH_GLOBS     when set (even empty), switch to match mode: space-separated shell
 #                      globs a lane cares about (for example 'codec/* internal/codec/*');
@@ -23,13 +27,18 @@ set -f # never pathname-expand the globs
 
 remote="${CI_REMOTE:-origin}"
 head="${CI_HEAD_SHA:-HEAD}"
-docs_globs="${CI_DOCS_GLOBS:-*.md docs/* DEV-JOURNAL.md LICENSE LICENSE.*}"
+allow="${CI_DOCS_GLOBS-*.md docs/* DEV-JOURNAL.md LICENSE LICENSE.*}"
 match_globs="${CI_MATCH_GLOBS:-}"
 
 # Mode is selected by the presence of CI_MATCH_GLOBS, not its content: a set-but-empty value
 # (for example an undefined Taskfile variable) is match mode with no globs and fails closed to true.
 key=docs_only
 test -z "${CI_MATCH_GLOBS+x}" || key=matches
+if test "${1:-}" = --only; then
+  key=only
+  allow=''
+  if test "$#" = 2; then allow=$2; fi
+fi
 
 emit() {
   printf '%s=%s\n' "$key" "$1"
@@ -39,7 +48,7 @@ emit() {
   exit 0
 }
 
-# Fail-closed answer: docs mode => false (run everything); match mode => true (run the lane).
+# Fail-closed answer: docs/only modes => false (run everything); match mode => true (run the lane).
 fail_closed() {
   if test "$key" = matches; then emit true; else emit false; fi
 }
@@ -71,7 +80,7 @@ if ! changed_list="$(mktemp 2>/dev/null)" || test -z "$changed_list"; then
   fail_closed
 fi
 trap 'rm -f "$changed_list"' EXIT
-if ! git -c core.quotePath=false diff --name-only --no-renames -z "$base" "$head" > "$changed_list"; then
+if ! git -c core.quotePath=false diff --name-only --no-renames --ignore-submodules=none -z "$base" "$head" > "$changed_list"; then
   printf 'ci-classify: git diff failed; failing closed\n' >&2
   fail_closed
 fi
@@ -81,7 +90,7 @@ if ! test -s "$changed_list"; then
 fi
 
 if test "$key" = matches; then
-  if test -z "$match_globs"; then
+  if [[ -z "${match_globs//[[:space:]]/}" ]]; then
     printf 'ci-classify: CI_MATCH_GLOBS is empty; failing closed (lane runs)\n' >&2
     emit true
   fi
@@ -100,14 +109,14 @@ fi
 while IFS= read -r -d '' path; do
   test -n "$path" || continue
   matched=false
-  for glob in $docs_globs; do
+  for glob in $allow; do
     # shellcheck disable=SC2254
     case "$path" in
       $glob) matched=true; break ;;
     esac
   done
   if test "$matched" = false; then
-    printf 'ci-classify: %s is not documentation\n' "$path" >&2
+    printf 'ci-classify: %s is outside the allowlist\n' "$path" >&2
     emit false
   fi
 done < "$changed_list"
