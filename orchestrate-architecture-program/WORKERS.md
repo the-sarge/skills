@@ -34,7 +34,7 @@ If using separate chats explicitly requested by the human, propagate that human'
 Require links and concise evidence for the applicable fields:
 
 - Issue and PR numbers/URLs, accepted plan revision, and final disposition.
-- Reviewed and certified heads, any base-update or queue base-assessment record (`assessed_base` and `group_base` in `queue` mode), observed base, [closure receipt](../_shared/REVIEW-LOOP.md#closure-receipt) and required pre-merge hosted check evidence (plus the pre-merge post-merge-CI health verdict, covered/verified revision, and linked incident when declared, keeping asynchronous post-merge validation separate), and landed/merged commit reachable from the authoritative branch.
+- Reviewed and certified heads, any base-update or queue base-assessment record (`assessed_base` in `queue` mode), observed base, [closure receipt](../_shared/REVIEW-LOOP.md#closure-receipt) and required pre-merge hosted check evidence (plus the pre-merge post-merge-CI health verdict, covered/verified revision, and linked incident when declared, keeping asynchronous post-merge validation separate), and landed/merged commit reachable from the authoritative branch.
 - Journal closure as the [`dev-journal`](../dev-journal/SKILL.md) skill defines it: the accepted entry ID with its readback, or its journal-pending report. A journal step completed under the earlier Markdown method before the hosted release stays complete.
 - Closed/resolved issue state and any committed completion/frontier transitions.
 - Durable links and reachable commit/merge evidence for triage-authored glossary, ADR, or rejection records, or the exact pending document-publication step.

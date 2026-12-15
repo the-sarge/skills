@@ -194,8 +194,8 @@ mkdir -p "$cls_repo/docs/nested" && printf 'note\n' > "$cls_repo/docs/nested/onl
 git -C "$cls_repo" add . && git -C "$cls_repo" commit -qm glob
 test "$(classify_in CI_DEFAULT_BRANCH=main)" = 'docs_only=true' || fail 'classifier: must not pathname-expand globs'
 
-# A non-main default branch. A merge_group run has no GITHUB_BASE_REF, so the merge-queue
-# variant passes the group's base as CI_BASE_SHA; without it the symbolic origin/HEAD names
+# A non-main default branch. A merge_group run has no GITHUB_BASE_REF, so a merge_group
+# workflow passes the group's base as CI_BASE_SHA; without it the symbolic origin/HEAD names
 # the default branch, and without that the classifier fails closed rather than guess main.
 trunk_up="$tmp/trunk-upstream"
 mkdir -p "$trunk_up/pkg"
@@ -220,7 +220,7 @@ test "$(classify_trunk CI_BASE_SHA="$trunk_base")" = 'docs_only=true' || fail 'c
 git -C "$trunk_clone" remote set-head origin -d
 test "$(classify_trunk)" = 'docs_only=false' || fail 'classifier: without a symbolic origin/HEAD or a base, a non-main default branch must fail closed'
 test "$(classify_trunk CI_BASE_SHA="$trunk_base")" = 'docs_only=true' || fail 'classifier: CI_BASE_SHA must be the base without a symbolic origin/HEAD'
-test "$(classify_trunk CI_BASE_SHA= GITHUB_BASE_REF=trunk)" = 'docs_only=true' || fail 'classifier: an empty CI_BASE_SHA (a pull_request run of the variant) must fall through to GITHUB_BASE_REF'
+test "$(classify_trunk CI_BASE_SHA= GITHUB_BASE_REF=trunk)" = 'docs_only=true' || fail 'classifier: an empty CI_BASE_SHA (a pull_request run of a merge_group workflow) must fall through to GITHUB_BASE_REF'
 printf 'var Changed = true\n' >> "$trunk_clone/pkg/pkg.go"
 git -C "$trunk_clone" commit -qam source
 test "$(classify_trunk CI_BASE_SHA="$trunk_base")" = 'docs_only=false' || fail 'classifier: CI_BASE_SHA must still see a source change'
@@ -906,17 +906,57 @@ $out"
 
 # Direct ci.yml (no merge_group) with merge_queue ruleset must fail RULES-MQ-TRIGGER.
 run_audit "$conf" CI_AUDIT_RULESET_JSON="$mq_rules"; out="$audit_out"
-test "$audit_rc" -eq 3 && printf '%s\n' "$out" | rg -Fq '`RULES-MQ-TRIGGER`' \
-  || fail "audit: merge_queue ruleset without merge_group trigger must fail RULES-MQ-TRIGGER (rc=$audit_rc):
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`RULES-MQ-TRIGGER`' <<< "$out"; }; then
+  fail "audit: merge_queue ruleset without merge_group trigger must fail RULES-MQ-TRIGGER (rc=$audit_rc):
 $out"
+fi
 
 # Strict=true with merge_queue ruleset must fail RULES-STRICT.
 mq_rules_strict="$tmp/mq-rules-strict.json"
 jq 'map(if .type=="required_status_checks" then .parameters.strict_required_status_checks_policy=true else . end)' "$mq_rules" > "$mq_rules_strict"
 run_audit "$mq_repo" CI_AUDIT_RULESET_JSON="$mq_rules_strict"; out="$audit_out"
-test "$audit_rc" -eq 3 && printf '%s\n' "$out" | rg -Fq '`RULES-STRICT`' \
-  || fail "audit: merge_queue ruleset with strict=true must fail RULES-STRICT (rc=$audit_rc):
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`RULES-STRICT`' <<< "$out"; }; then
+  fail "audit: merge_queue ruleset with strict=true must fail RULES-STRICT (rc=$audit_rc):
 $out"
+fi
+
+# Multiple required_status_checks rules (one strict=true, one strict=false) with merge_queue must fail RULES-STRICT.
+mq_rules_mixed_strict="$tmp/mq-rules-mixed-strict.json"
+jq '. + [{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"ci-required","integration_id":15368}]}}]' "$mq_rules" > "$mq_rules_mixed_strict"
+run_audit "$mq_repo" CI_AUDIT_RULESET_JSON="$mq_rules_mixed_strict"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`RULES-STRICT`' <<< "$out"; }; then
+  fail "audit: merge_queue ruleset with mixed strict=true/false rules must fail RULES-STRICT (rc=$audit_rc):
+$out"
+fi
+
+# Required check with unpinned/non-Actions integration_id must fail RULES-CHECKS.
+mq_rules_unpinned="$tmp/mq-rules-unpinned.json"
+jq 'map(if .type=="required_status_checks" then .parameters.required_status_checks=[{"context":"ci-required","integration_id":null}] else . end)' "$mq_rules" > "$mq_rules_unpinned"
+run_audit "$mq_repo" CI_AUDIT_RULESET_JSON="$mq_rules_unpinned"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`RULES-CHECKS`' <<< "$out"; }; then
+  fail "audit: required check with integration_id=null must fail RULES-CHECKS (rc=$audit_rc):
+$out"
+fi
+
+# merge_group ci-required missing CI_BASE_SHA must fail CI-BASE-SHA.
+mq_nobasesha="$tmp/mq-no-basesha"
+make_mq_repo "$mq_nobasesha" 0
+yq -i 'del(.jobs["ci-required"].env.CI_BASE_SHA)' "$mq_nobasesha/.github/workflows/ci.yml"
+run_audit "$mq_nobasesha"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-BASE-SHA`' <<< "$out"; }; then
+  fail "audit: merge_group ci-required without CI_BASE_SHA must fail CI-BASE-SHA (rc=$audit_rc):
+$out"
+fi
+
+# Custom step name on ci-required task step must fail CI-TARGET.
+mq_badstepname="$tmp/mq-bad-step-name"
+make_mq_repo "$mq_badstepname" 0
+yq -i '.jobs["ci-required"].steps[-1].name = "Custom CI step"' "$mq_badstepname/.github/workflows/ci.yml"
+run_audit "$mq_badstepname"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: ci-required step with custom non-canonical name must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
 
 # Terminal ci-health job conforms with ci-required + ci-health ruleset.
 mq_health="$tmp/mq-health-conformant"
@@ -933,27 +973,50 @@ mq_health_noneeds="$tmp/mq-health-no-needs"
 make_mq_repo "$mq_health_noneeds" 1
 yq -i 'del(.jobs["ci-health"].needs)' "$mq_health_noneeds/.github/workflows/ci.yml"
 run_audit "$mq_health_noneeds"; out="$audit_out"
-test "$audit_rc" -eq 3 && printf '%s\n' "$out" | rg -Fq '`CI-NEEDS`' \
-  || fail "audit: ci-health without needs must fail CI-NEEDS (rc=$audit_rc):
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-NEEDS`' <<< "$out"; }; then
+  fail "audit: ci-health without needs must fail CI-NEEDS (rc=$audit_rc):
 $out"
+fi
 
 # ci-health with write permission must fail CI-PERMISSIONS.
 mq_health_write="$tmp/mq-health-write-perm"
 make_mq_repo "$mq_health_write" 1
 yq -i '.jobs["ci-health"].permissions.issues = "write"' "$mq_health_write/.github/workflows/ci.yml"
 run_audit "$mq_health_write"; out="$audit_out"
-test "$audit_rc" -eq 3 && printf '%s\n' "$out" | rg -Fq '`CI-PERMISSIONS`' \
-  || fail "audit: ci-health with write permission must fail CI-PERMISSIONS (rc=$audit_rc):
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-PERMISSIONS`' <<< "$out"; }; then
+  fail "audit: ci-health with write permission must fail CI-PERMISSIONS (rc=$audit_rc):
 $out"
+fi
 
 # ci-health without base checkout ref must fail CI-HEALTH-CHECKOUT.
 mq_health_badco="$tmp/mq-health-bad-checkout"
 make_mq_repo "$mq_health_badco" 1
 yq -i 'del(.jobs["ci-health"].steps[0].with.ref)' "$mq_health_badco/.github/workflows/ci.yml"
 run_audit "$mq_health_badco"; out="$audit_out"
-test "$audit_rc" -eq 3 && printf '%s\n' "$out" | rg -Fq '`CI-HEALTH-CHECKOUT`' \
-  || fail "audit: ci-health without base ref checkout must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health without base ref checkout must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
 $out"
+fi
+
+# ci-health with single-event checkout ref under merge_group must fail CI-HEALTH-CHECKOUT.
+mq_health_singleco="$tmp/mq-health-single-checkout"
+make_mq_repo "$mq_health_singleco" 1
+yq -i '.jobs["ci-health"].steps[0].with.ref = "${{ github.event.pull_request.base.sha }}"' "$mq_health_singleco/.github/workflows/ci.yml"
+run_audit "$mq_health_singleco"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-HEALTH-CHECKOUT`' <<< "$out"; }; then
+  fail "audit: ci-health missing merge_group.base_sha ref must fail CI-HEALTH-CHECKOUT (rc=$audit_rc):
+$out"
+fi
+
+# ci-health run step with chained command (|| true) must fail CI-TARGET.
+mq_health_badrun="$tmp/mq-health-bad-run"
+make_mq_repo "$mq_health_badrun" 1
+yq -i '.jobs["ci-health"].steps[1].run = "./scripts/main-ci-health.sh || true"' "$mq_health_badrun/.github/workflows/ci.yml"
+run_audit "$mq_health_badrun"; out="$audit_out"
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`CI-TARGET`' <<< "$out"; }; then
+  fail "audit: ci-health with || true must fail CI-TARGET (rc=$audit_rc):
+$out"
+fi
 
 # Other workflow with merge_group must fail WF-PR-TRIGGER.
 mq_other="$tmp/mq-other-merge-group"
@@ -969,9 +1032,10 @@ jobs:
       - run: echo hi
 YAML
 run_audit "$mq_other"; out="$audit_out"
-test "$audit_rc" -eq 3 && printf '%s\n' "$out" | rg -Fq '`WF-PR-TRIGGER`' \
-  || fail "audit: non-ci.yml merge_group trigger must fail WF-PR-TRIGGER (rc=$audit_rc):
+if ! { test "$audit_rc" -eq 3 && rg -Fq '`WF-PR-TRIGGER`' <<< "$out"; }; then
+  fail "audit: non-ci.yml merge_group trigger must fail WF-PR-TRIGGER (rc=$audit_rc):
 $out"
+fi
 
 # --- task ci end to end (only when `task` is installed)
 
@@ -1090,13 +1154,12 @@ for doc in "$policy" "$migration" "$skill_md" "$repo_root/_shared/REVIEW-LOOP.md
   fi
 done
 rg -Fq 'gh pr ready' "$skill_md" || fail 'SKILL.md: must describe marking the PR ready'
-rg -Fq 'gh pr ready' "$skill_md" || fail 'SKILL.md: must describe marking the PR ready'
 rg -Fq 'short_description: "Audit and apply the draft-gated CI standard with optional merge-queue support"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
 rg -Fq 'optional merge_group and terminal ci-health support' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: default_prompt must name merge_group and ci-health'
 
 # Merge-queue option: placeholder-free, GitHub-authoritative.
 rg -Fq '## Merge-queue option' "$policy" || fail 'ci-policy.md: must define the merge-queue option'
-for phrase in 'assets/ruleset.merge-queue.json' 'mq mode' 'merge_group' 'ci-health' 'No `Placeholder`' '`mq enqueue`'; do
+for phrase in 'assets/ruleset.merge-queue.json' 'mq mode' 'merge_group' 'ci-health' 'no placeholder checks' '`mq enqueue`'; do
   rg -Fqi -- "$phrase" "$policy" || fail "ci-policy.md: merge-queue option must cover $phrase"
 done
 rg -Fq 'pull_request_target`, or `merge_group`' "$policy" || fail 'ci-policy.md: non-required workflows must not use merge_group'
@@ -1172,7 +1235,7 @@ reject_retired_wording \
 
 # --- post-merge CI health signal (opt-in)
 # A non-required default-branch push workflow calling purpose-named targets conforms
-# under both the direct standard and the merge-queue variant; wrong, multi-branch,
+# under both direct mode and the merge-queue option; wrong, multi-branch,
 # or unfiltered branch pushes deviate with WF-PUSH-BRANCH when checkable without
 # guessing an unknown offline default branch.
 write_main_ci_wf() { # dest_dir push_block
@@ -1219,17 +1282,17 @@ printf '%s\n' "$out" | grep -Fq 'manual check: confirm `main-ci.yml` (`push.bran
   || fail "audit: single-branch post-merge workflow must report manual declaration/purpose check (direct):
 $out"
 
-postmerge_mq="$tmp/postmerge-main-ci-variant"
+postmerge_mq="$tmp/postmerge-main-ci-mq"
 make_mq_repo "$postmerge_mq" 0
 set_origin_head_main "$postmerge_mq"
 write_main_ci_wf "$postmerge_mq" '  push:
     branches:
       - main'
 run_audit "$postmerge_mq"; out="$audit_out"
-test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant (merge-queue variant):
+test "$audit_rc" -eq 0 || fail "audit: non-required default-branch post-merge workflow must be conformant (merge-queue option):
 $out"
 
-for mode in direct variant; do
+for mode in direct queue; do
   bad_branch="$tmp/postmerge-wrong-branch-$mode"
   if test "$mode" = direct; then
     make_conformant_repo "$bad_branch"

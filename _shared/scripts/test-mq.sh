@@ -276,6 +276,7 @@ setup_enq_base() { # <name> <base_sha> [extra_req_check]
   sc_file "$n" rules.json "$(mk_rules_queue "$extra")"
   sc_file "$n" pr.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
   sc_file "$n" branch.json '{"commit":{"sha":"'"$bsha"'"}}'
+  sc_file "$n" openprs.json '[{"number":7,"head":{"sha":"'"$SHA_HEAD"'"}}]'
   sc_file "$n" tl.json "$(mk_tl_ready "$SHA_HEAD")"
   sc_file "$n" runs.json "$(mk_pr_runs completed '"success"')"
   local wh=0; [ "$extra" = ci-health ] && wh=1
@@ -292,6 +293,7 @@ sc_call enq_plain_ok 'api repos/o/r' repo.json
 sc_call enq_plain_ok 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_plain_ok 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_plain_ok 'api repos/o/r/branches/main' branch.json
+sc_call enq_plain_ok 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_plain_ok 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_plain_ok "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_plain_ok "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -316,6 +318,7 @@ sc_call enq_health_green_nested 'api repos/o/r' repo.json
 sc_call enq_health_green_nested 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_health_green_nested 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_health_green_nested 'api repos/o/r/branches/main' branch.json
+sc_call enq_health_green_nested 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_health_green_nested 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_health_green_nested "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_health_green_nested "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -334,6 +337,7 @@ sc_call enq_health_red_refused 'api repos/o/r' repo.json
 sc_call enq_health_red_refused 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_health_red_refused 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_health_red_refused 'api repos/o/r/branches/main' branch.json
+sc_call enq_health_red_refused 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_health_red_refused 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_health_red_refused "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_health_red_refused "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -349,6 +353,7 @@ sc_call enq_health_contra_refused 'api repos/o/r' repo.json
 sc_call enq_health_contra_refused 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_health_contra_refused 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_health_contra_refused 'api repos/o/r/branches/main' branch.json
+sc_call enq_health_contra_refused 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_health_contra_refused 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_health_contra_refused "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_health_contra_refused "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -364,6 +369,7 @@ sc_call enq_health_auth_ok 'api repos/o/r' repo.json
 sc_call enq_health_auth_ok 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_health_auth_ok 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_health_auth_ok 'api repos/o/r/branches/main' branch.json
+sc_call enq_health_auth_ok 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_health_auth_ok 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_health_auth_ok "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_health_auth_ok "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -380,6 +386,7 @@ sc_call enq_base_moved_after_health 'api repos/o/r' repo.json
 sc_call enq_base_moved_after_health 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_base_moved_after_health 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_base_moved_after_health 'api repos/o/r/branches/main' branch.json
+sc_call enq_base_moved_after_health 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_base_moved_after_health 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_base_moved_after_health "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_base_moved_after_health "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -393,6 +400,7 @@ sc_call enq_uncertain_transport 'api repos/o/r' repo.json
 sc_call enq_uncertain_transport 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_uncertain_transport 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_uncertain_transport 'api repos/o/r/branches/main' branch.json
+sc_call enq_uncertain_transport 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_uncertain_transport 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_uncertain_transport "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_uncertain_transport "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -409,6 +417,7 @@ sc_call enq_stale_head_12 'api repos/o/r' repo.json
 sc_call enq_stale_head_12 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_stale_head_12 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_stale_head_12 'api repos/o/r/branches/main' branch.json
+sc_call enq_stale_head_12 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_stale_head_12 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_stale_head_12 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_stale_head_12 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -423,6 +432,7 @@ sc_call enq_outside_co_health_refused 'api repos/o/r' repo.json
 sc_call enq_outside_co_health_refused 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_outside_co_health_refused 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_outside_co_health_refused 'api repos/o/r/branches/main' branch.json
+sc_call enq_outside_co_health_refused 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_outside_co_health_refused 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_outside_co_health_refused "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_outside_co_health_refused "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -591,11 +601,11 @@ sc_call wait_skipped_task_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att
 sc_call wait_skipped_task_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_skipped_task_13)" wait_skipped_task_13 13 '^merged-unverified .* failed required check/step' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
-# 4e. Correction 4: replacement session encountering a surviving local watcher -> exit 20, zero gh calls!
+# 4e. Correction 4: replacement session encountering a surviving local watcher -> exit 20, zero gh calls (even case-variant repo)!
 sc_init wait_surviving_watcher_lock
 sc_file wait_surviving_watcher_lock repo.json '{"default_branch":"main"}'
 sc_file wait_surviving_watcher_lock pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
-sc_call wait_surviving_watcher_lock 'api repos/o/r' repo.json*2
+sc_call wait_surviving_watcher_lock 'api repos/o/r' repo.json
 sc_call wait_surviving_watcher_lock 'api graphql *pullRequest*number=7' pr-closed.json
 make_sandbox wait_surviving_watcher_lock
 (
@@ -614,7 +624,7 @@ w2_rc=0
   PATH="$SB_BIN:$PATH" HOME="$SB_HOME" XDG_STATE_HOME="$SB_HOME/.local/state" \
     MQ_SLEEP=fake MQ_TEST_NOW=1796083200 \
     MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir wait_surviving_watcher_lock)" MQ_TEST_CALLS="$SB_CALLS" \
-    "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo o/r
+    "$BASH" "$mq" wait 7 --head "$SHA_HEAD" --repo O/R
 ) >"$SB_DIR/w2.out" 2>"$SB_DIR/w2.err" || w2_rc=$?
 : >"$SB_STATE/release-wait-locked"
 w1_rc=0
@@ -624,6 +634,7 @@ if [ "$w2_rc" -eq 20 ] && grep -Eq 'another watcher \(pid [0-9]+\) is already ac
 else
   not_ok wait_surviving_watcher_refused_20 "w1_rc=$w1_rc w2_rc=$w2_rc w2_err=$(cat "$SB_DIR/w2.err")"
 fi
+assert_calls wait_surviving_watcher_lock '^gh api repos/o/r$' 1
 
 # 4f. Queue removals: failed_checks (10), manual user withdrawal (16), head changed (12), unknown reason (20).
 sc_init wait_removed_10
@@ -689,12 +700,14 @@ sc_call enq_pr_wait_then_admit 'api repos/o/r' repo.json
 sc_call enq_pr_wait_then_admit 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
+sc_call enq_pr_wait_then_admit 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_pr_wait_then_admit 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-prog.json
 sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
 sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_pr_wait_then_admit "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_pr_wait_then_admit 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_pr_wait_then_admit 'api repos/o/r/branches/main' branch.json
 sc_call enq_pr_wait_then_admit 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_pr_wait_then_admit 'api graphql *enqueuePullRequest*' enq.json
@@ -708,6 +721,7 @@ sc_call enq_missing_base_commit_20 'api repos/o/r' repo.json
 sc_call enq_missing_base_commit_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_missing_base_commit_20 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_missing_base_commit_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_missing_base_commit_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_missing_base_commit_20 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_missing_base_commit_20 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_missing_base_commit_20 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -723,6 +737,7 @@ sc_call enq_health_rev_mismatch 'api repos/o/r' repo.json
 sc_call enq_health_rev_mismatch 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call enq_health_rev_mismatch 'api graphql *pullRequest*number=7' pr.json
 sc_call enq_health_rev_mismatch 'api repos/o/r/branches/main' branch.json
+sc_call enq_health_rev_mismatch 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
 sc_call enq_health_rev_mismatch 'api graphql *timelineItems*number=7' tl.json
 sc_call enq_health_rev_mismatch "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
 sc_call enq_health_rev_mismatch "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
@@ -788,6 +803,99 @@ if [ "$rc" -eq 11 ] && [ ! -d "$stale_lock" ]; then
 else
   not_ok wait_stale_lock_cleaned "rc=$rc lock_exists=$([ -d "$stale_lock" ] && echo yes || echo no) err=$(cat "$SB_DIR/err")"
 fi
+
+# --- 7. Preflight regressions (Spec & Counterexample findings) ------------------------
+# 7a. Persistent timeline failure in mq wait escalates 20 after 30m with exponential backoff.
+sc_init wait_timeline_err_timeout_20
+sc_file wait_timeline_err_timeout_20 repo.json '{"default_branch":"main"}'
+sc_file wait_timeline_err_timeout_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
+sc_call wait_timeline_err_timeout_20 'api repos/o/r' repo.json
+sc_call wait_timeline_err_timeout_20 'api graphql *mergeQueueEntry*number=7' pr-open.json*6
+sc_call wait_timeline_err_timeout_20 'api graphql *timelineItems*number=7' 500*6
+run_mq -d "$(sc_dir wait_timeline_err_timeout_20)" wait_timeline_err_timeout_20 20 '^indeterminate pr=7 .*detail=unreadable-timeline$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+assert_calls wait_timeline_err_timeout_20 '^sleep 600$' 2
+
+# 7b. Unparseable att2 timestamp fails closed (13), and queued post-merge rerun retries then passes (0).
+sc_init wait_att2_unparseable_13
+sc_file wait_att2_unparseable_13 repo.json '{"default_branch":"main"}'
+sc_file wait_att2_unparseable_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
+sc_file wait_att2_unparseable_13 comp.json '{"status":"identical"}'
+sc_file wait_att2_unparseable_13 rules.json "$(mk_rules_queue)"
+sc_file wait_att2_unparseable_13 runs.json "$(mk_mg_runs 2)"
+sc_file wait_att2_unparseable_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_att2_unparseable_13 att2.json "$(mk_att 2 completed '"success"' 2026-12-14T10:04:00+00:00)"
+sc_call wait_att2_unparseable_13 'api repos/o/r' repo.json
+sc_call wait_att2_unparseable_13 'api graphql *pullRequest*number=7' pr-merged.json
+sc_call wait_att2_unparseable_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.json
+sc_call wait_att2_unparseable_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call wait_att2_unparseable_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
+sc_call wait_att2_unparseable_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_att2_unparseable_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2.json
+run_mq -d "$(sc_dir wait_att2_unparseable_13)" wait_att2_unparseable_13 13 '^merged-unverified .* rerun before merge or has unparseable' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+sc_init wait_att2_queued_then_post_merge_ok
+sc_file wait_att2_queued_then_post_merge_ok repo.json '{"default_branch":"main"}'
+sc_file wait_att2_queued_then_post_merge_ok pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
+sc_file wait_att2_queued_then_post_merge_ok comp.json '{"status":"identical"}'
+sc_file wait_att2_queued_then_post_merge_ok rules.json "$(mk_rules_queue)"
+sc_file wait_att2_queued_then_post_merge_ok runs.json "$(mk_mg_runs 2)"
+sc_file wait_att2_queued_then_post_merge_ok att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_att2_queued_then_post_merge_ok att2-q.json '{"id":'"$RUN_MG"',"run_attempt":2,"head_sha":"'"$SHA_LANDED"'","status":"queued","conclusion":null,"created_at":"2026-12-14T10:00:05Z","run_started_at":null}'
+sc_file wait_att2_queued_then_post_merge_ok att2-ok.json "$(mk_att 2 in_progress null 2026-12-14T10:06:00Z)"
+sc_file wait_att2_queued_then_post_merge_ok jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0)"
+sc_call wait_att2_queued_then_post_merge_ok 'api repos/o/r' repo.json
+sc_call wait_att2_queued_then_post_merge_ok 'api graphql *pullRequest*number=7' pr-merged.json*2
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/compare/$SHA_LANDED...main" comp.json*2
+sc_call wait_att2_queued_then_post_merge_ok 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json*2
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json*2
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json*2
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2-q.json
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2-ok.json
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
+run_mq -d "$(sc_dir wait_att2_queued_then_post_merge_ok)" wait_att2_queued_then_post_merge_ok 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 7c. Non-15368 required check fails closed in enqueue (15) and wait (13).
+setup_enq_base enq_unpinned_integration_15 "$base_plain"
+sc_file enq_unpinned_integration_15 rules.json '[{"type":"merge_queue","parameters":{"merge_method":"SQUASH"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-required","integration_id":15368},{"context":"ci-health","integration_id":null}]}}]'
+sc_call enq_unpinned_integration_15 'api repos/o/r' repo.json
+sc_call enq_unpinned_integration_15 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_unpinned_integration_15)" enq_unpinned_integration_15 15 '^refused: required status checks .*integration_id 15368' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+
+# 7d. Two open PRs sharing same head branch/SHA escalates (20, zero mutation).
+setup_enq_base enq_duplicate_open_pr_20 "$base_plain"
+sc_file enq_duplicate_open_pr_20 openprs.json '[{"number":6,"head":{"sha":"'"$SHA_HEAD"'"}},{"number":7,"head":{"sha":"'"$SHA_HEAD"'"}}]'
+sc_call enq_duplicate_open_pr_20 'api repos/o/r' repo.json
+sc_call enq_duplicate_open_pr_20 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_duplicate_open_pr_20 'api graphql *pullRequest*number=7' pr.json
+sc_call enq_duplicate_open_pr_20 'api repos/o/r/branches/main' branch.json
+sc_call enq_duplicate_open_pr_20 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_duplicate_open_pr_20)" -e 'multiple open PRs share head branch' enq_duplicate_open_pr_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_duplicate_open_pr_20 'enqueuePullRequest' 0
+
+# 7e. head_index == -1 (head missing from timeline) does not match older events.
+sc_init wait_missing_head_tl_ignores_stale_removal
+sc_file wait_missing_head_tl_ignores_stale_removal repo.json '{"default_branch":"main"}'
+sc_file wait_missing_head_tl_ignores_stale_removal pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
+sc_file wait_missing_head_tl_ignores_stale_removal tl.json '{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"PullRequestCommit","commit":{"oid":"'"$SHA_HEAD2"'"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T09:00:00Z","reason":"failed_checks","actor":{"login":"github-merge-queue"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}}]}}}}}'
+sc_call wait_missing_head_tl_ignores_stale_removal 'api repos/o/r' repo.json
+sc_call wait_missing_head_tl_ignores_stale_removal 'api graphql *mergeQueueEntry*number=7' pr-open.json*4
+sc_call wait_missing_head_tl_ignores_stale_removal 'api graphql *timelineItems*number=7' tl.json*4
+run_mq -d "$(sc_dir wait_missing_head_tl_ignores_stale_removal)" wait_missing_head_tl_ignores_stale_removal 20 '^indeterminate pr=7 .*detail=unqueued-without-removal-event$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 7f. Same-head re-enqueue ignores earlier attempt's RemovedFromMergeQueueEvent before AddedToMergeQueueEvent.
+sc_init wait_reenqueue_ignores_prior_removal
+sc_file wait_reenqueue_ignores_prior_removal repo.json '{"default_branch":"main"}'
+sc_file wait_reenqueue_ignores_prior_removal pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
+sc_file wait_reenqueue_ignores_prior_removal pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
+sc_file wait_reenqueue_ignores_prior_removal tl.json "$(mk_tl_ready "$SHA_HEAD" ',{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-14T10:01:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T10:02:00Z","reason":"failed_checks","actor":{"login":"github-merge-queue"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}},{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-14T10:03:00Z"}')"
+sc_call wait_reenqueue_ignores_prior_removal 'api repos/o/r' repo.json
+sc_call wait_reenqueue_ignores_prior_removal 'api graphql *mergeQueueEntry*number=7' pr-open.json
+sc_call wait_reenqueue_ignores_prior_removal 'api graphql *timelineItems*number=7' tl.json
+sc_call wait_reenqueue_ignores_prior_removal 'api graphql *mergeQueueEntry*number=7' pr-closed.json
+run_mq -d "$(sc_dir wait_reenqueue_ignores_prior_removal)" wait_reenqueue_ignores_prior_removal 11 "^closed pr=7 head=$SHA_HEAD\$" -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 7g. refs/* rejected on --base.
+run_mq -e 'must be a branch name, not a refs/\* path' mode_rejects_refs_prefix 2 '^$' -- mode --repo o/r --base refs/heads/main
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -68,7 +68,7 @@ Follow the shared review loop's [Merge path](../../_shared/REVIEW-LOOP.md#merge-
 
 ## 9. Enabling or disabling GitHub's native merge queue
 
-Because the portfolio standard uses real fast checks on both `pull_request` and `merge_group` (with no `Placeholder` step and no `MERGE_QUEUE` variable), enabling or disabling the merge queue is an atomic GitHub ruleset update performed only by the repository owner.
+Because every required `ci-*` job runs for real on both ready `pull_request` and `merge_group` events (no placeholder checks), enabling or disabling the merge queue is an atomic GitHub ruleset update performed only by the repository owner.
 
 ### Enable queue mode
 
