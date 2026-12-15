@@ -278,6 +278,12 @@ now() {
   printf '%s\n' "$v"
 }
 
+mq_lock_mkdir() { # <dir> — exclusive directory creation (prefer GNU mkdir on Ubuntu 26.04 uutils hosts)
+  local lock_mkdir=mkdir
+  if command -v gnumkdir >/dev/null 2>&1; then lock_mkdir=gnumkdir; fi
+  "$lock_mkdir" "$1" 2>/dev/null
+}
+
 mq_sleep() { # <seconds>
   local s=${1:-} t tries=0
   [[ $s =~ ^[0-9]+$ ]] || die 2 "mq_sleep: not a whole number of seconds: $s"
@@ -286,7 +292,7 @@ mq_sleep() { # <seconds>
     return 0
   fi
   _mq_clock_file
-  until mkdir "$MQ_CLOCK_FILE.lock" 2>/dev/null; do
+  until mq_lock_mkdir "$MQ_CLOCK_FILE.lock"; do
     tries=$((tries + 1))
     [ "$tries" -lt 3000 ] || die 2 "fake clock lock $MQ_CLOCK_FILE.lock held for 30 s"
     sleep 0.01
@@ -1226,7 +1232,7 @@ mq_watch_lock_release() {
   if [ "${_MQ_LOCK_OWNED:-0}" -eq 1 ] && [ -n "${_MQ_LOCK_DIR:-}" ]; then
     mtx="${_MQ_LOCK_DIR}.mtx"
     while [ "$i" -lt 10 ]; do
-      if mkdir "$mtx" 2>/dev/null; then
+      if mq_lock_mkdir "$mtx"; then
         got_mtx=1
         break
       fi
@@ -1253,7 +1259,7 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
   mkdir -p "$lock_parent" || die 2 "wait: cannot create watcher lock directory $lock_parent"
 
   # Serialize lock acquisition and confirmed-dead reclaim with a short-lived local mutex (C-009).
-  while ! mkdir "$mtx" 2>/dev/null; do
+  while ! mq_lock_mkdir "$mtx"; do
     mtx_tries=$((mtx_tries + 1))
     if [ "$mtx_tries" -ge 40 ]; then
       printf 'mq: wait: watcher lock mutex %s busy; escalate without starting a second watcher\n' "$mtx" >&2
@@ -1262,7 +1268,7 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
     sleep 0.05
   done
 
-  if mkdir "$lock_dir" 2>/dev/null; then
+  if mq_lock_mkdir "$lock_dir"; then
     printf '%s\n' "$$" >"$lock_dir/pid"
     _MQ_LOCK_DIR=$lock_dir
     _MQ_LOCK_OWNED=1
@@ -1280,7 +1286,7 @@ mq_watch_lock_acquire() { # <repo> <pr> <head>
       printf 'mq: wait: failed to clear stale watcher lock %s\n' "$lock_dir" >&2
       exit 20
     }
-    if mkdir "$lock_dir" 2>/dev/null; then
+    if mq_lock_mkdir "$lock_dir"; then
       printf '%s\n' "$$" >"$lock_dir/pid"
       _MQ_LOCK_DIR=$lock_dir
       _MQ_LOCK_OWNED=1

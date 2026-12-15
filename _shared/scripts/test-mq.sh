@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline regression suite for _shared/scripts/mq (macOS /bin/bash 3.2 & Linux bash).
-# Every gh call goes through testdata/mq/fake-gh; every sleep uses the fake clock.
+# Every gh call goes through testdata/mq/fake-gh; mq sleeps use the fake clock.
+# Harness synchronization in the concurrent-reader checks uses real sleeps.
 # shellcheck disable=SC2016 # snippets and jq scripts are single-quoted on purpose
 set -euo pipefail
 
@@ -219,7 +220,7 @@ run_mq -e 'enqueue: --checkout directory does not exist' usage_enqueue_bad_check
 # Prove mq mode runs without yq on PATH.
 no_yq_bin="$t/no-yq-bin"
 mkdir -p "$no_yq_bin"
-for tool in env bash jq git awk grep sed tr cat rm mkdir rmdir mv mktemp cut date shasum sha256sum sleep; do
+for tool in env bash jq git awk grep sed tr cat rm mkdir gnumkdir rmdir mv mktemp cut date shasum sha256sum sleep; do
   p=$(command -v "$tool" 2>/dev/null || true)
   [ -n "$p" ] && ln -sf "$p" "$no_yq_bin/$tool"
 done
@@ -1647,6 +1648,110 @@ sc_call enq_elapsed_deadline_green_after_10800_20 'api graphql *mergeQueueEntry*
 sc_call enq_elapsed_deadline_green_after_10800_20 'api repos/o/r/branches/main' branch.json+optional*80
 run_mq -C "$co_plain" -d "$(sc_dir enq_elapsed_deadline_green_after_10800_20)" -e 'timed out waiting for post-ready pull_request checks' enq_elapsed_deadline_green_after_10800_20 20 '^$' -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
 assert_calls enq_elapsed_deadline_green_after_10800_20 'enqueuePullRequest' 0
+
+# 10. Exclusive lock safety (PR #101 / Ubuntu 26.04 uutils mkdir) and concurrent fake-gh reads.
+readers_dir="$here/testdata/mq/fake_gh_concurrent_consumption"
+run_sourced_mq() { # <name> <scen_dir> <snippet>
+  local name=$1 scen=$2 snippet=$3 rc=0
+  make_sandbox "$name"
+  (
+    cd "$SB_DIR/cwd"
+    env \
+      PATH="$SB_BIN:$PATH" \
+      HOME="$SB_HOME" \
+      XDG_STATE_HOME="$SB_HOME/.local/state" \
+      MQ_SLEEP=fake \
+      MQ_TEST_NOW=1796083200 \
+      MQ_TEST_STATE="$SB_STATE" \
+      MQ_TEST_SCENARIO="$scen" \
+      MQ_TEST_CALLS="$SB_CALLS" \
+      "$BASH" -c '. "$1"; eval "$2"' _ "$mq" "$snippet"
+  ) >"$SB_DIR/out" 2>"$SB_DIR/err" || rc=$?
+  return "$rc"
+}
+
+# 10a. Concurrent fake-gh consumption (PR #101): 5 groups of 4 overlapping readers consume 20 answers.
+if run_sourced_mq fake_gh_concurrent_consumption "$readers_dir" '. "$MQ_TEST_SCENARIO/readers.sh" normal'; then
+  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$readers_dir" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
+  if [ "$(cat "$SB_DIR/out")" = 20 ] && [ ! -s "$SB_STATE/errors" ] && [ -z "$unconsumed" ]; then
+    ok fake_gh_concurrent_consumption
+  else
+    not_ok fake_gh_concurrent_consumption "out=$(cat "$SB_DIR/out") errors=$(cat "$SB_STATE/errors" 2>/dev/null || true) unconsumed=$unconsumed"
+  fi
+else
+  not_ok fake_gh_concurrent_consumption "snippet failed: $(tr '\n' ' ' <"$SB_DIR/err")"
+fi
+assert_calls fake_gh_concurrent_consumption '^gh api repos/o/r/pulls/1$' 20
+
+# 10b. Injected reader failure diagnostics (PR #101): require the injected failure alone.
+expect_reader_failure() { # <mode> <stderr_re>
+  local mode=$1 re=$2 name="fake_gh_reader_$1" rc=0 unconsumed=''
+  run_sourced_mq "$name" "$readers_dir" ". \"\$MQ_TEST_SCENARIO/readers.sh\" $mode" || rc=$?
+  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$readers_dir" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
+  if [ "$rc" -eq 0 ]; then
+    not_ok "$name: expected nonzero exit"
+  elif ! grep -Eq -- "$re" "$SB_DIR/err"; then
+    not_ok "$name: stderr lacks /$re/" "$(tr '\n' ' ' <"$SB_DIR/err")"
+  elif [ "$(cat "$SB_DIR/out")" != 19 ] || [ -s "$SB_STATE/errors" ] || grep -Eq 'overlap unconfirmed|fake gh: cannot list unconsumed lines' "$SB_DIR/err"; then
+    not_ok "$name: expected only the injected failure" "out=$(cat "$SB_DIR/out") err=$(tr '\n' ' ' <"$SB_DIR/err")"
+  elif [ "$mode" = startup ]; then
+    if grep -Eq 'unconsumed: line 1: .* \(1 left\)$' <<<"$unconsumed"; then
+      ok "$name"
+    else
+      not_ok "$name: lost the spare answer" "$unconsumed"
+    fi
+  elif [ -n "$unconsumed" ]; then
+    not_ok "$name: expected all answers consumed" "$unconsumed"
+  else
+    ok "$name"
+  fi
+}
+expect_reader_failure startup 'reader 3 .*stage=startup .*transport.*injected startup failure'
+expect_reader_failure missing 'reader 2 exit=0 .*missing result'
+expect_reader_failure response 'reader 4 .*stage=response .*transport.*injected lost response'
+
+# 10c. Excess repeat call reports unexpected call with zero unconsumed lines (PR #101).
+sc_init fake_gh_rejects_excess_repeat
+sc_file fake_gh_rejects_excess_repeat pr-a.json '{"number":1,"title":"a"}'
+sc_call fake_gh_rejects_excess_repeat 'api repos/o/r/pulls/1' 'pr-a.json*3'
+if run_sourced_mq fake_gh_rejects_excess_repeat "$(sc_dir fake_gh_rejects_excess_repeat)" 'r=; for i in 1 2 3 4; do gh_call x api repos/o/r/pulls/1; r="$r $MQ_ERR"; done; echo $r'; then
+  unconsumed=$(MQ_TEST_STATE="$SB_STATE" MQ_TEST_SCENARIO="$(sc_dir fake_gh_rejects_excess_repeat)" MQ_TEST_CALLS="$SB_CALLS" "$BASH" "$fake_gh" __mq_unconsumed 2>&1 || true)
+  if [ "$(cat "$SB_DIR/out")" = 'ok ok ok transport' ] && grep -Eq 'unexpected call: api repos/o/r/pulls/1$' "$SB_STATE/errors" && [ -z "$unconsumed" ]; then
+    ok fake_gh_rejects_excess_repeat
+  else
+    not_ok fake_gh_rejects_excess_repeat "out=$(cat "$SB_DIR/out") err=$(cat "$SB_STATE/errors" 2>/dev/null || true) unconsumed=$unconsumed"
+  fi
+else
+  not_ok fake_gh_rejects_excess_repeat "snippet failed"
+fi
+
+# 10d. mq_lock_mkdir prefers gnumkdir when present on PATH (Ubuntu 26.04 uutils mkdir safety).
+make_sandbox wait_prefers_gnumkdir_shim
+shim_bin="$SB_BIN"
+real_mkdir=$(command -v mkdir)
+gnumkdir_log="$SB_DIR/gnumkdir.log"
+cat >"$shim_bin/gnumkdir" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >>"$gnumkdir_log"
+exec "$real_mkdir" "\$@"
+EOF
+chmod +x "$shim_bin/gnumkdir"
+run_mq -d "$(sc_dir wait_merged_ahead_another_pr_landed)" -E "PATH=$shim_bin:$PATH" wait_prefers_gnumkdir 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
+if grep -Eq '\.lock\.mtx$' "$gnumkdir_log" && grep -Eq '\.lock$' "$gnumkdir_log"; then
+  ok wait_prefers_gnumkdir_invoked
+else
+  not_ok wait_prefers_gnumkdir_invoked "log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
+fi
+sc_init sleep_prefers_gnumkdir
+if run_sourced_mq sleep_prefers_gnumkdir "$(sc_dir sleep_prefers_gnumkdir)" "PATH=\"$shim_bin:\$PATH\"; mq_sleep 60"; then
+  if grep -Eq 'clock\.lock$' "$gnumkdir_log"; then
+    ok sleep_prefers_gnumkdir_invoked
+  else
+    not_ok sleep_prefers_gnumkdir_invoked "log=$(tr '\n' ' ' <"$gnumkdir_log" 2>/dev/null || true)"
+  fi
+else
+  not_ok sleep_prefers_gnumkdir_invoked "mq_sleep failed"
+fi
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
