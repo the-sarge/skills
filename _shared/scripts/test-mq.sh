@@ -1777,6 +1777,24 @@ else
   not_ok fake_gh_rejects_excess_repeat "snippet failed"
 fi
 
+# Concurrent fake sleeps must preserve every increment, in any completion order.
+if run_sourced_mq concurrent_clock "$readers_dir" '
+  children=()
+  for ((i=0; i<20; i++)); do
+    mq_sleep 1 &
+    children+=("$!")
+  done
+  failed=0
+  for pid in "${children[@]}"; do wait "$pid" || failed=1; done
+  now
+  [ "$failed" = 0 ]
+' && [ "$(cat "$SB_DIR/out")" = 1796083220 ] && [ ! -s "$SB_DIR/err" ]; then
+  ok concurrent_clock
+else
+  not_ok concurrent_clock "$(cat "$SB_DIR/out" "$SB_DIR/err")"
+fi
+assert_calls concurrent_clock '^sleep 1$' 20
+
 # 10d. mq_lock_mkdir prefers gnumkdir across all 5 exclusive lock sites (acquire/release mtx, fresh lock, stale reclaim, clock lock).
 make_sandbox wait_prefers_gnumkdir_shim
 shim_bin="$SB_BIN"
@@ -1844,6 +1862,17 @@ if [ "\${1:-}" = -p ]; then exec "$real_mkdir" "\$@"; fi
 exit 0
 EOF
 chmod +x "$uutils_bin/mkdir"
+# Exercise the held directory with no GNU companion and a false-success mkdir.
+if run_sourced_mq fake_gh_uutils "$readers_dir" "PATH=\"$uutils_bin\"; . \"\$MQ_TEST_SCENARIO/readers.sh\" normal" &&
+   [ "$(cat "$SB_DIR/out")" = 20 ] && [ "$(cat "$SB_STATE/remaining")" = 0 ] &&
+   [ ! -s "$SB_STATE/errors" ] && [ ! -s "$SB_DIR/err" ]; then
+  ok fake_gh_uutils
+else
+  not_ok fake_gh_uutils "$(cat "$SB_DIR/out" "$SB_DIR/err")"
+fi
+assert_calls fake_gh_uutils '^gh api repos/o/r/pulls/1$' 20
+
+make_sandbox wait_uutils_mkdir_fallback
 sc_init wait_uutils_mkdir_fallback
 sc_file wait_uutils_mkdir_fallback repo.json '{"default_branch":"main"}'
 sc_file wait_uutils_mkdir_fallback pr-closed.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"

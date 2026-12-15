@@ -58,6 +58,10 @@ for first in 1 5 9 13 17; do
       # can count unused answers while these readers are still consuming them.
       sleep 0.05 || { printf 'polling sleep exited %d\n' "$?" >&2; break; }
     done
+    if [ -s "$MQ_TEST_CALLS" ] || [ -e "$MQ_TEST_STATE/remaining" ]; then
+      echo 'fixture consumed while the lock was held' >&2
+      overlap=0
+    fi
     if rmdir "$lock"; then
       trap - EXIT
     else
@@ -78,6 +82,13 @@ for first in 1 5 9 13 17; do
       printf 'reader %d exit=%d stage=%s %s %s\n' "$i" "$rc" "$stage" "$result" "$(cat "err.$i")" >&2
     fi
   done
+  if [ "$1" = normal ] && [ "$first" = 1 ]; then
+    if [ "$successes" != 4 ] || [ "$(cat "$MQ_TEST_STATE/remaining")" != 16 ] ||
+       [ "$(grep -cx 'gh api repos/o/r/pulls/1' "$MQ_TEST_CALLS")" != 4 ]; then
+      echo 'expected four successful calls and 16 answers remaining' >&2
+      overlap=0
+    fi
+  fi
   if [ "$overlap" = 0 ]; then break; fi
 done
 echo "$successes"
