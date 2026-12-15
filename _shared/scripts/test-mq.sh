@@ -456,6 +456,13 @@ mk_att() { # <att> <status> <conclusion> <started_at> [head_sha]
   printf '{"id":%s,"run_attempt":%s,"head_sha":"%s","status":"%s","conclusion":%s,"run_started_at":"%s"}' \
     "$RUN_MG" "$1" "${5:-$SHA_LANDED}" "$2" "$3" "$4"
 }
+mk_ci_yml_contents() { # [with_health:0|1]
+  local yml='name: ci\njobs:\n  ci-required:\n    runs-on: ubuntu-latest\n'
+  if [ "${1:-0}" = 1 ]; then
+    yml="${yml}  ci-health:\n    needs: [ci-required]\n    runs-on: ubuntu-latest\n"
+  fi
+  printf '%b' "$yml" | jq -Rs '{encoding: "base64", content: @base64}'
+}
 
 # 4a. Normal merged verification (identical ancestry, ci-required + ci-health both pass).
 sc_init wait_merged_identical
@@ -466,6 +473,7 @@ sc_file wait_merged_identical comp.json '{"status":"identical"}'
 sc_file wait_merged_identical rules.json "$(mk_rules_queue ci-health)"
 sc_file wait_merged_identical runs.json "$(mk_mg_runs 1)"
 sc_file wait_merged_identical att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_merged_identical ci.json "$(mk_ci_yml_contents 1)"
 sc_file wait_merged_identical jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 1)"
 sc_call wait_merged_identical 'api repos/o/r' repo.json
 sc_call wait_merged_identical 'api graphql *pullRequest*number=7' pr-live.json
@@ -474,6 +482,7 @@ sc_call wait_merged_identical "api repos/o/r/compare/$SHA_LANDED...main" comp.js
 sc_call wait_merged_identical 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_merged_identical "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_merged_identical "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_merged_identical "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_merged_identical "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_merged_identical)" wait_merged_identical 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
 assert_calls wait_merged_identical '^sleep 120$' 1
@@ -486,6 +495,7 @@ sc_file wait_merged_ahead_another_pr_landed comp.json '{"status":"ahead","ahead_
 sc_file wait_merged_ahead_another_pr_landed rules.json "$(mk_rules_queue ci-health)"
 sc_file wait_merged_ahead_another_pr_landed runs.json "$(mk_mg_runs 1)"
 sc_file wait_merged_ahead_another_pr_landed att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_merged_ahead_another_pr_landed ci.json "$(mk_ci_yml_contents 1)"
 sc_file wait_merged_ahead_another_pr_landed jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 1)"
 sc_call wait_merged_ahead_another_pr_landed 'api repos/o/r' repo.json
 sc_call wait_merged_ahead_another_pr_landed 'api graphql *pullRequest*number=7' pr-merged.json
@@ -493,6 +503,7 @@ sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/compare/$SHA_LANDED..
 sc_call wait_merged_ahead_another_pr_landed 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_merged_ahead_another_pr_landed "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_merged_ahead_another_pr_landed)" wait_merged_ahead_another_pr_landed 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED run=$RUN_MG " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -517,6 +528,7 @@ sc_file wait_incomplete_then_verified runs-empty.json '{"total_count":0,"workflo
 sc_file wait_incomplete_then_verified runs.json "$(mk_mg_runs 1)"
 sc_file wait_incomplete_then_verified att1-prog.json "$(mk_att 1 in_progress null 2026-12-14T10:01:00Z)"
 sc_file wait_incomplete_then_verified att1-ok.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_incomplete_then_verified ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_incomplete_then_verified jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0)"
 sc_call wait_incomplete_then_verified 'api repos/o/r' repo.json
 sc_call wait_incomplete_then_verified 'api graphql *pullRequest*number=7' pr-nomc.json
@@ -534,6 +546,7 @@ sc_call wait_incomplete_then_verified "api repos/o/r/compare/$SHA_LANDED...main"
 sc_call wait_incomplete_then_verified 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_incomplete_then_verified "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_incomplete_then_verified "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1-ok.json
+sc_call wait_incomplete_then_verified "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_incomplete_then_verified "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_incomplete_then_verified)" wait_incomplete_then_verified 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -562,6 +575,7 @@ sc_file wait_post_merge_rerun_after_green_ok rules.json "$(mk_rules_queue)"
 sc_file wait_post_merge_rerun_after_green_ok runs.json "$(mk_mg_runs 2)"
 sc_file wait_post_merge_rerun_after_green_ok att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
 sc_file wait_post_merge_rerun_after_green_ok att2.json "$(mk_att 2 completed '"success"' 2026-12-14T10:09:00Z)"
+sc_file wait_post_merge_rerun_after_green_ok ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_post_merge_rerun_after_green_ok jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0)"
 sc_call wait_post_merge_rerun_after_green_ok 'api repos/o/r' repo.json
 sc_call wait_post_merge_rerun_after_green_ok 'api graphql *pullRequest*number=7' pr-merged.json
@@ -570,6 +584,7 @@ sc_call wait_post_merge_rerun_after_green_ok 'api repos/o/r/rules/branches/main?
 sc_call wait_post_merge_rerun_after_green_ok "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_post_merge_rerun_after_green_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
 sc_call wait_post_merge_rerun_after_green_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2.json
+sc_call wait_post_merge_rerun_after_green_ok "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_post_merge_rerun_after_green_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_post_merge_rerun_after_green_ok)" wait_post_merge_rerun_after_green_ok 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -598,6 +613,7 @@ sc_file wait_skipped_task_13 comp.json '{"status":"identical"}'
 sc_file wait_skipped_task_13 rules.json "$(mk_rules_queue)"
 sc_file wait_skipped_task_13 runs.json "$(mk_mg_runs 1)"
 sc_file wait_skipped_task_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_skipped_task_13 ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_skipped_task_13 jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0 'Run task ci' skipped)"
 sc_call wait_skipped_task_13 'api repos/o/r' repo.json
 sc_call wait_skipped_task_13 'api graphql *pullRequest*number=7' pr-merged.json
@@ -605,6 +621,7 @@ sc_call wait_skipped_task_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.jso
 sc_call wait_skipped_task_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_skipped_task_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_skipped_task_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_skipped_task_13 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_skipped_task_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_skipped_task_13)" wait_skipped_task_13 13 '^merged-unverified .* failed verification \(fail:exec-step-skipped' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -761,6 +778,7 @@ sc_file wait_job_after_merge_13 comp.json '{"status":"identical"}'
 sc_file wait_job_after_merge_13 rules.json "$(mk_rules_queue)"
 sc_file wait_job_after_merge_13 runs.json "$(mk_mg_runs 1)"
 sc_file wait_job_after_merge_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_job_after_merge_13 ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_job_after_merge_13 jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:06:00Z 0)"
 sc_call wait_job_after_merge_13 'api repos/o/r' repo.json
 sc_call wait_job_after_merge_13 'api graphql *pullRequest*number=7' pr-merged.json
@@ -768,6 +786,7 @@ sc_call wait_job_after_merge_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.
 sc_call wait_job_after_merge_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_job_after_merge_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_job_after_merge_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_job_after_merge_13 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_job_after_merge_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_job_after_merge_13)" wait_job_after_merge_13 13 '^merged-unverified .* failed verification \(fail:completed-after-merge' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -778,6 +797,7 @@ sc_file wait_placeholder_step_13 comp.json '{"status":"identical"}'
 sc_file wait_placeholder_step_13 rules.json "$(mk_rules_queue)"
 sc_file wait_placeholder_step_13 runs.json "$(mk_mg_runs 1)"
 sc_file wait_placeholder_step_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_placeholder_step_13 ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_placeholder_step_13 jobs.json '{"total_count":1,"jobs":[{"id":1001,"run_id":'"$RUN_MG"',"run_attempt":1,"head_sha":"'"$SHA_LANDED"'","name":"ci-required","status":"completed","conclusion":"success","completed_at":"2026-12-14T10:04:30Z","steps":[{"name":"Placeholder","conclusion":"success"},{"name":"Run task ci","conclusion":"success"}]}]}'
 sc_call wait_placeholder_step_13 'api repos/o/r' repo.json
 sc_call wait_placeholder_step_13 'api graphql *pullRequest*number=7' pr-merged.json
@@ -785,6 +805,7 @@ sc_call wait_placeholder_step_13 "api repos/o/r/compare/$SHA_LANDED...main" comp
 sc_call wait_placeholder_step_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_placeholder_step_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_placeholder_step_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_placeholder_step_13 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_placeholder_step_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_placeholder_step_13)" wait_placeholder_step_13 13 '^merged-unverified .* failed verification \(fail:placeholder-step' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -852,6 +873,7 @@ sc_file wait_att2_queued_then_post_merge_ok runs.json "$(mk_mg_runs 2)"
 sc_file wait_att2_queued_then_post_merge_ok att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
 sc_file wait_att2_queued_then_post_merge_ok att2-q.json '{"id":'"$RUN_MG"',"run_attempt":2,"head_sha":"'"$SHA_LANDED"'","status":"queued","conclusion":null,"created_at":"2026-12-14T10:00:05Z","run_started_at":null}'
 sc_file wait_att2_queued_then_post_merge_ok att2-ok.json "$(mk_att 2 in_progress null 2026-12-14T10:06:00Z)"
+sc_file wait_att2_queued_then_post_merge_ok ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_att2_queued_then_post_merge_ok jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0)"
 sc_call wait_att2_queued_then_post_merge_ok 'api repos/o/r' repo.json
 sc_call wait_att2_queued_then_post_merge_ok 'api graphql *pullRequest*number=7' pr-merged.json*2
@@ -861,6 +883,7 @@ sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs?event=me
 sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json*2
 sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2-q.json
 sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2-ok.json
+sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_att2_queued_then_post_merge_ok "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_att2_queued_then_post_merge_ok)" wait_att2_queued_then_post_merge_ok 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -1028,6 +1051,7 @@ sc_file wait_att_missing_then_valid_0 rules.json "$(mk_rules_queue)"
 sc_file wait_att_missing_then_valid_0 runs-null.json '{"total_count":1,"workflow_runs":[{"id":'"$RUN_MG"',"path":".github/workflows/ci.yml","event":"merge_group","head_branch":"gh-readonly-queue/main/pr-7-'"$SHA_BASE"'","head_sha":"'"$SHA_LANDED"'","status":"completed","conclusion":"success","run_attempt":null,"html_url":"https://github.com/o/r/actions/runs/'"$RUN_MG"'"}]}'
 sc_file wait_att_missing_then_valid_0 runs-ok.json "$(mk_mg_runs 1)"
 sc_file wait_att_missing_then_valid_0 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_att_missing_then_valid_0 ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_att_missing_then_valid_0 jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0)"
 sc_call wait_att_missing_then_valid_0 'api repos/o/r' repo.json
 sc_call wait_att_missing_then_valid_0 'api graphql *mergeQueueEntry*number=7' pr-merged.json*2
@@ -1036,6 +1060,7 @@ sc_call wait_att_missing_then_valid_0 'api repos/o/r/rules/branches/main?per_pag
 sc_call wait_att_missing_then_valid_0 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs-null.json
 sc_call wait_att_missing_then_valid_0 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs-ok.json
 sc_call wait_att_missing_then_valid_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_att_missing_then_valid_0 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_att_missing_then_valid_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_att_missing_then_valid_0)" wait_att_missing_then_valid_0 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -1101,6 +1126,7 @@ sc_file wait_jobs_missing_ci_health_then_complete_0 comp.json '{"status":"identi
 sc_file wait_jobs_missing_ci_health_then_complete_0 rules.json "$(mk_rules_queue ci-health)"
 sc_file wait_jobs_missing_ci_health_then_complete_0 runs.json "$(mk_mg_runs 1)"
 sc_file wait_jobs_missing_ci_health_then_complete_0 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_jobs_missing_ci_health_then_complete_0 ci.json "$(mk_ci_yml_contents 1)"
 sc_file wait_jobs_missing_ci_health_then_complete_0 jobs-partial.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:00Z 0)"
 sc_file wait_jobs_missing_ci_health_then_complete_0 jobs-full.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 1)"
 sc_call wait_jobs_missing_ci_health_then_complete_0 'api repos/o/r' repo.json
@@ -1109,6 +1135,7 @@ sc_call wait_jobs_missing_ci_health_then_complete_0 "api repos/o/r/compare/$SHA_
 sc_call wait_jobs_missing_ci_health_then_complete_0 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json*2
 sc_call wait_jobs_missing_ci_health_then_complete_0 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json*2
 sc_call wait_jobs_missing_ci_health_then_complete_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json*2
+sc_call wait_jobs_missing_ci_health_then_complete_0 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json*2
 sc_call wait_jobs_missing_ci_health_then_complete_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs-partial.json
 sc_call wait_jobs_missing_ci_health_then_complete_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs-full.json
 run_mq -d "$(sc_dir wait_jobs_missing_ci_health_then_complete_0)" wait_jobs_missing_ci_health_then_complete_0 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
@@ -1175,13 +1202,17 @@ sc_file wait_removed_live_rule_skipped_lane_13 comp.json '{"status":"identical"}
 sc_file wait_removed_live_rule_skipped_lane_13 rules.json "$(mk_rules_queue)"
 sc_file wait_removed_live_rule_skipped_lane_13 runs.json "$(mk_mg_runs 1)"
 sc_file wait_removed_live_rule_skipped_lane_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_removed_live_rule_skipped_lane_13 ci.json "$(mk_ci_yml_contents 1)"
+sc_file wait_removed_live_rule_skipped_lane_13 jobs-partial.json '{"total_count":2,"jobs":[{"id":1001,"run_id":'"$RUN_MG"',"run_attempt":1,"head_sha":"'"$SHA_LANDED"'","name":"ci-required","status":"completed","conclusion":"success","completed_at":"2026-12-14T10:04:00Z","steps":[{"name":"Run task ci","conclusion":"success"}]}]}'
 sc_file wait_removed_live_rule_skipped_lane_13 jobs.json '{"total_count":2,"jobs":[{"id":1001,"run_id":'"$RUN_MG"',"run_attempt":1,"head_sha":"'"$SHA_LANDED"'","name":"ci-required","status":"completed","conclusion":"success","completed_at":"2026-12-14T10:04:00Z","steps":[{"name":"Run task ci","conclusion":"success"}]},{"id":1002,"run_id":'"$RUN_MG"',"run_attempt":1,"head_sha":"'"$SHA_LANDED"'","name":"ci-health","status":"completed","conclusion":"skipped","completed_at":"2026-12-14T10:04:10Z","steps":[]}]}'
 sc_call wait_removed_live_rule_skipped_lane_13 'api repos/o/r' repo.json
-sc_call wait_removed_live_rule_skipped_lane_13 'api graphql *mergeQueueEntry*number=7' pr-merged.json
-sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.json
-sc_call wait_removed_live_rule_skipped_lane_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
-sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
-sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_removed_live_rule_skipped_lane_13 'api graphql *mergeQueueEntry*number=7' pr-merged.json*2
+sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.json*2
+sc_call wait_removed_live_rule_skipped_lane_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json*2
+sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json*2
+sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json*2
+sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json*2
+sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs-partial.json
 sc_call wait_removed_live_rule_skipped_lane_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_removed_live_rule_skipped_lane_13)" wait_removed_live_rule_skipped_lane_13 13 '^merged-unverified .*fail:job-conclusion-skipped\(ci-health\)' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -1206,6 +1237,7 @@ sc_file wait_setup_named_task_skipped_run_13 comp.json '{"status":"identical"}'
 sc_file wait_setup_named_task_skipped_run_13 rules.json "$(mk_rules_queue ci-health)"
 sc_file wait_setup_named_task_skipped_run_13 runs.json "$(mk_mg_runs 1)"
 sc_file wait_setup_named_task_skipped_run_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_setup_named_task_skipped_run_13 ci.json "$(mk_ci_yml_contents 1)"
 sc_file wait_setup_named_task_skipped_run_13 jobs.json '{"total_count":2,"jobs":[{"id":1001,"run_id":'"$RUN_MG"',"run_attempt":1,"head_sha":"'"$SHA_LANDED"'","name":"ci-required","status":"completed","conclusion":"success","completed_at":"2026-12-14T10:04:00Z","steps":[{"name":"Run task ci","conclusion":"success"}]},{"id":1002,"run_id":'"$RUN_MG"',"run_attempt":1,"head_sha":"'"$SHA_LANDED"'","name":"ci-health","status":"completed","conclusion":"success","completed_at":"2026-12-14T10:04:30Z","steps":[{"name":"Health gate","conclusion":"success"},{"name":"Run ./scripts/main-ci-health.sh","conclusion":"skipped"}]}]}'
 sc_call wait_setup_named_task_skipped_run_13 'api repos/o/r' repo.json
 sc_call wait_setup_named_task_skipped_run_13 'api graphql *mergeQueueEntry*number=7' pr-merged.json
@@ -1213,6 +1245,7 @@ sc_call wait_setup_named_task_skipped_run_13 "api repos/o/r/compare/$SHA_LANDED.
 sc_call wait_setup_named_task_skipped_run_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_setup_named_task_skipped_run_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_setup_named_task_skipped_run_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_setup_named_task_skipped_run_13 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_setup_named_task_skipped_run_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_setup_named_task_skipped_run_13)" wait_setup_named_task_skipped_run_13 13 '^merged-unverified .*fail:duplicate-exec-step\(ci-health\)' -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -1250,6 +1283,7 @@ sc_file wait_delayed_readmission_resumes_0 comp.json '{"status":"identical"}'
 sc_file wait_delayed_readmission_resumes_0 rules.json "$(mk_rules_queue)"
 sc_file wait_delayed_readmission_resumes_0 runs.json "$(mk_mg_runs 1)"
 sc_file wait_delayed_readmission_resumes_0 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_delayed_readmission_resumes_0 ci.json "$(mk_ci_yml_contents 0)"
 sc_file wait_delayed_readmission_resumes_0 jobs.json "$(mk_jobs_ok "$RUN_MG" 1 "$SHA_LANDED" 2026-12-14T10:04:30Z 0)"
 sc_call wait_delayed_readmission_resumes_0 'api repos/o/r' repo.json
 sc_call wait_delayed_readmission_resumes_0 'api graphql *mergeQueueEntry*number=7' pr-open.json
@@ -1259,6 +1293,7 @@ sc_call wait_delayed_readmission_resumes_0 "api repos/o/r/compare/$SHA_LANDED...
 sc_call wait_delayed_readmission_resumes_0 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
 sc_call wait_delayed_readmission_resumes_0 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
 sc_call wait_delayed_readmission_resumes_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_delayed_readmission_resumes_0 "api repos/o/r/contents/.github/workflows/ci.yml?ref=$SHA_LANDED" ci.json
 sc_call wait_delayed_readmission_resumes_0 "api repos/o/r/actions/runs/$RUN_MG/attempts/1/jobs?per_page=100&page=1" jobs.json
 run_mq -d "$(sc_dir wait_delayed_readmission_resumes_0)" wait_delayed_readmission_resumes_0 0 "^merged pr=7 head=$SHA_HEAD landed=$SHA_LANDED " -- wait 7 --head "$SHA_HEAD" --repo o/r
 
@@ -1268,6 +1303,91 @@ sc_file wait_delayed_readmission_persists_20 pr-open.json "$(mk_pr_json OPEN fal
 sc_call wait_delayed_readmission_persists_20 'api repos/o/r' repo.json
 sc_call wait_delayed_readmission_persists_20 'api graphql *mergeQueueEntry*number=7' pr-open.json*4
 run_mq -d "$(sc_dir wait_delayed_readmission_persists_20)" wait_delayed_readmission_persists_20 20 '^indeterminate pr=7 .*detail=unqueued-never-observed-in-queue$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 8m. C-011 verify follow-up: float-formatted integer run_attempt=2.0 still detects pre-merge rerun (13).
+sc_init wait_att_float_2_0_pre_merge_13
+sc_file wait_att_float_2_0_pre_merge_13 repo.json '{"default_branch":"main"}'
+sc_file wait_att_float_2_0_pre_merge_13 pr-merged.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
+sc_file wait_att_float_2_0_pre_merge_13 comp.json '{"status":"identical"}'
+sc_file wait_att_float_2_0_pre_merge_13 rules.json "$(mk_rules_queue)"
+sc_file wait_att_float_2_0_pre_merge_13 runs.json "$(mk_mg_runs 2.0)"
+sc_file wait_att_float_2_0_pre_merge_13 att1.json "$(mk_att 1 completed '"success"' 2026-12-14T10:01:00Z)"
+sc_file wait_att_float_2_0_pre_merge_13 att2.json "$(mk_att 2 completed '"success"' 2026-12-14T10:04:00Z)"
+sc_call wait_att_float_2_0_pre_merge_13 'api repos/o/r' repo.json
+sc_call wait_att_float_2_0_pre_merge_13 'api graphql *mergeQueueEntry*number=7' pr-merged.json
+sc_call wait_att_float_2_0_pre_merge_13 "api repos/o/r/compare/$SHA_LANDED...main" comp.json
+sc_call wait_att_float_2_0_pre_merge_13 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call wait_att_float_2_0_pre_merge_13 "api repos/o/r/actions/runs?event=merge_group&head_sha=$SHA_LANDED&per_page=100&page=1" runs.json
+sc_call wait_att_float_2_0_pre_merge_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/1" att1.json
+sc_call wait_att_float_2_0_pre_merge_13 "api repos/o/r/actions/runs/$RUN_MG/attempts/2" att2.json
+run_mq -d "$(sc_dir wait_att_float_2_0_pre_merge_13)" wait_att_float_2_0_pre_merge_13 13 '^merged-unverified .* rerun before merge' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 8n. C-012 verify follow-up: null completed_at and partial checkout-only steps retry instead of accepting or failing 15.
+setup_enq_base enq_jobs_null_completed_and_partial_steps_0 "$base_plain"
+sc_file enq_jobs_null_completed_and_partial_steps_0 jobs-null-ts.json '{"total_count":1,"jobs":[{"id":1001,"run_id":'"$RUN_PR"',"run_attempt":1,"head_sha":"'"$SHA_HEAD"'","name":"ci-required","status":"completed","conclusion":"success","completed_at":null,"steps":[{"name":"Run task ci","conclusion":"success"}]}]}'
+sc_file enq_jobs_null_completed_and_partial_steps_0 jobs-checkout-only.json '{"total_count":1,"jobs":[{"id":1001,"run_id":'"$RUN_PR"',"run_attempt":1,"head_sha":"'"$SHA_HEAD"'","name":"ci-required","status":"completed","conclusion":"success","completed_at":"2026-12-14T10:02:00Z","steps":[{"name":"Run actions/checkout","conclusion":"success"}]}]}'
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r' repo.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs-null-ts.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs-checkout-only.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_jobs_null_completed_and_partial_steps_0 'api graphql *enqueuePullRequest*' enq.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_jobs_null_completed_and_partial_steps_0)" enq_jobs_null_completed_and_partial_steps_0 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_jobs_null_completed_and_partial_steps_0 '^sleep 120$' 2
+
+# 8o. C-024 verify follow-up: same-second prior manual removal (10:02:00 == new enqueuedAt) without new Add event never exits 16.
+sc_init wait_same_second_prev_removal_no_new_add_20
+sc_file wait_same_second_prev_removal_no_new_add_20 repo.json '{"default_branch":"main"}'
+sc_file wait_same_second_prev_removal_no_new_add_20 pr-queued.json '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","isDraft":false,"headRefOid":"'"$SHA_HEAD"'","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null,"headRepository":{"nameWithOwner":"o/r"},"autoMergeRequest":null,"mergeQueueEntry":{"id":"MQE_2","state":"AWAITING_CHECKS","position":1,"enqueuedAt":"2026-12-14T10:02:00Z","headCommit":{"oid":"'"$SHA_LANDED"'"},"baseCommit":{"oid":"'"$SHA_BASE"'"}}}}}}'
+sc_file wait_same_second_prev_removal_no_new_add_20 pr-open.json "$(mk_pr_json OPEN false "$SHA_HEAD" main 0)"
+sc_file wait_same_second_prev_removal_no_new_add_20 tl.json "$(mk_tl_ready "$SHA_HEAD" ',{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-14T10:01:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-14T10:02:00Z","reason":"manual","actor":{"login":"the-sarge"},"beforeCommit":{"oid":"'"$SHA_LANDED"'"}}')"
+sc_call wait_same_second_prev_removal_no_new_add_20 'api repos/o/r' repo.json
+sc_call wait_same_second_prev_removal_no_new_add_20 'api graphql *mergeQueueEntry*number=7' pr-queued.json
+sc_call wait_same_second_prev_removal_no_new_add_20 'api graphql *mergeQueueEntry*number=7' pr-open.json*4
+sc_call wait_same_second_prev_removal_no_new_add_20 'api graphql *timelineItems*number=7' tl.json*4
+run_mq -d "$(sc_dir wait_same_second_prev_removal_no_new_add_20)" wait_same_second_prev_removal_no_new_add_20 20 '^indeterminate pr=7 .*detail=unqueued-without-removal-event$' -- wait 7 --head "$SHA_HEAD" --repo o/r
+
+# 8p. Verify new concern 1: same-second success-concluded all-skipped draft workflow is excluded before ambiguity check.
+setup_enq_base enq_same_second_success_draft_disambiguated_0 "$base_plain"
+sc_file enq_same_second_success_draft_disambiguated_0 runs-draft.json '{"total_count":1,"workflow_runs":[{"id":48700000100,"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:00Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/48700000100"}]}'
+sc_file enq_same_second_success_draft_disambiguated_0 runs-both.json '{"total_count":2,"workflow_runs":[{"id":48700000100,"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:00Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/48700000100"},{"id":'"$RUN_PR"',"path":".github/workflows/ci.yml","event":"pull_request","head_branch":"feat/x","head_sha":"'"$SHA_HEAD"'","status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-14T10:00:05Z","pull_requests":[],"html_url":"https://github.com/o/r/actions/runs/'"$RUN_PR"'"}]}'
+sc_file enq_same_second_success_draft_disambiguated_0 jobs-skipped.json '{"total_count":1,"jobs":[{"id":1000,"run_id":48700000100,"run_attempt":1,"head_sha":"'"$SHA_HEAD"'","name":"ci-required","status":"completed","conclusion":"skipped","completed_at":"2026-12-14T10:00:01Z","steps":[]}]}'
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r' repo.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/rules/branches/main?per_page=100&page=1' rules.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_same_second_success_draft_disambiguated_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-draft.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/actions/runs/48700000100/attempts/1/jobs?per_page=100&page=1' jobs-skipped.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_same_second_success_draft_disambiguated_0 "api repos/o/r/actions/runs?event=pull_request&head_sha=$SHA_HEAD&per_page=100&page=1" runs-both.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/actions/runs/48700000100/attempts/1/jobs?per_page=100&page=1' jobs-skipped.json
+sc_call enq_same_second_success_draft_disambiguated_0 "api repos/o/r/actions/runs/$RUN_PR/attempts/1/jobs?per_page=100&page=1" jobs.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/branches/main' branch.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api graphql *mergeQueueEntry*number=7' pr.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api repos/o/r/pulls?state=open&head=o%3Afeat%2Fx&per_page=100&page=1' openprs.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api graphql *timelineItems*number=7' tl.json
+sc_call enq_same_second_success_draft_disambiguated_0 'api graphql *enqueuePullRequest*' enq.json
+run_mq -C "$co_plain" -d "$(sc_dir enq_same_second_success_draft_disambiguated_0)" enq_same_second_success_draft_disambiguated_0 0 "^admitted pr=7 head=$SHA_HEAD" -- enqueue 7 --head "$SHA_HEAD" --assessed-base "$base_plain"
+assert_calls enq_same_second_success_draft_disambiguated_0 '^sleep 120$' 1
+assert_calls enq_same_second_success_draft_disambiguated_0 'enqueuePullRequest' 1
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

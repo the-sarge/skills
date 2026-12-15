@@ -180,9 +180,10 @@ gh_call() { # <out-var> api <gh api args...>
 mq_one_json() { jq -en '[inputs] | length == 1' >/dev/null 2>&1 <<<"$1"; }
 
 gh_paginate() { # <out-var> <items-jq> <endpoint> [gh api args...]
-  local _gp_out=$1 _gp_items=$2 _gp_endpoint=$3 _gp_sep='?' _gp_page=1 _gp_body _gp_acc
+  local _gp_out=$1 _gp_items=$2 _gp_endpoint=$3 _gp_sep='?' _gp_page=1 _gp_body _gp_acc _gp_tc=''
   shift 3
   printf -v "$_gp_out" '%s' ''
+  MQ_LAST_TOTAL_COUNT=''
   case $_gp_endpoint in *\?*) _gp_sep='&' ;; esac
   _gp_acc=$(mktemp "${TMPDIR:-/tmp}/mq.XXXXXX") || { MQ_ERR=transport; return 0; }
   while :; do
@@ -199,6 +200,10 @@ gh_paginate() { # <out-var> <items-jq> <endpoint> [gh api args...]
       MQ_GH_STDERR="gh_paginate: page $_gp_page has no array at $_gp_items"
       rm -f "$_gp_acc"
       return 0
+    fi
+    _gp_tc=$(jq -r 'if type == "object" and (.total_count | type == "number") and .total_count >= 0 and (.total_count == (.total_count | floor)) then (.total_count | floor) else "" end' <<<"$_gp_body" 2>/dev/null || true)
+    if [ -n "$_gp_tc" ] && { [ -z "$MQ_LAST_TOTAL_COUNT" ] || [ "$_gp_tc" -gt "$MQ_LAST_TOTAL_COUNT" ]; }; then
+      MQ_LAST_TOTAL_COUNT=$_gp_tc
     fi
     grep -Eiq '^link:.*rel="next"' <<<"$MQ_HEADERS" || break
     _gp_page=$((_gp_page + 1))
@@ -520,8 +525,10 @@ mq_ready_after_head() { # <timeline-json> <head-sha>
 # Classify workflow-run jobs into "ok", "incomplete:<reason>", or "fail:<reason>".
 # Shared by pull_request (enqueue) and merge_group (wait closure verification).
 # When check_all_ci=1, every ci-* job present in attempt 1 must also succeed (C-018).
-mq_classify_jobs() { # <jobs-json> <req-checks-json> <sha> <run-id> <run-attempt> <merged-at-or-empty> <check-all-ci:0|1>
-  jq -r --argjson req "$2" --arg sha "$3" --argjson rid "$4" --argjson att "$5" --arg merged "$6" --argjson all_ci "$7" '
+# Optional total_count_or_empty guards against truncated REST pagination (C-018).
+mq_classify_jobs() { # <jobs-json> <req-checks-json> <sha> <run-id> <run-attempt> <merged-at-or-empty> <check-all-ci:0|1> [total-count]
+  local _cj_tc=${8:-}
+  jq -r --argjson req "$2" --arg sha "$3" --argjson rid "$4" --argjson att "$5" --arg merged "$6" --argjson all_ci "$7" --arg tc "$_cj_tc" '
     def is_exec_step($chk):
       if $chk == "ci-health" then
         ((.name // "") == "Health gate")
@@ -541,9 +548,9 @@ mq_classify_jobs() { # <jobs-json> <req-checks-json> <sha> <run-id> <run-attempt
         "incomplete:missing-conclusion(\($chk))"
       elif $j.conclusion != "success" then
         "fail:job-conclusion-\($j.conclusion)(\($chk))"
-      elif $merged != "" and (($j.completed_at | type != "string") or $j.completed_at == "") then
+      elif ($j.completed_at | type != "string") or $j.completed_at == "" then
         "incomplete:missing-completed-at(\($chk))"
-      elif $merged != "" and (($j.completed_at | fromdateiso8601? // null) == null) then
+      elif ($j.completed_at | fromdateiso8601? // null) == null then
         "fail:unparseable-completed-at(\($chk))"
       elif $merged != "" and (($j.completed_at | fromdateiso8601) > ($merged | fromdateiso8601)) then
         "fail:completed-after-merge(\($chk))"
@@ -558,11 +565,7 @@ mq_classify_jobs() { # <jobs-json> <req-checks-json> <sha> <run-id> <run-attempt
         | if ($exec | length) > 1 then
             "fail:duplicate-exec-step(\($chk))"
           elif ($exec | length) == 0 then
-            if any($j.steps[]; (.status // "completed") != "completed") then
-              "incomplete:steps-in-progress(\($chk))"
-            else
-              "fail:missing-exec-step(\($chk))"
-            end
+            "incomplete:missing-exec-step(\($chk))"
           elif (($exec[0].status // "completed") != "completed") or (($exec[0].conclusion // "") == "") then
             "incomplete:exec-step-in-progress(\($chk))"
           elif $exec[0].conclusion != "success" then
@@ -591,10 +594,44 @@ mq_classify_jobs() { # <jobs-json> <req-checks-json> <sha> <run-id> <run-attempt
             else eval_job($m[0]; $chk)
             end] as $res
       | ([$res[] | select(startswith("fail:"))] | first)
+        // (if ($tc != "" and ($jobs | length) < ($tc | tonumber)) then "incomplete:jobs-truncated(\($jobs | length)/\($tc))" else null end)
         // ([$res[] | select(startswith("incomplete:"))] | first)
         // "ok"
     end
   ' <<<"$1" 2>/dev/null || printf 'incomplete:jq-error'
+}
+
+# Read canonical ci-* job names from immutable .github/workflows/ci.yml at landed commit (C-018, zero yq).
+# Returns: 0 (sets out-var to JSON array of ci-* job names), 1 unreadable/incomplete, 13 invalid/empty.
+mq_read_landed_ci_lanes() { # <out-var> <repo> <landed-sha>
+  local _rl_out=$1 _rl_repo=$2 _rl_sha=$3 _rl_body='' _rl_yml='' _rl_lanes=''
+  printf -v "$_rl_out" '%s' '[]'
+  gh_call _rl_body api "repos/$_rl_repo/contents/.github/workflows/ci.yml?ref=$_rl_sha"
+  if [ "$MQ_ERR" != ok ] || ! mq_one_json "$_rl_body"; then
+    return 1
+  fi
+  _rl_yml=$(jq -r 'if type == "object" and .encoding == "base64" and (.content | type == "string") then (.content | gsub("\\s+"; "") | @base64d) else "" end' <<<"$_rl_body" 2>/dev/null || true)
+  [ -n "$_rl_yml" ] || return 13
+  _rl_lanes=$(awk '
+    /^jobs:[[:space:]]*(#.*)?$/ { in_jobs=1; indent=""; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs=0 }
+    in_jobs && /^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ {
+      match($0, /^[[:space:]]+/)
+      cur = substr($0, 1, RLENGTH)
+      if (indent == "" || length(cur) == length(indent)) {
+        indent = cur
+        name = $0
+        sub(/^[[:space:]]+/, "", name)
+        sub(/:.*/, "", name)
+        if (name ~ /^ci-/) print name
+      }
+    }
+  ' <<<"$_rl_yml" | LC_ALL=C sort -u | jq -R . | jq -sc '.')
+  if [ -z "$_rl_lanes" ] || [ "$(jq -r 'length' <<<"$_rl_lanes")" -eq 0 ]; then
+    return 13
+  fi
+  printf -v "$_rl_out" '%s' "$_rl_lanes"
+  return 0
 }
 
 # Preflight local checkout, pinned base object, and health script declaration BEFORE polling (C-001, C-019).
@@ -878,51 +915,72 @@ cmd_enqueue() {
     last_ok_t=$(now)
     # Exclude runs attributed to another PR/target and same-second draft-skipped workflows (C-016, C-022).
     # Require positive PR attribution OR a single unambiguous empty-pull_requests run (Phase 0 Q14).
-    run_sel=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" '
-      [.[] | select(type == "object"
-        and .path == ".github/workflows/ci.yml"
-        and .head_branch == $br
-        and (.created_at | type == "string")
-        and ((.created_at | fromdateiso8601? // null) != null)
-        and ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
-        and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not)
-        and (if (.pull_requests | type == "array" and length > 0) then
-               any(.pull_requests[]; .number == $prnum and ((.base.ref // $tgt) == $tgt))
-             else true end))] as $cands
-      | [$cands[] | select(.pull_requests | type == "array" and length > 0)] as $attr
-      | [$cands[] | select((.pull_requests | type == "array" and length > 0) | not)] as $unattr
-      | if ($attr | length) > 0 and ($unattr | length) == 0 then
-          {kind: "pick", run: ($attr | sort_by(.id) | last)}
-        elif ($attr | length) == 0 and ($unattr | length) == 1 then
-          {kind: "pick", run: $unattr[0]}
-        elif ($attr | length) == 0 and ($unattr | length) == 0 then
-          {kind: "none", run: null}
-        else
-          {kind: "ambiguous", run: null}
-        end
-    ' <<<"$runs_json" 2>/dev/null) || die 20 "enqueue: malformed workflow runs payload"
+    local excluded_ids='[]'
+    while :; do
+      run_sel=$(jq -c --arg br "$pr_head_ref" --arg ready "$ready_at" --argjson prnum "$pr" --arg tgt "$target" --argjson excl "$excluded_ids" '
+        [.[] | select(type == "object"
+          and .path == ".github/workflows/ci.yml"
+          and .head_branch == $br
+          and ((.id as $id | any($excl[]; . == $id)) | not)
+          and (.created_at | type == "string")
+          and ((.created_at | fromdateiso8601? // null) != null)
+          and ((.created_at | fromdateiso8601) >= ($ready | fromdateiso8601))
+          and ((.created_at == $ready and .status == "completed" and .conclusion == "skipped") | not)
+          and (if (.pull_requests | type == "array" and length > 0) then
+                 any(.pull_requests[]; .number == $prnum and ((.base.ref // $tgt) == $tgt))
+               else true end))] as $cands
+        | [$cands[] | select(.pull_requests | type == "array" and length > 0)] as $attr
+        | [$cands[] | select((.pull_requests | type == "array" and length > 0) | not)] as $unattr
+        | if ($attr | length) > 0 and ($unattr | length) == 0 then
+            {kind: "pick", run: ($attr | sort_by(.id) | last), probe: []}
+          elif ($attr | length) == 0 and ($unattr | length) == 1 then
+            {kind: "pick", run: $unattr[0], probe: []}
+          elif ($attr | length) == 0 and ($unattr | length) == 0 then
+            {kind: "none", run: null, probe: []}
+          else
+            {kind: "ambiguous", run: null, probe: [$unattr[] | select(.created_at == $ready and .status == "completed" and .conclusion == "success") | {id, att: ((.run_attempt // 1) | floor)}]}
+          end
+      ' <<<"$runs_json" 2>/dev/null) || die 20 "enqueue: malformed workflow runs payload"
 
-    run_sel_kind=$(jq -r '.kind' <<<"$run_sel")
-    if [ "$run_sel_kind" = ambiguous ]; then
-      die 20 "enqueue: indeterminate: multiple unattributed pull_request ci.yml runs on $pr_head_ref@$head"
-    fi
+      run_sel_kind=$(jq -r '.kind' <<<"$run_sel")
+      if [ "$run_sel_kind" = ambiguous ]; then
+        local probe_list='' pid_p='' patt_p='' pjobs='' new_excl=0
+        probe_list=$(jq -r '.probe[] | "\(.id) \(.att)"' <<<"$run_sel")
+        if [ -n "$probe_list" ]; then
+          while read -r pid_p patt_p; do
+            [ -n "$pid_p" ] || continue
+            gh_paginate pjobs '.jobs' "repos/$repo/actions/runs/$pid_p/attempts/$patt_p/jobs"
+            [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable jobs while disambiguating same-second run $pid_p"
+            if jq -e 'length > 0 and all(.[]; .conclusion == "skipped")' >/dev/null 2>&1 <<<"$pjobs"; then
+              excluded_ids=$(jq -cn --argjson e "$excluded_ids" --argjson id "$pid_p" '$e + [$id]')
+              new_excl=1
+            fi
+          done <<<"$probe_list"
+          if [ "$new_excl" -eq 1 ]; then
+            continue
+          fi
+        fi
+        die 20 "enqueue: indeterminate: multiple unattributed pull_request ci.yml runs on $pr_head_ref@$head"
+      fi
+      break
+    done
     run_pick=$(jq -c '.run' <<<"$run_sel")
 
     if [ "$run_pick" != null ]; then
       run_id=$(jq -r '.id' <<<"$run_pick")
-      run_att=$(jq -r '.run_attempt // 1' <<<"$run_pick")
+      run_att=$(jq -r 'if (.run_attempt | type == "number") and .run_attempt >= 1 and (.run_attempt == (.run_attempt | floor)) then (.run_attempt | floor) else "" end' <<<"$run_pick")
       run_status=$(jq -r '.status // ""' <<<"$run_pick")
       run_conc=$(jq -r '.conclusion // ""' <<<"$run_pick")
       run_url=$(jq -r '.html_url // ""' <<<"$run_pick")
       run_created=$(jq -r '.created_at // ""' <<<"$run_pick")
-      if [ "$run_status" = completed ]; then
+      if [ "$run_status" = completed ] && [ -n "$run_att" ]; then
         if [ "$run_conc" != success ]; then
           printf 'refused: pr-checks-failed: run %s concluded %s (%s)\n' "$run_id" "$run_conc" "$run_url"
           exit 15
         fi
         gh_paginate jobs_json '.jobs' "repos/$repo/actions/runs/$run_id/attempts/$run_att/jobs"
         [ "$MQ_ERR" = ok ] || die 20 "enqueue: unreadable jobs for PR run $run_id"
-        job_class=$(mq_classify_jobs "$jobs_json" "$req_checks" "$head" "$run_id" "$run_att" "" 0)
+        job_class=$(mq_classify_jobs "$jobs_json" "$req_checks" "$head" "$run_id" "$run_att" "" 0 "$MQ_LAST_TOTAL_COUNT")
         case $job_class in
           ok)
             break
@@ -1227,7 +1285,7 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
     MQ_VERIFY_DETAIL="malformed merge_group run id '$run_id' on $landed"
     return 13
   fi
-  # Validate positive integral run_attempt explicitly (never default null/missing to 1; C-011).
+  # Validate positive integral run_attempt explicitly and normalize via floor (never pass "2.0" to Bash -gt; C-011).
   local run_att_kind=''
   run_att_kind=$(jq -r '
     .[0].run_attempt as $a
@@ -1237,7 +1295,7 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
       end
   ' <<<"$match_runs")
   case $run_att_kind in
-    ok) run_att=$(jq -r '.[0].run_attempt' <<<"$match_runs") ;;
+    ok) run_att=$(jq -r '.[0].run_attempt | floor' <<<"$match_runs") ;;
     missing)
       MQ_VERIFY_DETAIL="merge_group run $run_id missing run_attempt count (incomplete)"
       return 1
@@ -1247,6 +1305,10 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
       return 13
       ;;
   esac
+  if ! [[ $run_att =~ ^[1-9][0-9]*$ ]]; then
+    MQ_VERIFY_DETAIL="merge_group run $run_id has non-integral run_attempt '$run_att'"
+    return 13
+  fi
 
   # 4. Read attempt 1 specifically (prevents post-merge reruns from forging success; verify identity C-011).
   gh_call att1_body api "repos/$repo/actions/runs/$run_id/attempts/1"
@@ -1305,15 +1367,26 @@ mq_verify_merged() { # <repo> <pr> <head> <target> <landed_sha> <merged_at>
     fi
   fi
 
-  # 5. Paginate attempt-1 jobs: every required check AND every ci-* lane present in attempt 1
-  # must succeed with unique task/health execution <= mergedAt; incomplete metadata retries (C-012, C-018, C-020).
+  # 5. Read immutable ci-* lanes from landed .github/workflows/ci.yml and union with live rules (C-018),
+  # then paginate attempt-1 jobs and enforce total_count completeness + unique task/health execution <= mergedAt.
+  local landed_lanes='[]' eff_checks='' lrc=0
+  mq_read_landed_ci_lanes landed_lanes "$repo" "$landed" || lrc=$?
+  if [ "$lrc" -eq 1 ]; then
+    MQ_VERIFY_DETAIL="unreadable .github/workflows/ci.yml at landed commit $landed"
+    return 1
+  elif [ "$lrc" -ne 0 ]; then
+    MQ_VERIFY_DETAIL="landed commit $landed .github/workflows/ci.yml has no canonical ci-* jobs"
+    return 13
+  fi
+  eff_checks=$(jq -cn --argjson a "$req_checks" --argjson b "$landed_lanes" '($a + $b) | unique')
+
   gh_paginate jobs_json '.jobs' "repos/$repo/actions/runs/$run_id/attempts/1/jobs"
   if [ "$MQ_ERR" != ok ]; then
     MQ_VERIFY_DETAIL="unreadable attempt-1 jobs for run $run_id"
     return 1
   fi
   local job_class=''
-  job_class=$(mq_classify_jobs "$jobs_json" "$req_checks" "$landed" "$run_id" 1 "$merged_at" 1)
+  job_class=$(mq_classify_jobs "$jobs_json" "$eff_checks" "$landed" "$run_id" 1 "$merged_at" 1 "$MQ_LAST_TOTAL_COUNT")
   case $job_class in
     ok) ;;
     incomplete:*)
@@ -1504,18 +1577,28 @@ cmd_wait() {
     last_rem=$(jq -c --arg s "$head" --arg enq "$seen_enqueued_at" "$MQ_TL_HEAD_JQ"'
       head_index($s) as $hi
       | if $hi < 0 then null else
-          [to_entries[] | select(.key > $hi and .value.__typename == "AddedToMergeQueueEvent") | .key] as $adds
-          | (if ($adds | length) > 0 then ($adds | max) else $hi end) as $floor
-          | [to_entries[] | select(
-              .key > $floor
-              and .value.__typename == "RemovedFromMergeQueueEvent"
-              and (if $enq != "" then
-                     (.value.createdAt | type == "string")
-                     and ((.value.createdAt | fromdateiso8601? // null) != null)
-                     and (($enq | fromdateiso8601? // null) != null)
-                     and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))
-                   else true end)) | .value]
-          | last // null
+          [to_entries[] | select(
+            .key > $hi
+            and .value.__typename == "AddedToMergeQueueEvent"
+            and (if $enq != "" then
+                   (.value.createdAt | type == "string")
+                   and ((.value.createdAt | fromdateiso8601? // null) != null)
+                   and (($enq | fromdateiso8601? // null) != null)
+                   and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))
+                 else true end)) | .key] as $adds
+          | if ($adds | length) == 0 then null else
+              ($adds | max) as $floor
+              | [to_entries[] | select(
+                  .key > $floor
+                  and .value.__typename == "RemovedFromMergeQueueEvent"
+                  and (if $enq != "" then
+                         (.value.createdAt | type == "string")
+                         and ((.value.createdAt | fromdateiso8601? // null) != null)
+                         and (($enq | fromdateiso8601? // null) != null)
+                         and ((.value.createdAt | fromdateiso8601) >= ($enq | fromdateiso8601))
+                       else true end)) | .value]
+              | last // null
+            end
         end
     ' <<<"$tl")
     if [ "$last_rem" = null ]; then

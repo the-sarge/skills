@@ -41,7 +41,7 @@ While the PR is a draft, `ci.yml` runs but every `ci-*` job is skipped by the dr
 
 ## 6. Apply the ruleset (external mutation, needs explicit authorization)
 
-Apply the direct-standard ruleset (`assets/ruleset.json`) for the bootstrap migration through §8. Do not apply `assets/ruleset.merge-queue.json` here; queue activation happens separately in §9 after `ci.yml` (with `merge_group:`) has landed on the default branch and qualification is complete.
+For repositories starting in direct mode (no active `merge_queue` rule), apply the direct-standard ruleset (`assets/ruleset.json`) for the bootstrap migration through §8. Do not apply `assets/ruleset.merge-queue.json` here; queue activation happens separately in §9 after `ci.yml` (with `merge_group:`) has landed on the default branch and qualification is complete. For repositories already running in queue mode, preserve the active `merge_queue` ruleset (updating only required `ci-*` contexts if needed) and never remove `merge_queue` outside the separately authorized §9 rollback procedure (which quiesces admissions and reconciles armed requests and queue entries first).
 
 1. Edit a copy of `assets/ruleset.json` to list every `ci-*` job as a required check.
 2. Create it: `gh api --method POST repos/<o>/<r>/rulesets --input <copy>.json`. If a ruleset for the default branch already exists, `gh api repos/<o>/<r>/rulesets` to find its id and `--method PUT repos/<o>/<r>/rulesets/<id>` instead.
