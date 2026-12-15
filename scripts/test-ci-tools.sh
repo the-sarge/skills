@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Offline installer and Taskfile regressions. All downloads and caches are local fixtures.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+t="$(mktemp -d)"
+trap 'rm -rf "$t"' EXIT
+t="$(cd "$t" && pwd -P)"
+fail() { echo "FAIL $*" >&2; exit 1; }
+ok() { echo "ok   $*"; }
+
+# Give the fixture release its own real archive and binary digests. Keep the actual
+# download, unpacking, validation and publication code, with no test overrides in it.
+digest() {
+  if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d' ' -f1
+}
+mkdir "$t/bin" "$t/pin" "$t/release"
+stub() {
+  printf '#!/bin/sh\necho "%s"\n' "$2" >"$1"
+  chmod +x "$1"
+}
+stub "$t/bin/rg" 'ripgrep 16.0.0'
+stub "$t/bin/yq" 'yq (https://github.com/mikefarah/yq/) version v4.54.3'
+stub "$t/release/actionlint" 1.7.12
+tar -czf "$t/release.tgz" -C "$t/release" actionlint
+sed -e "s/^    al_sum=.*/    al_sum=$(digest "$t/release.tgz")/" \
+    -e "s/^    al_bin=.*/    al_bin=$(digest "$t/release/actionlint")/" \
+    "$here/ci-tools.sh" >"$t/ci-tools.sh"
+cat >"$t/bin/curl" <<'EOF'
+#!/bin/sh
+echo download >>"$FIXTURE/downloads"
+test -n "${ARCHIVE:-}" || exit 1
+while test "$#" -gt 0 && test "$1" != -o; do shift; done
+test "$#" -ge 2 && cp "$ARCHIVE" "$2"
+EOF
+chmod +x "$t/bin/curl"
+export FIXTURE="$t"
+unset ARCHIVE
+# Whitelist utilities so even a system-wide actionlint cannot satisfy B.
+tools="$t/bin"
+for utility in bash perl uname mkdir rm mv cp chmod cut head mktemp tar gzip touch \
+               git sed ln env task; do
+  ln -s "$(command -v "$utility")" "$tools/$utility"
+done
+if command -v sha256sum >/dev/null; then
+  ln -s "$(command -v sha256sum)" "$tools/sha256sum"
+else
+  ln -s "$(command -v shasum)" "$tools/shasum"
+fi
+install_tools() { PATH="$1" "$BASH" "$t/ci-tools.sh" install "$root"; }
+resolve() {
+  local prefix
+  prefix="$("$BASH" "$t/ci-tools.sh" path "$root")"
+  PATH="$prefix:$1" "$BASH" -c 'command -v actionlint && actionlint --version'
+}
+
+# A's --version probe runs B synchronously. A cannot return from the probe
+# until B has published and exited. The alarm only breaks a deadlock.
+root="$t/race"
+cached="$root/actionlint-1.7.12/actionlint"
+mkdir -p "$(dirname "$cached")"
+stub "$cached" stale
+cat >"$t/pin/actionlint" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+PATH="$FIXTURE/bin" ARCHIVE="$FIXTURE/release.tgz" \
+  perl -e 'alarm 30; exec @ARGV or die $!' "$BASH" "$FIXTURE/ci-tools.sh" install "$FIXTURE/race" >"$FIXTURE/B.log" 2>&1
+"$FIXTURE/race/actionlint-1.7.12/actionlint" --version >"$FIXTURE/published"
+echo 1.7.12
+EOF
+chmod +x "$t/pin/actionlint"
+install_tools "$t/pin:$tools" || { if test -f "$t/B.log"; then cat "$t/B.log" >&2; fi; fail 'installer A'; }
+test "$(cat "$t/published")" = 1.7.12 || fail 'B did not publish before A resumed'
+test "$(resolve "$tools")" = "$cached"$'\n1.7.12' || fail 'A removed the verified replacement from B'
+test "$(resolve "$t/pin:$tools")" = "$cached"$'\n1.7.12' || fail 'A cannot use the verified pin'
+ok 'concurrent installers with different PATHs retain the verified replacement'
+
+rm -f "$t/downloads"
+install_tools "$tools"
+test ! -e "$t/downloads" || fail 'verified cache hit downloaded again'
+ok 'verified cache works offline'
+
+root="$t/offline"
+dir="$root/actionlint-1.7.12"
+mkdir -p "$dir"
+stub "$t/pin/actionlint" 1.7.12
+# Even a stale file claiming the right version must not serve as a PATH pin.
+cat >"$dir/actionlint" <<'EOF'
+#!/bin/sh
+touch "$FIXTURE/stale-ran"
+echo 1.7.12
+EOF
+chmod +x "$dir/actionlint"
+search="$dir:$t/pin:$tools"
+install_tools "$search" || fail 'cache first hid the offline pin'
+test ! -e "$t/downloads" && test ! -e "$t/stale-ran" || fail 'downloaded or ran stale copy'
+test "$(resolve "$search")" = "$t/pin/actionlint"$'\n1.7.12' || fail 'external pin still shadowed'
+ok 'stale cache first on PATH gives way to the external pin offline'
+
+mkdir "$t/wrong"
+stub "$t/wrong/actionlint" 1.0.0
+stub "$dir/actionlint" stale
+if install_tools "$dir:$t/wrong:$t/pin:$tools"; then fail 'looked past an external shadow'; fi
+test -s "$t/downloads" || fail 'expected download attempt with no usable fallback'
+ok 'an earlier wrong external version prevents false success'
+
+root="$t/checksums"
+reject_release() {
+  if ARCHIVE="$1" install_tools "$tools" 2>"$t/error"; then fail "$2 accepted"; fi
+  grep -qF "$2" "$t/error" || { cat "$t/error" >&2; fail 'wrong rejection'; }
+  test ! -e "$root/actionlint-1.7.12/actionlint" || fail 'published an unverified binary'
+}
+stub "$t/release/actionlint" altered
+tar -czf "$t/altered.tgz" -C "$t/release" actionlint
+reject_release "$t/altered.tgz" 'checksum mismatch for https://'
+sed "s/^    al_sum=.*/    al_sum=$(digest "$t/altered.tgz")/" "$t/ci-tools.sh" >"$t/changed"
+mv "$t/changed" "$t/ci-tools.sh"
+reject_release "$t/altered.tgz" 'checksum mismatch for actionlint in '
+ok 'reject both a bad archive and a bad binary inside an accepted archive'
+
+# Exercise real Task routing against a private history. Stand in for the slow
+# consumers (including this suite) so a nested check observes PATH without recursion.
+repo="$t/repo"
+mkdir -p "$repo/scripts" "$repo/_shared/scripts" "$repo/standardize-github-ci/scripts" "$repo/docs"
+cp "$here/../Taskfile.yml" "$repo/"
+cp "$here"/ci-{tools,base,classify}.sh "$repo/scripts/"
+for script in scripts/{check-vendor,test-check-vendor,test-install-skills,test-ci-tools}.sh \
+              _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,audit-ci}.sh; do
+  cat >"$repo/$script" <<'EOF'
+echo "$0" >>"$FIXTURE/consumers"
+case "$PATH" in
+  "$EXPECTED/actionlint-1.7.12:$EXPECTED/ripgrep-16.0.0:$EXPECTED/yq-4.54.3:"*) ;;
+  *) echo "unexpected tool prefix in $PATH" >&2; exit 1 ;;
+esac
+EOF
+done
+cd "$repo"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT
+git init -q
+commit_fixture() {
+  git add .
+  git -c user.name=test -c user.email=test@example.org commit -qm fixture
+  git rev-parse HEAD
+}
+base="$(commit_fixture)"
+echo docs >docs/example.md
+docs="$(commit_fixture)"
+printf 'trailing space \n' >>docs/example.md
+bad_docs="$(commit_fixture)"
+git restore --source="$docs" docs/example.md
+echo change >scripts/example.sh
+full="$(commit_fixture)"
+run_task() {
+  CI_BASE_SHA="$base" CI_HEAD_SHA="$1" PATH="$search" task "$2" >"$t/task.log" 2>&1
+}
+expect_task() {
+  run_task "$@" || { cat "$t/task.log" >&2; fail "$2"; }
+}
+search="$t/pin:$tools"
+export RUNNER_TEMP="$t/runner \"cache" XDG_CACHE_HOME="$t/xdg \"cache" HOME="$t/home \"cache"
+expect_task "$docs" ci
+expect_task "$docs" ci-macos
+grep -q 'macOS lane not applicable' "$t/task.log" || fail 'macOS work ran on docs'
+if run_task "$bad_docs" ci; then fail 'missed whitespace error'; fi
+grep -q 'trailing whitespace' "$t/task.log" || { cat "$t/task.log" >&2; fail 'whitespace check'; }
+test ! -e "$t/consumers" && test ! -d "$RUNNER_TEMP/skills-ci-tools" || fail 'docs ran tool setup'
+ok 'quoted cache root leaves docs whitespace checks and macOS classification independent'
+
+check_root() {
+  export EXPECTED="$1/skills-ci-tools"
+  rm -f "$t/consumers"
+  expect_task "$full" "$2"
+  test -d "$EXPECTED" || fail "install missed $EXPECTED"
+  grep -q 'test-ci-tools.sh' "$t/consumers" || fail 'installer suite omitted from check'
+  grep -q 'audit-ci.sh' "$t/consumers" || fail 'audit did not receive the prefix'
+  ok "$2 passed the literal $3 path to install and consumers"
+}
+check_root "$RUNNER_TEMP" ci RUNNER_TEMP
+unset RUNNER_TEMP
+check_root "$XDG_CACHE_HOME" ci-macos XDG_CACHE_HOME
+unset XDG_CACHE_HOME
+check_root "$HOME/.cache" check HOME
+
+rm -f "$t/consumers" "$t/downloads"
+search="$tools"
+if run_task "$full" check; then fail 'check passed offline without a pin'; fi
+test -s "$t/downloads" && test ! -e "$t/consumers" || { cat "$t/task.log" >&2; fail 'check did not stop at install'; }
+ok 'failed offline installation stops check before any consumer'

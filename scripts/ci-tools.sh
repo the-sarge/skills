@@ -78,6 +78,63 @@ sha256() { # file
   fi
 }
 
+# Ask Bash which executable would win once the stale cache entry is gone.
+# Exclude aliases of the version directory, preserving empty PATH elements
+# and the ordering of external tools (a wrong version still shadows a pin).
+external_tool() {
+  local rest="$PATH:" part search=''
+  while test -n "$rest"; do
+    part="${rest%%:*}"
+    rest="${rest#*:}"
+    if ! test "${part:-.}" -ef "$dir"; then
+      search="$search$part:"
+    fi
+  done
+  test -n "$search" && PATH="${search%:}" type -P "$bin"
+}
+
+# A single transaction owns all changes to one version directory. The caller
+# keeps fd 9 open for this function only. Perl takes the kernel lock on that
+# shared descriptor (macOS has no flock command). Never unlink the lock file.
+# Reads the caller’s local tool, dir, bin and binsum, and sets ready on a cache hit.
+# Recheck after probing PATH or downloading: a peer may have won meanwhile.
+cache_transaction() { # inspect | fallback | publish [verified binary]
+  local action="$1" actual
+  perl -e 'flock(STDIN, 2) or die "ci-tools: cannot lock cache: $!\n"' <&9 || return 1
+  if test -L "$dir" || { test -e "$dir" && ! test -d "$dir"; }; then
+    printf 'ci-tools: removing %s, which is not a plain directory\n' "$dir" >&2
+    rm -rf "$dir" || return 1
+  fi
+  if test -d "$dir"; then
+    local entry
+    for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+      if { test -e "$entry" || test -L "$entry"; } && test "$entry" != "$dir/$bin"; then
+        printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$entry" "$tool" >&2
+        rm -rf "$entry" || return 1
+      fi
+    done
+    if test -L "$dir/$bin" || { test -e "$dir/$bin" && ! test -f "$dir/$bin"; }; then
+      printf 'ci-tools: removing %s, which is not a regular file\n' "$dir/$bin" >&2
+      rm -rf "${dir:?}/$bin" || return 1
+    elif test -f "$dir/$bin"; then
+      if test -n "$binsum" && test -x "$dir/$bin"; then
+        actual="$(sha256 "$dir/$bin")" || return 1
+        if test "$actual" = "$binsum"; then
+          ready=1
+          return 0
+        fi
+      fi
+      if test "$action" = fallback; then
+        rm -f "$dir/$bin" || return 1
+      fi
+    fi
+  fi
+  if test "$action" = publish; then
+    # The verified stage is on the same filesystem, so replacement is atomic.
+    mkdir -p "$dir" && mv -f "$2" "$dir/$bin"
+  fi
+}
+
 # ensure TOOL VERSION BINARY WANT URL SUM MEMBER BINSUM
 #   WANT is how the first line of BINARY --version starts at the pinned version;
 #   SUM is the release archive's SHA-256, MEMBER the binary's path inside it, and
@@ -85,65 +142,36 @@ sha256() { # file
 #   unsupported platform.
 ensure() {
   local tool="$1" version="$2" bin="$3" want="$4" url="$5" sum="$6" member="$7" binsum="$8"
-  local dir stage actual stale=0
+  local dir stage lock ready=0
   dir="$(tool_dir "$tool" "$version")"
 
-  # The directory itself is kept: concurrent installers publish into it by renaming one
-  # file, so removing it could pull a binary out from under another run.
-  if test -L "$dir" || { test -e "$dir" && ! test -d "$dir"; }; then
-    printf 'ci-tools: removing %s, which is not a plain directory\n' "$dir" >&2
-    rm -rf "$dir"
-  fi
-  if test -d "$dir"; then
-    local entry
-    for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-      if { test -e "$entry" || test -L "$entry"; } && test "$entry" != "$dir/$bin"; then
-        printf 'ci-tools: removing %s, which is not the pinned %s binary\n' "$entry" "$tool" >&2
-        rm -rf "$entry"
-      fi
-    done
-    if test -L "$dir/$bin" || { test -e "$dir/$bin" && ! test -f "$dir/$bin"; }; then
-      printf 'ci-tools: removing %s, which is not a regular file\n' "$dir/$bin" >&2
-      rm -rf "$dir/$bin"
-    elif test -f "$dir/$bin"; then
-      if test -n "$binsum" && test -x "$dir/$bin" && test "$(sha256 "$dir/$bin")" = "$binsum"; then
-        return 0
-      fi
-      stale=1
-    fi
-  fi
-  # The cache's own copy is not a PATH fallback, even when the caller put ROOT on PATH.
+  mkdir -p "$root"
+  lock="$root/.$tool-$version.lock"
+  cache_transaction inspect 9<>"$lock"
+  test "$ready" = 0 || return 0
   local onpath
-  onpath="$(command -v "$bin" 2>/dev/null || true)"
+  onpath="$(external_tool || true)"
   if test -n "$onpath" && ! test "$onpath" -ef "$dir/$bin" && reports "$onpath" "$want"; then
-    # The copy on PATH is pinned, so a stale cached copy must not shadow it. If another
-    # run published the pinned copy meanwhile, removing it only falls back to PATH.
-    test "$stale" = 0 || rm -f "$dir/$bin"
+    cache_transaction fallback 9<>"$lock"
     return 0
   fi
-  # A stale copy is replaced below by rename, never deleted first: another run may have
-  # published the pinned copy since the check above. If the install fails, check stops
-  # before anything runs the stale copy, and the next run replaces it.
-  test "$stale" = 0 || printf 'ci-tools: replacing %s, which is not the pinned %s binary\n' "$dir/$bin" "$tool" >&2
   if test -z "$url"; then
     printf 'ci-tools: no pinned %s %s for %s/%s; put %s %s on PATH\n' "$tool" "$version" "$(uname -s)" "$(uname -m)" "$bin" "$version" >&2
     return 1
   fi
 
-  mkdir -p "$root"
   stage="$(mktemp -d "$root/.stage.XXXXXX")"
   if ! fetch "$stage" "$url" "$sum" "$member" "$bin" "$binsum"; then
     rm -rf "$stage"
     return 1
   fi
-  # Same filesystem, so mv is a rename(2): it replaces any copy another run published
-  # meanwhile in one step, and a process already running that copy keeps its file.
-  if ! { mkdir -p "$dir" && mv -f "$stage/bin/$bin" "$dir/$bin"; }; then
-    printf 'ci-tools: cannot move %s into %s\n' "$bin" "$dir" >&2
+  if ! cache_transaction publish "$stage/bin/$bin" 9<>"$lock"; then
+    printf 'ci-tools: cannot publish %s in %s\n' "$bin" "$dir" >&2
     rm -rf "$stage"
     return 1
   fi
   rm -rf "$stage"
+  test "$ready" = 0 || return 0
   printf 'ci-tools: installed %s in %s\n' "$want" "$dir"
 }
 
