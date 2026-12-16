@@ -200,6 +200,7 @@ else
           | $job != "ci-required" and $job != "ci-health"
           and ($lane | (has("permissions") | not) or .permissions == {"contents":"read"})
           and ($lane.needs == "ci-required" or $lane.needs == ["ci-required"])
+          and all($lane.steps[]; (.uses // "") | test("^actions/(upload|download)-artifact@"; "i") | not)
           and ($lane["runs-on"] | IN(
             "${{ needs.ci-required.outputs.affected == \u0027docs\u0027 && \u0027ubuntu-latest\u0027 || \u0027macos-latest\u0027 }}",
             "${{ needs.ci-required.outputs.affected == \u0027docs\u0027 && \u0027ubuntu-latest\u0027 || \u0027windows-latest\u0027 }}"))
@@ -209,15 +210,11 @@ else
         has_route=true
         printf -- '- Runner routing: `%s` waits for `ci-required`. Verify native and docs execution and measure added latency.\n' "$job"
       else
-        deviate CI-ROUTING "ci.yml: $job may use needs in runs-on only for the exact approved docs route from ci-required with inherited or explicit contents: read permissions (see references/runner-routing.md)"
+        deviate CI-ROUTING "ci.yml: $job may use needs in runs-on only for the exact approved docs route from ci-required with contents: read and no artifact exchange steps (see references/runner-routing.md)"
       fi
     elif test "$routing_output" = true && test "$job" != ci-health &&
          jj '([.needs] | flatten | index("ci-required") != null)'; then
-      # A static dependent must have exchange wiring of its own. CI-PIN checks the refs.
-      if ! j 'any(.jobs["ci-required"].steps[]; (.uses // "") | startswith("actions/upload-artifact@"))' ||
-         ! js 'any(.[]; (.uses // "") | startswith("actions/download-artifact@"))'; then
-        deviate CI-ROUTING "ci.yml: $job needs ci-required but has neither a runner selector nor an artifact exchange"
-      fi
+      deviate CI-ROUTING "ci.yml: $job must use the approved route or remove its dependency on ci-required. Use separate jobs for artifact exchanges"
     fi
     # needs: is permitted for (a) runner routing or a cross-runner artifact exchange (destination ci-<lane>, never ci-required)
     # or (b) the optional terminal ci-health job, which must depend on every other required ci-* job.

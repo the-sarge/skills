@@ -1037,24 +1037,36 @@ yq -i '.tasks["ci-windows"] = {"cmds":["task platform"]}' "$routed/Taskfile.yml"
 actionlint "$route_wf" || fail 'actionlint: Windows fallback'
 run_audit "$routed"
 test "$audit_rc" -eq 0 || fail "Windows fallback: $audit_out"
-# A second valid selector must not hide a broken dependency.
+# Check both platforms together.
 yq ea -i 'select(fi == 0) * select(fi == 1)' "$route_wf" "$tmp/direct.yml"
 actionlint "$route_wf" || fail 'actionlint: two routes'
 run_audit "$routed"
 test "$audit_rc" -eq 0 || fail "two routes: $audit_out"
-yq -i '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest" | .jobs["ci-macos"].needs = ["ci-required"]' "$route_wf"
+# Independent static exchanges can coexist with both routes.
+yq ea -i 'select(fi == 1) * select(fi == 0)' "$route_wf" "$exch/.github/workflows/ci.yml"
+yq ea -i 'select(fi == 1) * select(fi == 0)' "$routed/Taskfile.yml" "$exch/Taskfile.yml"
+actionlint "$route_wf" || fail 'actionlint: independent exchange'
 run_audit "$routed"
-test "$audit_rc" -eq 3 || fail "missing selector accepted: $audit_out"
-expect_deviation "$audit_out" CI-ROUTING
-# A static lane may instead consume an artifact from the routing producer.
-yq -i '.jobs["ci-macos"]["runs-on"] = "macos-latest" |
-  .jobs["ci-required"].steps += [{"uses":"actions/upload-artifact@fedcba9876543210fedcba9876543210fedcba98","with":{"name":"bundle","path":"dist"}}] |
+test "$audit_rc" -eq 0 || fail "independent exchange: $audit_out"
+
+# Neither a valid selector nor a static runner can share the routing
+# dependency with an exchange, regardless of when the download runs.
+yq -i '.jobs["ci-required"].steps += [{"uses":"actions/upload-artifact@fedcba9876543210fedcba9876543210fedcba98","with":{"name":"bundle","path":"dist"}}] |
   .jobs["ci-macos"].steps = [.jobs["ci-macos"].steps[0], {"uses":"actions/download-artifact@0123456789abcdef0123456789abcdef01234567","with":{"name":"bundle"}}] + .jobs["ci-macos"].steps[1:]' "$route_wf"
-actionlint "$route_wf" || fail 'actionlint: route and exchange'
-run_audit "$routed"
-test "$audit_rc" -eq 0 || fail "route and exchange: $audit_out"
+for variant in routed static failure missing; do
+  case "$variant" in
+    static) yq -i '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest" | .jobs["ci-macos"].needs = ["ci-required"]' "$route_wf" ;;
+    failure) yq -i '.jobs["ci-macos"].steps[1].if = "failure()"' "$route_wf" ;;
+    missing) yq -i 'del(.jobs["ci-macos"].steps[1])' "$route_wf" ;;
+  esac
+  actionlint "$route_wf" || fail "actionlint: $variant exchange"
+  run_audit "$routed"
+  test "$audit_rc" -eq 3 || fail "$variant exchange accepted: $audit_out"
+  expect_deviation "$audit_out" CI-ROUTING
+done
 for drift in \
   'del(.jobs["ci-macos"].needs)' \
+  '.jobs["ci-macos"].steps += [{"uses":"actions/upload-artifact@fedcba9876543210fedcba9876543210fedcba98","with":{"path":"dist"}}]' \
   '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest"' \
   '.jobs["ci-macos"].permissions.contents = "write"' \
   '.jobs["ci-macos"]["runs-on"] |= sub("macos-latest", "self-hosted")' \
