@@ -13,6 +13,8 @@ A human request to run this workflow for an identified program delegates routine
 
 GitHub issues are authoritative for program membership, dependencies, current state, decisions, follow-ups, and execution receipts. Follow their links to the accepted committed plans for substantive slice contracts; preserve those contracts in their existing authoritative location. An issue edit cannot silently replace an accepted contract or grant execution permissions. Reconcile contradictions before dispatching the affected work.
 
+The [closure receipt rules](../_shared/REVIEW-LOOP.md#closure-receipt) override every reporting and scheduling step below. On `merged-unverified`, `indeterminate` or `hold:`, stop the affected work, keep its evidence in private coordination records and report to the owner. Leave its issues, labels, tracker, mirrors, journal and successor dispatch untouched until those rules permit reconciliation.
+
 OmniFocus is an optional convenience mirror. Its availability, ordering, labels, and completion state never establish GitHub readiness or completion. Apply the mirror policy below throughout delegated skills, including when those skills ordinarily require an OmniFocus step.
 
 ## 1. Resolve the program
@@ -47,7 +49,7 @@ Use subagents by default. Separate user-owned chats require an explicit human re
 
 Dispatch independent eligible slices as capacity becomes available. Keep implementation, review, certification and queue admission moving per candidate without waiting for a batch to finish. A shared file alone creates no dependency. Check whether the changes compete for the same behavior, decision or lines. Split ownership where possible and sequence only the conflicting work. Each writer owns a feature branch and worktree under the applicable rules. Keep the initiating checkout read-only and pin revisions for readers.
 
-Keep live readiness, assignments and blockers in the GitHub tracker. Give workers disjoint scope for any required committed progress, preferably in their own slice sections. Adjacent table rows can conflict too. If a required prediction depends on another landing, hold that candidate's admission until the landing is verified and the prediction revalidated. Flag recurring overlap for a single authorized plan change while honoring the current contract.
+Keep live readiness, assignments and blockers in the GitHub tracker. Give workers disjoint scope for any required committed progress, preferably in their own slice sections. Adjacent table rows can conflict too. For order-dependent committed predictions, agree which candidate goes first under the [slice rule](../implement-architecture-slice/SKILL.md#3-implement-one-pr). Flag recurring overlap for a single authorized plan change while honoring the current contract.
 
 Serialize journal, tracker and shared status writes within each repository, and in direct mode serialize merge turns. In each mode recheck the live head and base under the execution skill after an advance. In `queue` mode, each eligible worker follows [Queue mode](../_shared/REVIEW-LOOP.md#queue-mode) independently as soon as ready. Queue admission needs no coordinator turn and can proceed while another PR is queued.
 

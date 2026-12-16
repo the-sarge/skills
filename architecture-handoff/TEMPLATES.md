@@ -172,7 +172,7 @@ Program index: **`docs/adr/{date}-architecture-deepening-program.md`**.
 
 ## Active and held work
 
-- #{child} — {assignment, branch, PR and head when known, last step, admission state, any blocker and release condition}
+- #{child} — {assignment, branch, PR and head when known, last step, admission state, any blocker and release condition. Leave frozen entries untouched under the shared closure rules.}
 
 ## Tracks
 

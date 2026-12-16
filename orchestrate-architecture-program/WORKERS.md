@@ -45,7 +45,7 @@ Require links and concise evidence for the applicable fields:
 
 A disposition with no repository changes supplies its acceptance/triage evidence instead of fabricated PR or certification fields. Triage document changes retain the applicable documentation review, validation, and merge evidence even when no application code changes. A parked, failed or interrupted worker supplies the current branch/worktree, observed head/base, last completed stage, active review/check runs, live PR number and certified head SHA (keeping local filesystem paths, raw session IDs, and PIDs strictly in private local/coordinator state, never in public PR comments), whether admission was attempted and its last known outcome, and the exact blocker and resume condition.
 
-Verify evidence rather than equating a final agent message with completion. Worker-local transcripts may support investigation; GitHub must retain the durable result and resume pointer. Recover after partial closure by continuing the missing stage, not reopening the entire implementation.
+Verify evidence rather than equating a final agent message with completion. Worker-local transcripts may support investigation. Keep the durable result and resume pointer on GitHub except during a [closure freeze](../_shared/REVIEW-LOOP.md#closure-receipt), when evidence stays private with the owner. Recover after partial closure by continuing the missing stage, not reopening the entire implementation.
 
 ## Worktree cleanup
 
