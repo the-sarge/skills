@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints the base commit of the change, chosen exactly as scripts/ci-classify.sh
-# chooses it: CI_BASE_SHA, else the merge base of CI_HEAD_SHA (default HEAD) with
+# This repository runs PR checks only. Match the classifier's PR comparison.
+# Use CI_BASE_SHA, else the merge base of CI_HEAD_SHA (default HEAD) with
 # the default branch on CI_REMOTE (default origin), else with the local branch.
 # Exits 1 when no trustworthy base exists, so a check that needs one fails closed.
 # Keep the selection in step with scripts/ci-classify.sh, which is copied verbatim

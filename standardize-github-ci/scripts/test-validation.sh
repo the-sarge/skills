@@ -66,7 +66,7 @@ for issue in missing failed wrong; do
 done
 
 command -v task >/dev/null || fail 'task is required for affected checks'
-unset CI_HEAD_SHA CI_BASE_SHA CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT CI_REMOTE
+unset GITHUB_EVENT_NAME CI_HEAD_SHA CI_BASE_SHA CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT CI_REMOTE
 export CI_DEFAULT_BRANCH=main
 git init -q --template= -b main
 git config user.name 'CI tests'
@@ -94,7 +94,29 @@ full=docs-check,instructions-check,tool-check,source-check
 expect ci "$full" # empty diff
 echo text > README.md
 commit
-expect ci docs-check
+# Exercise the actual output file and both runner paths without allocating runners.
+mkdir -p "$tmp/.git/bin"
+cat >"$tmp/.git/bin/uname" <<'SH'
+#!/usr/bin/env bash
+echo "$TEST_KERNEL"
+SH
+chmod +x "$tmp/.git/bin/uname"
+route() {
+  rm -f "$tmp/.git/outputs"
+  GITHUB_OUTPUT="$tmp/.git/outputs" expect ci "$1"
+  test "$(cat "$tmp/.git/outputs")" = "affected=$2" || fail "unexpected routing output: $(cat "$tmp/.git/outputs")"
+  rm -f "$tmp/.git/outputs"
+}
+route docs-check docs
+PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux expect ci-macos docs-check
+PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Darwin expect ci-macos platform
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA='' route "$full" all
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA='' expect ci-platform platform
+if GITHUB_EVENT_NAME=merge_group PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux task --silent ci-macos >log 2>&1; then
+  fail 'missing merge group base accepted on Linux'
+fi
+grep -q 'missing merge group base' log || fail 'wrong group base diagnostic'
+rm -f log
 # Wrongly accepting either ref would select docs-only, not the full gate.
 git update-ref refs/remotes/other/collision main
 git tag collision main
@@ -108,9 +130,20 @@ echo text > planit/SKILL.md
 echo text > _shared/REVIEW-LOOP.md
 commit
 expect ci docs-check,instructions-check
+rm -f ran
+if PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux task --silent ci-macos >log 2>&1; then fail 'mixed diff accepted on Linux'; fi
+grep -q 'requires macOS' log || fail 'wrong reason for rejecting light runner'
+test ! -e ran || fail 'wrong runner executed a suite'
+rm -f log
+PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Darwin expect ci-macos platform
 expect ci-platform ''
-CI_BASE_SHA=missing expect ci "$full"
+CI_BASE_SHA=missing route "$full" all
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA="$(git rev-parse HEAD^)" route docs-check,instructions-check instructions
 CI_BASE_SHA=missing expect ci-platform platform
+# The group contains only docs. Inferring main would also include instructions.
+echo more >> README.md
+commit
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA="$(git rev-parse HEAD^)" PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux expect ci-macos docs-check
 for invalid in '' broken all=docs 'tools= '; do
   test "$(scripts/ci-classify.sh --affected 'docs=*' "$invalid")" = affected=all || fail 'invalid group'
 done

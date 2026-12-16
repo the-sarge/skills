@@ -12,7 +12,7 @@
 #     Names are lowercase identifiers. Globs have the same syntax as CI_MATCH_GLOBS.
 #
 # Env:
-#   CI_BASE_SHA        explicit base commit (default: merge-base with the default branch)
+#   CI_BASE_SHA        required on merge_group, otherwise defaults to merge-base with the default branch
 #   CI_HEAD_SHA        head commit (default: HEAD)
 #   CI_DEFAULT_BRANCH  default branch name (default: GITHUB_BASE_REF, else the origin/HEAD
 #                      target, else main)
@@ -64,6 +64,10 @@ fi
 
 base="${CI_BASE_SHA:-}"
 if test -z "$base"; then
+  if test "${GITHUB_EVENT_NAME:-}" = merge_group; then
+    printf 'ci-classify: missing merge group base; failing closed\n' >&2
+    fail_closed
+  fi
   for ref in "refs/remotes/$remote/$default_branch" "refs/heads/$default_branch"; do
     if tip="$(git show-ref --verify --hash "$ref" 2>/dev/null)"; then
       # Criss-cross merges can have multiple equally good bases.

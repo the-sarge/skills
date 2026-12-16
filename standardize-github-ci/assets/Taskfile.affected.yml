@@ -7,6 +7,8 @@ vars:
   CI_DOCS_GLOBS: 'README.md docs/guides/*.md LICENSE'
   CI_INSTRUCTION_GLOBS: 'planit/SKILL.md _shared/REVIEW-LOOP.md'
   CI_TOOL_GLOBS: 'tools/export/*'
+  CI_CLASSIFY: >-
+    scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}}
 
 tasks:
   ci:
@@ -14,7 +16,7 @@ tasks:
     cmds:
       - |
         set -e
-        result="$(scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}})"
+        result="$({{.CI_CLASSIFY}})"
         case "$result" in
           affected=all|affected=) task check ;;
           affected=*)
@@ -36,10 +38,29 @@ tasks:
     desc: Only prose and instructions have been proved platform-independent
     cmds:
       - |
-        result="$(scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}})"
+        result="$({{.CI_CLASSIFY}})"
         case "$result" in
           affected=docs|affected=instructions|affected=docs,instructions|affected=instructions,docs) echo "platform lane not applicable" ;;
           *) task platform ;;
+        esac
+
+  # Optional alternative to ci-platform when using ci-routing.yml.
+  ci-macos:
+    desc: Verify portability on Linux or run the full macOS lane
+    cmds:
+      - |
+        set -e
+        case "$(uname -s)" in
+          Darwin) task platform ;;
+          Linux)
+            if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -z "$CI_BASE_SHA" ]; then
+              echo "missing merge group base" >&2
+              exit 1
+            fi
+            result="$({{.CI_CLASSIFY}})"
+            [ "$result" = affected=docs ] || { echo "this change requires macOS" >&2; exit 1; }
+            task docs-check ;;
+          *) echo "unsupported runner" >&2; exit 1 ;;
         esac
 
   instructions-check:

@@ -137,6 +137,9 @@ else
     || deviate CI-JOBS 'ci.yml: job ci-required is required'
 
   job_names="$(printf '%s' "$wf" | jq -r '(.jobs? // {} | if type=="object" then . else {} end) | keys_unsorted[]' 2>/dev/null || true)"
+  routing_output=false
+  j '.jobs["ci-required"].outputs.affected == "${{ steps.gate.outputs.affected }}"' && routing_output=true
+  has_route=false
   other_ci_jobs="$(printf '%s\n' "$job_names" | { grep -E '^ci-' || true; } | { grep -vxF 'ci-health' || true; } | LC_ALL=C sort)"
 
   while IFS= read -r job; do
@@ -188,7 +191,32 @@ else
       || deviate CI-TARGET "ci.yml: job $job must not set continue-on-error (required checks must never mask failures)"
     jj '.["timeout-minutes"]|type=="number"' \
       || deviate CI-TIMEOUT "ci.yml: job $job must set timeout-minutes"
-    # needs: is permitted for (a) a cross-runner artifact exchange (destination ci-<lane>, never ci-required)
+    # Only a literal pair of hosted labels may depend on a required Task output.
+    # Reserve the needs token in runner expressions, then compare complete
+    # values. Unrelated runner variables retain their existing cache policy.
+    if jj 'any(.["runs-on"] | .. | strings; contains("${{") and test("\\bneeds\\b"; "i"))'; then
+      if printf '%s' "$wf" | jq -e --arg job "$job" '
+          .jobs["ci-required"] as $gate | .jobs[$job] as $lane
+          | $job != "ci-required" and $job != "ci-health"
+          and ($lane | (has("permissions") | not) or .permissions == {"contents":"read"})
+          and ($lane.needs == "ci-required" or $lane.needs == ["ci-required"])
+          and all($lane.steps[]; (.uses // "") | test("^actions/(upload|download)-artifact@"; "i") | not)
+          and ($lane["runs-on"] | IN(
+            "${{ needs.ci-required.outputs.affected == \u0027docs\u0027 && \u0027ubuntu-latest\u0027 || \u0027macos-latest\u0027 }}",
+            "${{ needs.ci-required.outputs.affected == \u0027docs\u0027 && \u0027ubuntu-latest\u0027 || \u0027windows-latest\u0027 }}"))
+          and $gate.outputs.affected == "${{ steps.gate.outputs.affected }}"
+          and ([$gate.steps[] | select((.id // "" | ascii_downcase) == "gate") | [.id,.run]] == [["gate","task ci"]])
+        ' >/dev/null 2>&1; then
+        has_route=true
+        printf -- '- Runner routing: `%s` waits for `ci-required`. Verify native and docs execution and measure added latency.\n' "$job"
+      else
+        deviate CI-ROUTING "ci.yml: $job may use needs in runs-on only for the exact approved docs route from ci-required with contents: read and no artifact exchange steps (see references/runner-routing.md)"
+      fi
+    elif test "$routing_output" = true && test "$job" != ci-health &&
+         jj '([.needs] | flatten | index("ci-required") != null)'; then
+      deviate CI-ROUTING "ci.yml: $job must use the approved route or remove its dependency on ci-required. Use separate jobs for artifact exchanges"
+    fi
+    # needs: is permitted for (a) runner routing or a cross-runner artifact exchange (destination ci-<lane>, never ci-required)
     # or (b) the optional terminal ci-health job, which must depend on every other required ci-* job.
     # In both cases, every target is a different ci-* job in this workflow and the job's if must not call
     # any status function (always/failure/cancelled/success).
@@ -224,7 +252,7 @@ else
       if test "$needs_ok" = true; then
         needs_edges="${needs_edges:+$needs_edges; }\`$job\` needs $(printf '%s\n' "$needs_list" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')"
       else
-        deviate CI-NEEDS "ci.yml: job $job may declare needs only as the destination ci-<lane> of a cross-runner artifact exchange: every target must be a different ci-* job in ci.yml (not ci-health), ci-required never depends on other jobs, and the job's if must not call any status function (always(), failure(), cancelled(), success())"
+        deviate CI-NEEDS "ci.yml: job $job may declare needs only for runner routing or as the destination ci-<lane> of a cross-runner artifact exchange: every target must be a different ci-* job in ci.yml (not ci-health), ci-required never depends on other jobs, and the job's if must not call any status function (always(), failure(), cancelled(), success())"
       fi
     fi
     # Aggregation: fail closed on any use of the needs context inside an expression other than an outputs access.
@@ -470,6 +498,9 @@ else
       fi
     fi
   done <<< "$job_names"
+  if test "$routing_output" = true && test "$has_route" = false; then
+    deviate CI-ROUTING "ci.yml: ci-required exports the routing output without a matching routed lane"
+  fi
 
   jobs_map="$(printf '%s' "$wf" | jq -c '(.jobs? // {}) | if type=="object" then . else {} end' 2>/dev/null)" || jobs_map='{}'
   test -n "$jobs_map" || jobs_map='{}'
@@ -626,6 +657,7 @@ printf '\n'
 # --- default-branch rules
 printf '## Default-branch rules\n\n'
 rules_json=""
+repository_json=""
 rules_configured=0
 rules_source='not checked (set CI_AUDIT_RULESET=live or CI_AUDIT_RULESET_JSON=<file>)'
 legacy_protection='not checked'
@@ -666,12 +698,18 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
   esac
   slug="$(printf '%s' "$origin_url" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')"
   rules_origin="live $slug"
-  default_branch="$(gh api "repos/$slug" --jq .default_branch 2>&1)" \
-    || gh_failed "the default branch of $slug" "$default_branch"
+  repository_json="$(gh api "repos/$slug" 2>&1)" \
+    || gh_failed "the default branch of $slug" "$repository_json"
+  default_branch="$(printf '%s' "$repository_json" | jq -er '.default_branch | strings' 2>/dev/null)" \
+    || gh_failed "the default branch of $slug" 'missing branch metadata'
   test -n "$default_branch" || gh_failed "the default branch of $slug" 'empty response'
   default_branch_enc="$(jq -rn --arg s "$default_branch" '$s | @uri')"
-  rules_json="$(gh api "repos/$slug/rules/branches/$default_branch_enc" 2>&1)" \
-    || gh_failed "default-branch rules for $slug" "$rules_json"
+  pages="$(gh api --paginate "repos/$slug/rules/branches/$default_branch_enc" 2>&1)" \
+    || gh_failed "default-branch rules for $slug" "$pages"
+  rules_json="$(jq -ces '
+    select(length > 0 and all(.[]; type == "array" and all(.[]; (.type | type == "string" and length > 0))))
+    | add' <<< "$pages" 2>/dev/null)" \
+    || gh_failed "default-branch rules for $slug" 'missing or malformed rules page'
   rules_source="live \`$slug\` \`$default_branch\`"
   rules_origin="live $slug $default_branch"
   if protection_err="$(gh api --silent "repos/$slug/branches/$default_branch_enc/protection" 2>&1)"; then
@@ -724,6 +762,21 @@ if test "$rules_configured" -eq 1; then
     expected_contexts="$(printf '%s\n' "$job_names" | { grep -E '^ci-' || true; } | LC_ALL=C sort | jq -R . | jq -sc .)"
     printf -- '- Required contexts (from rulesets only): expected `%s`, actual `%s`\n' "$expected_contexts" "$actual_contexts"
     test "$expected_contexts" = "$actual_contexts" || deviate RULES-CHECKS "default branch: required status checks must be exactly the ci-* jobs $expected_contexts (actual $actual_contexts)"
+  fi
+  # Advisory only. A repository response cannot prove plan entitlement,
+  # organization fork policy, scratch qualification or cutover authority.
+  if test "$mq_rule_count" -gt 0; then
+    printf -- '- Queue recommendation: preserve the existing queue. Resolve any deviations before further changes.\n'
+  elif test -n "$repository_json"; then
+    recommendation="$(printf '%s' "$repository_json" | jq -r '
+      if .owner.type == "User" then "direct (personal repository)"
+      elif .owner.type != "Organization" then "verify owner and eligibility"
+      elif .visibility == "public" then "direct under current fork policy (GitHub supports public organization queues)"
+      elif .visibility != "private" then "verify visibility and entitlement"
+      elif .allow_forking != false then "hold adoption until fork policy is verified and forks are disabled"
+      elif .allow_squash_merge != true or .allow_merge_commit != false or .allow_rebase_merge != false or .allow_auto_merge != false then "review squash-only and auto-merge prerequisites before qualification"
+      else "candidate for queue qualification subject to Enterprise Cloud, organization fork policy and migration section 9 approval" end')"
+    printf -- '- Queue recommendation: %s\n' "$recommendation"
   fi
   case "$legacy_protection" in
     present) deviate RULES-LEGACY 'default branch: legacy branch protection is present; the rule checks above read rulesets only, so any protection it enforces (required checks, strict, reviews) is not reflected above. Delete the legacy protection, then apply the ruleset' ;;

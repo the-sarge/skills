@@ -6,6 +6,8 @@
 # SC2016: single quotes are intentional where they hold literal GitHub
 #         Actions expression syntax (e.g. ${{ ... }}), not shell expansion.
 set -euo pipefail
+# Synthetic repositories supply their own event and diff range.
+unset GITHUB_EVENT_NAME CI_BASE_SHA CI_HEAD_SHA GITHUB_OUTPUT
 
 skill_root="$(cd "$(dirname "$0")/.." && pwd)"
 repo_root="$(cd "$skill_root/.." && pwd)"
@@ -299,7 +301,7 @@ mutate CI-JOBS 'del(.jobs["ci-required"])'
 mutate CI-GUARD '.jobs["ci-required"].if = "${{ !github.event.pull_request.draft }}"'
 mutate CI-GUARD 'del(.jobs["ci-required"].if)'
 mutate CI-TIMEOUT 'del(.jobs["ci-required"]["timeout-minutes"])'
-# needs: is allowed only for a cross-runner artifact exchange between ci-* jobs; everything else deviates
+# Invalid dependencies are rejected for all supported uses of needs.
 mutate CI-NEEDS '.jobs.build = .jobs["ci-required"] | .jobs.build.steps[-1].run = "task build" | .jobs["ci-required"].needs = ["build"]'
 mutate CI-NEEDS '.jobs["ci-required"].needs = ["ci-missing"]'
 mutate CI-NEEDS '.jobs["ci-race"] = .jobs["ci-required"] | .jobs["ci-race"].steps[-1].run = "task ci-race" | .jobs["ci-race"].needs = ["ci-required"] | .jobs["ci-race"].if = "${{ always() && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}"'
@@ -639,6 +641,7 @@ make_conformant_repo "$dyncache"
 yq -i '.jobs["ci-required"]["runs-on"] = "${{ inputs.runner_label }}" | del(.jobs["ci-required"].steps[] | select(.uses | (. // "") | test("^actions/setup-go@")) | .with.cache)' "$dyncache/.github/workflows/ci.yml"
 git -C "$dyncache" commit -qam dynamic
 run_audit "$dyncache"; out="$audit_out"
+test "$audit_rc" -eq 0 || fail "unrelated dynamic label changed routing policy: $out"
 if printf '%s\n' "$out" | rg -Fq '`CI-CACHE`'; then
   fail "audit: a runtime-resolved runs-on must not be classified as self-hosted:
 $out"
@@ -776,12 +779,21 @@ case "$*" in
       404) printf 'gh: Branch not protected (HTTP 404)\n' >&2; exit 1 ;;
       *) printf 'gh: Resource not accessible (HTTP %s)\n' "${GH_FAKE_PROTECTION}" >&2; exit 1 ;;
     esac ;;
-  *'/rules/branches/'*) cat "$GH_FAKE_RULES" ;;
-  *) printf 'main\n' ;;
+  *'/rules/branches/'*)
+    cat "$GH_FAKE_RULES"
+    case "$*" in
+      *--paginate*) case "${GH_FAKE_NEXT:-}" in
+        '') ;;
+        fail) exit 1 ;;
+        *) cat "$GH_FAKE_NEXT" ;;
+      esac ;;
+    esac ;;
+  *) printf '%s\n' "$GH_FAKE_REPO" ;;
 esac
 SH
 chmod +x "$ghbin/gh"
 
+export GH_FAKE_REPO='{"default_branch":"main","owner":{"type":"User"},"visibility":"public"}'
 live="$tmp/live"
 make_conformant_repo "$live"
 git -C "$live" remote add origin https://github.com/example/repo.git
@@ -792,6 +804,13 @@ test "$audit_rc" -eq 0 || fail "audit: live mode with a conformant ruleset must 
 $out"
 printf '%s\n' "$out" | rg -Fq -- '- Legacy branch protection: absent' || fail "audit: must report legacy protection absent:
 $out"
+
+grep -q 'direct (personal repository)' <<< "$out" || fail 'personal repo recommendation'
+org='{"default_branch":"main","owner":{"type":"Organization"},"visibility":"private","allow_forking":false,"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"allow_auto_merge":false}'
+run_audit "$live" PATH="$ghbin:$PATH" CI_AUDIT_RULESET=live GH_FAKE_RULES="$good_rules" GH_FAKE_REPO="$org"
+grep -q 'candidate for queue qualification subject to Enterprise Cloud' <<< "$audit_out" || fail 'organization recommendation'
+run_audit "$live" PATH="$ghbin:$PATH" CI_AUDIT_RULESET=live GH_FAKE_RULES="$good_rules" GH_FAKE_REPO="$(jq -c 'del(.allow_forking)' <<< "$org")"
+grep -q 'hold adoption' <<< "$audit_out" || fail 'missing fork policy'
 
 run_audit "$live" PATH="$ghbin:$PATH" CI_AUDIT_RULESET=live GH_FAKE_RULES="$good_rules" GH_FAKE_PROTECTION=200
 out="$audit_out"
@@ -918,6 +937,21 @@ actionlint "$mq_repo/.github/workflows/ci.yml" || fail 'actionlint: merge_group 
 
 mq_rules="$tmp/mq-rules.json"
 jq '.rules' "$mq_ruleset_asset" > "$mq_rules"
+# Only the second live page reveals the active queue.
+git -C "$mq_repo" remote add origin https://github.com/example/repo.git
+jq 'map(select(.type != "merge_queue"))' "$mq_rules" > "$tmp/first"
+jq 'map(select(.type == "merge_queue"))' "$mq_rules" > "$tmp/second"
+for page in "$tmp/second" "$tmp/rules-notfound.json" fail; do
+  run_audit "$mq_repo" PATH="$ghbin:$PATH" CI_AUDIT_RULESET=live GH_FAKE_REPO="$org" GH_FAKE_RULES="$tmp/first" GH_FAKE_NEXT="$page"
+  if test "$page" = "$tmp/second"; then
+    test "$audit_rc" -eq 0 || fail "paginated rules: $audit_out"
+    grep -Fq 'Merge mode: `queue`' <<< "$audit_out" || fail 'queue on second page missed'
+    grep -q 'preserve the existing queue' <<< "$audit_out" || fail 'second page recommendation'
+  else
+    test "$audit_rc" -eq 2 || fail "incomplete rules accepted: $audit_out"
+    if grep -Eq 'Merge mode:|Queue recommendation:' <<< "$audit_out"; then fail 'advice from incomplete rules'; fi
+  fi
+done
 run_audit "$mq_repo" CI_AUDIT_RULESET_JSON="$mq_rules"; out="$audit_out"
 test "$audit_rc" -eq 0 || fail "audit: merge_group repo with merge_queue ruleset must conform (rc=$audit_rc):
 $out"
@@ -985,6 +1019,85 @@ run_audit "$mq_health" CI_AUDIT_RULESET_JSON="$mq_rules_health"; out="$audit_out
 test "$audit_rc" -eq 0 || fail "audit: terminal ci-health repo must conform (rc=$audit_rc):
 $out"
 actionlint "$mq_health/.github/workflows/ci.yml" || fail 'actionlint: ci-health ci.yml must pass'
+
+# Overlay the example onto both supported event shapes. The job names and
+# required task steps stay stable when runner allocation changes.
+routed="$tmp/routed"
+make_conformant_repo "$routed"
+route_wf="$routed/.github/workflows/ci.yml"
+yq ea 'select(fi == 0) * select(fi == 1)' "$workflow_asset" "$skill_root/assets/ci-routing.yml" > "$route_wf"
+yq ea 'select(fi == 0) * select(fi == 1)' "$taskfile_asset" "$skill_root/assets/Taskfile.affected.yml" > "$routed/Taskfile.yml"
+actionlint "$route_wf" || fail 'actionlint: routed PR'
+run_audit "$routed"
+test "$audit_rc" -eq 0 || fail "routed PR: $audit_out"
+grep -q 'Runner routing:' <<< "$audit_out" || fail 'missing route report'
+cp "$route_wf" "$tmp/direct.yml"
+sed 's/macos-latest/windows-latest/g; s/ci-macos/ci-windows/g' "$tmp/direct.yml" > "$route_wf"
+yq -i '.tasks["ci-windows"] = {"cmds":["task platform"]}' "$routed/Taskfile.yml"
+actionlint "$route_wf" || fail 'actionlint: Windows fallback'
+run_audit "$routed"
+test "$audit_rc" -eq 0 || fail "Windows fallback: $audit_out"
+# Check both platforms together.
+yq ea -i 'select(fi == 0) * select(fi == 1)' "$route_wf" "$tmp/direct.yml"
+actionlint "$route_wf" || fail 'actionlint: two routes'
+run_audit "$routed"
+test "$audit_rc" -eq 0 || fail "two routes: $audit_out"
+# Independent static exchanges can coexist with both routes.
+yq ea -i 'select(fi == 1) * select(fi == 0)' "$route_wf" "$exch/.github/workflows/ci.yml"
+yq ea -i 'select(fi == 1) * select(fi == 0)' "$routed/Taskfile.yml" "$exch/Taskfile.yml"
+actionlint "$route_wf" || fail 'actionlint: independent exchange'
+run_audit "$routed"
+test "$audit_rc" -eq 0 || fail "independent exchange: $audit_out"
+
+# Neither a valid selector nor a static runner can share the routing
+# dependency with an exchange, regardless of when the download runs.
+yq -i '.jobs["ci-required"].steps += [{"uses":"actions/upload-artifact@fedcba9876543210fedcba9876543210fedcba98","with":{"name":"bundle","path":"dist"}}] |
+  .jobs["ci-macos"].steps = [.jobs["ci-macos"].steps[0], {"uses":"actions/download-artifact@0123456789abcdef0123456789abcdef01234567","with":{"name":"bundle"}}] + .jobs["ci-macos"].steps[1:]' "$route_wf"
+for variant in routed static failure missing; do
+  case "$variant" in
+    static) yq -i '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest" | .jobs["ci-macos"].needs = ["ci-required"]' "$route_wf" ;;
+    failure) yq -i '.jobs["ci-macos"].steps[1].if = "failure()"' "$route_wf" ;;
+    missing) yq -i 'del(.jobs["ci-macos"].steps[1])' "$route_wf" ;;
+  esac
+  actionlint "$route_wf" || fail "actionlint: $variant exchange"
+  run_audit "$routed"
+  test "$audit_rc" -eq 3 || fail "$variant exchange accepted: $audit_out"
+  expect_deviation "$audit_out" CI-ROUTING
+done
+for drift in \
+  'del(.jobs["ci-macos"].needs)' \
+  '.jobs["ci-macos"].steps += [{"uses":"actions/upload-artifact@fedcba9876543210fedcba9876543210fedcba98","with":{"path":"dist"}}]' \
+  '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest"' \
+  '.jobs["ci-macos"].permissions.contents = "write"' \
+  '.jobs["ci-macos"]["runs-on"] |= sub("macos-latest", "self-hosted")' \
+  '.jobs["ci-macos"]["runs-on"] = "${{ needs.ci-required.outputs.affected }}"' \
+  '.jobs["ci-macos"]["runs-on"] = ["self-hosted", "${{ needs.ci-required.outputs.affected }}"]' \
+  '.jobs["ci-required"].outputs.affected = "docs"' \
+  '.jobs["ci-required"].steps[-1].id = "wrong"' \
+  '.jobs["ci-required"].steps[0].id = "GATE"'; do
+  yq "$drift" "$tmp/direct.yml" > "$route_wf"
+  run_audit "$routed"
+  test "$audit_rc" -eq 3 || fail "accepted routing drift: $drift"
+  expect_deviation "$audit_out" CI-ROUTING
+done
+cp -R "$mq_health" "$tmp/routed-group"
+group_wf="$tmp/routed-group/.github/workflows/ci.yml"
+cp "$routed/Taskfile.yml" "$tmp/routed-group/"
+yq ea 'select(fi == 0) * select(fi == 1) |
+  .jobs["ci-required"].steps[-1].id = "gate" |
+  .jobs["ci-macos"].if = .jobs["ci-required"].if |
+  .jobs["ci-macos"].env = .jobs["ci-required"].env |
+  .jobs["ci-health"].needs += ["ci-macos"]' "$mq_health/.github/workflows/ci.yml" "$skill_root/assets/ci-routing.yml" > "$group_wf"
+jq 'map(if .type=="required_status_checks" then .parameters.required_status_checks += [{"context":"ci-macos","integration_id":15368}] else . end)' "$mq_rules_health" > "$tmp/routed-rules.json"
+actionlint "$group_wf" || fail 'actionlint: routed group'
+run_audit "$tmp/routed-group" CI_AUDIT_RULESET_JSON="$tmp/routed-rules.json"
+test "$audit_rc" -eq 0 || fail "routed group: $audit_out"
+grep -q 'preserve the existing queue' <<< "$audit_out" || fail 'queue recommendation'
+yq -i 'del(.jobs["ci-macos"].env) | .jobs["ci-health"].needs = ["ci-required"]' "$group_wf"
+run_audit "$tmp/routed-group" CI_AUDIT_RULESET_JSON="$mq_rules_health"
+expect_deviation "$audit_out" CI-BASE-SHA
+expect_deviation "$audit_out" CI-NEEDS
+expect_deviation "$audit_out" RULES-CHECKS
 
 # ci-health missing needs must fail CI-NEEDS.
 mq_health_noneeds="$tmp/mq-health-no-needs"
