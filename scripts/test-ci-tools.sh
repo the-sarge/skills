@@ -293,7 +293,8 @@ full="$(commit_fixture)"
 ok 'ambiguous ancestry requires an explicit base and paths stay repository-relative'
 
 run_task() {
-  CI_BASE_SHA="$base" CI_HEAD_SHA="$1" PATH="$search" task "$2" >"$t/task.log" 2>&1
+  # Keep Task's color resets out of the timing lines in the combined log.
+  NO_COLOR=1 CI_BASE_SHA="$base" CI_HEAD_SHA="$1" PATH="$search" task "$2" >"$t/task.log" 2>&1
 }
 expect_task() {
   run_task "$@" || { cat "$t/task.log" >&2; fail "$2"; }
