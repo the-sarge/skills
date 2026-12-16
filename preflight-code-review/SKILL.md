@@ -1,6 +1,6 @@
 ---
 name: preflight-code-review
-description: Run the initial read-only preflight or an incremental Test Reliability review of corrections in the shared PR review loop. For an ad hoc review of a branch or PR, use code-review.
+description: Prepare the initial candidate and dispatch read-only reviewers, or run an incremental Test Reliability review of corrections in the shared PR review loop. For an ad hoc review of a branch or PR, use code-review.
 ---
 
 # Preflight code review

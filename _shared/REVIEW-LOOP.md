@@ -199,7 +199,7 @@ RAS review after preparation:
     independently disposition unresolved and new observations from each
     if a stop condition or repeated semantic root appears:
       STOP
-    continue only for unresolved accepted fixes or in-scope corrections required by incremental Test Reliability
+    continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from incremental Test Reliability
 
   if this was the initial review:
     run one fully briefed replacement review
