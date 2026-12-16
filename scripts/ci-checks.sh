@@ -22,7 +22,6 @@ case "$1" in
       'install=scripts/install-skills.sh scripts/test-install-skills.sh')"
     case "$result" in affected=?*) selected=${result#affected=} ;; esac
     case "$1:$selected" in
-      ci:docs) exec task docs-check ;;
       ci-macos:docs|ci-macos:portable|ci-macos:docs,portable|ci-macos:portable,docs)
         echo 'macOS lane not applicable'
         exit 0 ;;
@@ -48,6 +47,7 @@ timed() {
 
 echo "Selected groups: $selected"
 timed task docs-check
+if [[ $selected == docs ]]; then exit 0; fi
 printf 'CI interpreter: %s, Bash %s\n' "$BASH" "$BASH_VERSION"
 root="${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/skills-ci-tools"
 timed "$BASH" scripts/ci-tools.sh install "$root"

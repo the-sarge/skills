@@ -95,13 +95,14 @@ expect ci "$full" # empty diff
 echo text > README.md
 commit
 expect ci docs-check
-git update-ref refs/remotes/other/collision HEAD
-git tag collision HEAD
+# Wrongly accepting either ref would select docs-only, not the full gate.
+git update-ref refs/remotes/other/collision main
+git tag collision main
 for branch in other/collision collision; do
   CI_DEFAULT_BRANCH=$branch expect ci "$full"
 done
-git update-ref refs/remotes/fixture/main main
-CI_REMOTE=fixture expect ci docs-check
+git update-ref refs/remotes/fixture/remote-only main
+CI_REMOTE=fixture CI_DEFAULT_BRANCH=remote-only expect ci docs-check
 expect ci-platform ''
 echo text > planit/SKILL.md
 echo text > _shared/REVIEW-LOOP.md

@@ -21,14 +21,17 @@ base="${CI_BASE_SHA:-}"
 if test -z "$base"; then
   for ref in "refs/remotes/$remote/$default_branch" "refs/heads/$default_branch"; do
     if tip="$(git show-ref --verify --hash "$ref" 2>/dev/null)"; then
-      base="$(git merge-base "$tip" "$head" 2>/dev/null || true)"
+      # Criss-cross merges can have multiple equally good bases.
+      if ! base="$(git merge-base --all "$tip" "$head" 2>/dev/null)" || [[ $base == *$'\n'* ]]; then
+        base=''
+      fi
       break
     fi
   done
 fi
 
 if test -z "$base" || ! git rev-parse --verify -q "$base^{commit}" >/dev/null; then
-  printf 'ci-base: cannot determine a trustworthy base\n' >&2
+  printf 'ci-base: cannot determine a trustworthy base. Set CI_BASE_SHA to the intended commit.\n' >&2
   exit 1
 fi
 git rev-parse "$base^{commit}"

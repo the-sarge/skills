@@ -66,7 +66,10 @@ base="${CI_BASE_SHA:-}"
 if test -z "$base"; then
   for ref in "refs/remotes/$remote/$default_branch" "refs/heads/$default_branch"; do
     if tip="$(git show-ref --verify --hash "$ref" 2>/dev/null)"; then
-      base="$(git merge-base "$tip" "$head" 2>/dev/null || true)"
+      # Criss-cross merges can have multiple equally good bases.
+      if ! base="$(git merge-base --all "$tip" "$head" 2>/dev/null)" || [[ $base == *$'\n'* ]]; then
+        base=''
+      fi
       break
     fi
   done
@@ -84,7 +87,7 @@ if ! changed_list="$(mktemp 2>/dev/null)" || test -z "$changed_list"; then
   fail_closed
 fi
 trap 'rm -f "$changed_list"' EXIT
-if ! git -c core.quotePath=false diff --name-only --no-renames --ignore-submodules=none -z "$base" "$head" > "$changed_list"; then
+if ! git -c core.quotePath=false diff --name-only --no-relative --no-renames --ignore-submodules=none -z "$base" "$head" > "$changed_list"; then
   printf 'ci-classify: git diff failed; failing closed\n' >&2
   fail_closed
 fi

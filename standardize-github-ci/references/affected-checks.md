@@ -24,15 +24,11 @@ Use logs to identify the actual suites and their durations. The Skills pilot pri
 3. For independent suites on the same runner, merge the selected tasks from [Taskfile.affected.yml](../assets/Taskfile.affected.yml) into [Taskfile.ci.yml](../assets/Taskfile.ci.yml). Replace sample paths and commands together. Preserve every existing obligation in `task check`. Keep additional lanes and release targets complete. Do not move checks to post-merge as part of this change.
 4. Run `scripts/ci-classify.sh --affected "docs=$PROSE" "tool=$TOOL"` once per lane. Each argument assigns space-separated globs to a lowercase identifier. The classifier returns `affected=all` on uncertainty or an uncovered path. Otherwise it returns the comma-separated union of matching names, such as `affected=docs,tool`. Treat the order as unspecified and match whole names. Patterns are space-separated Bash case globs. An asterisk can cross directory separators. Match both sides of renames. Use the same base and head throughout. Empty diffs, unavailable comparisons or unrecognized paths require full work. Propagate failures of selected commands.
 
-When a check also reads the diff, resolve the repository’s intended base and head once before invoking Task. For example, given the reviewed full base SHA in `CI_BASE_SHA` and the integrated checkout at HEAD, use the following in the repository-owned entry point. Pass these same variables to the whitespace check. Stop on a missing mandatory range. The example asset assumes the adopter supplies any such range.
+Keep the workflow command `task ci` (or the corresponding lane target). When a check also reads the diff, have that Task target call a repository-owned script that pins the range before classification. The Skills pilot uses `scripts/ci-checks.sh` with `scripts/ci-base.sh`. The example Taskfile leaves this integration to the adopter.
 
-```bash
-set -e
-CI_HEAD_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
-CI_BASE_SHA="$(git rev-parse --verify "${CI_BASE_SHA:?base required}^{commit}")"
-export CI_HEAD_SHA CI_BASE_SHA
-task ci
-```
+1. Resolve the checked-out head to a commit and export it as `CI_HEAD_SHA`. Honor a supplied head for local replays.
+2. Use the explicit `CI_BASE_SHA` when provided, including the event base on a merge group. For an ordinary PR without it, use the unique merge base of the head and target branch. Prefer the selected remote’s tracking branch, then the local branch if the tracking branch is absent. Use `git merge-base --all` to detect ambiguity.
+3. Export the verified base commit as `CI_BASE_SHA` in the same script. Run classification and all diff-dependent checks, including whitespace validation, with those two commit IDs. If the range is missing or ambiguous, select full work and stop with a clear error if a mandatory check needs the range.
 
 ## Verify
 

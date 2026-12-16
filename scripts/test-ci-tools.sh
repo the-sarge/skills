@@ -254,9 +254,11 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
 unset CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT CI_REMOTE
 git init -q --template=
+git config user.name test
+git config user.email test@example.org
 commit_fixture() {
   git add . &&
-    git -c user.name=test -c user.email=test@example.org commit -qm fixture &&
+    git commit -qm fixture &&
     git rev-parse HEAD
 }
 base="$(commit_fixture)"
@@ -267,6 +269,29 @@ bad_docs="$(commit_fixture)"
 git restore --source="$docs" docs/example.md
 echo change >scripts/example.sh
 full="$(commit_fixture)"
+# Two independent merges of the same parents give two best bases. Only
+# one comparison sees the script, so choosing either base is unsafe.
+(
+  other="$(git commit-tree "$full^{tree}" -p "$base" -m other)"
+  target="$(git commit-tree "$full^{tree}" -p "$other" -p "$docs" -m target)"
+  head="$(git commit-tree "$bad_docs^{tree}" -p "$docs" -p "$other" -m candidate)"
+  git update-ref refs/remotes/origin/cross "$target"
+  export CI_DEFAULT_BRANCH=cross CI_HEAD_SHA="$head" CI_BASE_SHA=''
+  classify() { "$repo/scripts/ci-classify.sh" --affected 'docs=*.md' 'source=scripts/*'; }
+  test "$(classify)" = affected=all || fail 'ambiguous base allowed a shortcut'
+  if scripts/ci-base.sh >"$t/base" 2>"$t/base-error"; then fail 'accepted ambiguous whitespace range'; fi
+  grep -q CI_BASE_SHA "$t/base-error" || fail 'missing explicit base guidance'
+  test "$(CI_BASE_SHA="$docs" classify)" = affected=docs || fail 'explicit docs range'
+  CI_BASE_SHA="$other"
+  test "$(scripts/ci-base.sh)" = "$other" || fail 'lost explicit base'
+  git config diff.relative true
+  union="$(classify)"
+  case "$union" in affected=docs,source|affected=source,docs) ;; *) fail "mixed range: $union" ;; esac
+  test "$(cd docs && classify)" = "$union" || fail 'subdirectory hid a changed script'
+  git config --unset diff.relative
+)
+ok 'ambiguous ancestry requires an explicit base and paths stay repository-relative'
+
 run_task() {
   CI_BASE_SHA="$base" CI_HEAD_SHA="$1" PATH="$search" task "$2" >"$t/task.log" 2>&1
 }
@@ -275,11 +300,20 @@ expect_task() {
 }
 search="$t/pin:$tools"
 export RUNNER_TEMP="$t/runner \"cache" XDG_CACHE_HOME="$t/xdg \"cache" HOME="$t/home \"cache"
+expect_docs_timing() {
+  if test "$(grep -c '^CI elapsed ' "$t/task.log")" != 1 ||
+      ! grep -Eq "^CI elapsed [0-9]+s [(]exit $1[)] task docs-check$" "$t/task.log"; then
+    cat "$t/task.log" >&2
+    fail 'expected only the docs timing'
+  fi
+}
 expect_task "$docs" ci
+expect_docs_timing 0
 expect_task "$docs" ci-macos
 grep -q 'macOS lane not applicable' "$t/task.log" || fail 'macOS work ran on docs'
 if run_task "$bad_docs" ci; then fail 'missed whitespace error'; fi
 grep -q 'trailing whitespace' "$t/task.log" || { cat "$t/task.log" >&2; fail 'whitespace check'; }
+expect_docs_timing '[1-9][0-9]*'
 test ! -e "$t/consumers" && test ! -d "$RUNNER_TEMP/skills-ci-tools" || fail 'docs ran tool setup'
 ok 'quoted cache root leaves docs whitespace checks and macOS classification independent'
 
