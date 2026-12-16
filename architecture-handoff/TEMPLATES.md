@@ -131,6 +131,7 @@ Implement only through the audited child slices in **`docs/adr/{date}-{track}-pl
 - Status: {current state}
 - Process: shared review-loop protocol for every child PR
 - Program index: `docs/adr/{date}-architecture-deepening-program.md`
+- Program tracker: {tracking issue link, populated in Step 4}
 - Normative plan: `docs/adr/{date}-{track}-plan.md`
 
 ## Audited slices

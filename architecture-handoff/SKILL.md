@@ -114,7 +114,7 @@ Create or update exactly one **child issue per audited slice** using [TEMPLATES.
 - Record blocking child issues using native relationships when available, otherwise explicit links.
 - Apply the repo's agent-ready label only to frontier issues whose blockers are complete. Do not label blocked work ready.
 
-Then create or update one tracking issue for the program. It contains stable parent identities, blocked markers, the current frontier, active assignments and a program-index pointer. Child contracts and audit narratives remain in the plan and linked history.
+Then create or update one tracking issue for the program. It contains stable parent identities, blocked markers, the current frontier, active assignments and a program-index pointer. Link it from each in-scope parent issue and verify the child → parent → tracker path without changing the accepted plan commit. Child contracts and audit narratives remain in the plan and linked history.
 
 ## Step 5 — Mirror OmniFocus
 
