@@ -1,0 +1,87 @@
+# Only a push or an admitted manual run on main can reach the reporter.
+name: main-ci
+run-name: >-
+  ${{ inputs.release_commit != '' && format('main-ci / release-verify / {0}', inputs.release_commit)
+      || (github.ref == 'refs/heads/main' && format('main-ci / continuous / {0}', github.sha))
+      || format('main-ci / diagnostic / {0}', github.ref_name) }}
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_commit:
+        description: Full SHA on main for read-only release verification (empty for ordinary validation)
+        type: string
+        default: ''
+permissions:
+  contents: read
+
+jobs:
+  # Enter the shared group immediately. A slow admission job could reorder pushes.
+  execute-push:
+    if: github.event_name == 'push' && github.run_attempt == '1'
+    concurrency:
+      group: main-ci-authoritative
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    uses: ./.github/workflows/main-ci-authoritative.yml
+
+  admit:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      route: ${{ steps.route.outputs.route }}
+    steps:
+      - id: route
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.release_commit }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$TARGET" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$TARGET" =~ ^[0-9a-fA-F]{40}$ ]] || {
+              echo 'Release verification requires main and a full commit SHA' >&2
+              exit 1
+            }
+            echo route=readonly >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo route=readonly >> "$GITHUB_OUTPUT"
+          else
+            tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || { echo 'Cannot resolve main' >&2; exit 1; }
+            if [[ "$GITHUB_SHA" == "$tip" ]]; then
+              echo route=authoritative >> "$GITHUB_OUTPUT"
+            else
+              echo 'Skipping superseded main dispatch'
+              echo route=stale >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  # Selective reruns can retain a prior attempt's admission output.
+  execute-manual-authoritative:
+    needs: admit
+    if: github.run_attempt == '1' && needs.admit.outputs.route == 'authoritative'
+    concurrency:
+      group: main-ci-authoritative
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    uses: ./.github/workflows/main-ci-authoritative.yml
+
+  execute-non-authoritative:
+    needs: admit
+    if: needs.admit.outputs.route == 'readonly'
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    uses: ./.github/workflows/main-ci-validate.yml
+    with:
+      release_commit: ${{ inputs.release_commit }}

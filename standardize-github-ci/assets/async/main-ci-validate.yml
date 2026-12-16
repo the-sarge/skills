@@ -1,0 +1,87 @@
+# No reporter or write grant. Release and diagnostic callers stop here.
+name: main-ci-validate
+on:
+  workflow_call:
+    inputs:
+      release_commit:
+        type: string
+        default: ''
+    outputs:
+      classify_result:
+        value: ${{ jobs.summarize.outputs.classify_result }}
+      run_matrix:
+        value: ${{ jobs.summarize.outputs.run_matrix }}
+      lanes_json:
+        value: ${{ jobs.summarize.outputs.lanes_json }}
+permissions:
+  contents: read
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    outputs:
+      checkout_sha: ${{ steps.select.outputs.checkout_sha }}
+      run_matrix: ${{ steps.select.outputs.run_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - id: select
+        env:
+          GOWORK: "off"
+          GOTOOLCHAIN: local
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+        run: go -C scripts/main-ci run . classify --release-commit "$RELEASE_COMMIT"
+
+  main-full:
+    needs: classify
+    if: needs.classify.outputs.run_matrix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.classify.outputs.checkout_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      # Add the repository's pinned build tools here.
+      - name: Run comprehensive checks at the selected commit
+        shell: bash
+        env:
+          SELECTED_SHA: ${{ needs.classify.outputs.checkout_sha }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$SELECTED_SHA" ]] || exit 1
+          export GITHUB_SHA="$SELECTED_SHA"
+          task main-full
+
+  summarize:
+    needs: [classify, main-full]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      classify_result: ${{ needs.classify.result }}
+      run_matrix: ${{ needs.classify.outputs.run_matrix }}
+      lanes_json: ${{ steps.results.outputs.lanes }}
+    steps:
+      - id: results
+        shell: bash
+        env:
+          FULL: ${{ needs.main-full.result }}
+        run: |
+          jq -cn --arg result "$FULL" '{"main-full":$result}' | sed 's/^/lanes=/' >> "$GITHUB_OUTPUT"
