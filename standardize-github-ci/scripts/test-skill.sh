@@ -1099,6 +1099,52 @@ expect_deviation "$audit_out" CI-BASE-SHA
 expect_deviation "$audit_out" CI-NEEDS
 expect_deviation "$audit_out" RULES-CHECKS
 
+# A local fixture without the reviewed blobs must not export.
+if "$skill_root/scripts/export-async.py" "$conf" "$(git -C "$conf" rev-parse HEAD)" "$tmp/unreviewed" >"$tmp/export.log" 2>&1; then
+  fail 'exported unreviewed source'
+fi
+test ! -e "$tmp/unreviewed" || fail 'failed export left a partial bundle'
+grep -Fq 'missing or changed' "$tmp/export.log" || fail "unexpected export failure: $(cat "$tmp/export.log")"
+
+# Check the portable examples without a source checkout or live writes.
+async_repo="$tmp/async"
+cp -R "$mq_repo" "$async_repo"
+async_wf="$async_repo/.github/workflows"
+cp "$skill_root"/assets/async/main-ci*.yml "$async_wf/"
+cp "$mq_health/scripts/main-ci-health.sh" "$async_repo/scripts/"
+yq ea -i 'select(fi == 0) * select(fi == 1)' "$async_wf/ci.yml" "$skill_root/assets/async/ci-health.yml"
+(cd "$async_repo" && actionlint .github/workflows/*.yml) || fail 'actionlint: async CI'
+run_audit "$async_repo" CI_AUDIT_RULESET_JSON="$mq_rules_health"
+test "$audit_rc" -eq 0 || fail "async CI with terminal health: $audit_out"
+grep -Fq 'Async CI concurrency' <<< "$audit_out" || fail 'missing async CI inventory'
+yq -o=json '.' "$async_wf/main-ci.yml" | jq -e '
+  .on.push == {"branches":["main"]} and
+  (.jobs["execute-push"].concurrency as $group |
+    $group == {"group":"main-ci-authoritative","cancel-in-progress":false} and
+    .jobs["execute-manual-authoritative"].concurrency == $group) and
+  (.jobs["execute-non-authoritative"] |
+    .uses == "./.github/workflows/main-ci-validate.yml" and
+    .concurrency == null and all(.permissions[]; . == "read"))' >/dev/null || fail 'async admission'
+# A superseded retry must neither enter the writer group nor report a failure.
+yq -r '.jobs.admit.steps[0].run' "$async_wf/main-ci.yml" > "$tmp/admit.sh"
+(
+  export GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/project TARGET='' GITHUB_OUTPUT="$tmp/route"
+  export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  export PATH="$ghbin:$PATH"
+  GH_FAKE_REPO=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb bash "$tmp/admit.sh"
+  grep -Fxq 'route=stale' "$GITHUB_OUTPUT" || fail 'stale main retry'
+  : > "$GITHUB_OUTPUT"
+  GH_FAKE_REPO="$GITHUB_SHA" bash "$tmp/admit.sh"
+  grep -Fxq 'route=authoritative' "$GITHUB_OUTPUT" || fail 'current main retry'
+)
+yq -o=json '.' "$async_wf/main-ci-validate.yml" | jq -e '
+  .jobs["main-full"].steps[0].with.ref == "${{ needs.classify.outputs.checkout_sha }}" and
+  (.jobs["main-full"].steps[-1].run | contains("task main-full")) and
+  all(.jobs[]; all(.permissions[]?; . == "read"))' >/dev/null || fail 'async validation'
+yq -o=json '.' "$async_wf/main-ci-authoritative.yml" | jq -e '
+  .jobs["report-status"] | .needs == "validate" and .if == "always()" and
+    .permissions.contents == "write" and .permissions.issues == "write"' >/dev/null || fail 'async reporter'
+
 # ci-health missing needs must fail CI-NEEDS.
 mq_health_noneeds="$tmp/mq-health-no-needs"
 make_mq_repo "$mq_health_noneeds" 1
@@ -2277,7 +2323,7 @@ for doc in "$policy" "$migration" "$skill_md" "$repo_root/_shared/REVIEW-LOOP.md
   fi
 done
 rg -Fq 'gh pr ready' "$skill_md" || fail 'SKILL.md: must describe marking the PR ready'
-rg -Fq 'short_description: "Audit and apply the draft-gated CI standard with optional merge-queue support"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
+rg -Fq 'short_description: "Plan affected checks, runner routing, merge queues and optional asynchronous CI"' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: short_description must match'
 rg -Fq 'optional merge_group and terminal ci-health support' "$skill_root/agents/openai.yaml" || fail 'openai.yaml: default_prompt must name merge_group and ci-health'
 
 # Merge-queue option: placeholder-free, GitHub-authoritative.

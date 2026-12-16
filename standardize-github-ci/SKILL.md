@@ -1,6 +1,6 @@
 ---
 name: standardize-github-ci
-description: Bring one repository onto the portfolio CI standard — a draft-gated pull_request workflow with individually required ci-* jobs that each run one Taskfile target, a docs-only shortcut inside task ci, and one squash-only default-branch ruleset — with optional GitHub native merge-queue support (merge_group trigger, optional terminal ci-health job, and merge-queue ruleset), through read-only audit, approval-gated planning and implementation, and verification. Use for CI audits, workflow or Taskfile refactors, ruleset standardization, adopting or auditing GitHub's merge queue, when CI allocates expensive runners or runs unrelated suites, or when PR merging behaves differently across repositories.
+description: Bring one repository onto the portfolio CI standard — a draft-gated pull_request workflow with individually required ci-* jobs that each run one Taskfile target, a docs-only shortcut inside task ci, and one squash-only default-branch ruleset — with optional GitHub native merge-queue support (merge_group trigger, optional terminal ci-health job, and merge-queue ruleset), through read-only audit, approval-gated planning and implementation, and verification. Use for CI audits, workflow or Taskfile refactors, ruleset standardization, adopting or auditing GitHub's merge queue, when CI allocates expensive runners or runs unrelated suites, when considering asynchronous post-merge checks, or when PR merging behaves differently across repositories.
 ---
 
 # Standardize GitHub CI
@@ -37,6 +37,8 @@ Never treat an audit or plan request as authorization to edit files, change GitH
 
 When suites share a runner or CI latency is in scope, follow [Selecting affected checks](references/affected-checks.md) to measure completed attempts, map inputs to suites and verify any proposed shortcut. Include those findings in the plan. When a platform runner starts only to report an inapplicable lane, assess [runner routing](references/runner-routing.md) against the cost of waiting for the primary check. Always report the [queue recommendation](references/migration.md#queue-eligibility) separately from the live mode.
 
+Decide validation timing separately from merge mode. If broad checks still dominate the measured path, or post-merge validation already exists, follow [asynchronous CI](references/async-ci.md). Report what must remain blocking, which work can move, who responds to failures and how releases stay tied to the exact commit. Default to keeping checks in place when ownership or coverage is unclear.
+
 Report the audit output plus:
 
 - every workflow's current triggers and which lanes it runs, the proposed destination of each lane (`ci-required`, `ci-<lane>`, or a non-required workflow), and every caller of a Taskfile target the migration renames or redefines (tag-push release workflows run `task release-gate`; scheduled workflows use `nightly` or a descriptive name; never `task ci` or `task ci-<lane>`);
@@ -67,8 +69,9 @@ Proceed only when the user explicitly asks to implement or has approved the plan
 1. Run `scripts/audit-ci.sh .` and expect `- None. Repository conforms to the standard.`; then run `CI_AUDIT_RULESET=live scripts/audit-ci.sh .` and expect only `RULES-*` deviations before the ruleset is applied and none after.
 2. `actionlint .github/workflows/ci.yml` passes; every edited YAML parses.
 3. `task ci` runs locally on a docs-only diff and on a source diff and takes the expected path. For affected-check selection, verify mixed changes and the full fallback too. For routed lanes, also verify a forced wrong-runner failure and real validation on each approved runner.
-4. The live-PR observations in migration §7 are performed and recorded in the PR description.
-5. Run the migration PR through the shared review loop before marking it ready.
+4. For an approved asynchronous rollout, record the [scratch qualification and rollback evidence](references/async-ci.md#qualify-before-cutover) before moving a required check.
+5. The live-PR observations in migration §7 are performed and recorded in the PR description.
+6. Run the migration PR through the shared review loop before marking it ready.
 
 Do not claim minutes are saved merely because YAML parses; report which runners start and which checks execute on each event, including the added dependency delay.
 
