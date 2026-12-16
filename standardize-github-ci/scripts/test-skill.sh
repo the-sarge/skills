@@ -1099,6 +1099,16 @@ expect_deviation "$audit_out" CI-BASE-SHA
 expect_deviation "$audit_out" CI-NEEDS
 expect_deviation "$audit_out" RULES-CHECKS
 
+# Only raw commit IDs establish provenance, even when a tree or tag resolves the same paths.
+git -C "$conf" -c tag.gpgSign=false tag -a export-fixture -m fixture HEAD
+for rev in 'HEAD^{tree}' 'refs/tags/export-fixture'; do
+  if "$skill_root/scripts/export-async.py" "$conf" "$(git -C "$conf" rev-parse "$rev")" "$tmp/unreviewed" >"$tmp/export.log" 2>&1; then
+    fail "exported non-commit $rev"
+  fi
+  test ! -e "$tmp/unreviewed" || fail "non-commit $rev left a partial bundle"
+  grep -Fq 'commit object' "$tmp/export.log" || fail "unexpected $rev rejection: $(cat "$tmp/export.log")"
+done
+
 # A local fixture without the reviewed blobs must not export.
 if "$skill_root/scripts/export-async.py" "$conf" "$(git -C "$conf" rev-parse HEAD)" "$tmp/unreviewed" >"$tmp/export.log" 2>&1; then
   fail 'exported unreviewed source'
@@ -1133,6 +1143,7 @@ yq -o=json '.' "$async_wf/main-ci.yml" | jq -e \
     .jobs["execute-manual-authoritative"].concurrency == $group) and
   (.jobs["execute-non-authoritative"] |
     .uses == "./.github/workflows/main-ci-validate.yml" and
+    .with.release_commit == "${{ inputs.release_commit }}" and
     .concurrency == null and all(.permissions[]; . == "read"))' >/dev/null || fail 'async admission'
 # A superseded main dispatch must not enter the writer group.
 yq -r '.jobs.admit.steps[0].run' "$async_wf/main-ci.yml" > "$tmp/admit.sh"
@@ -1147,7 +1158,12 @@ yq -r '.jobs.admit.steps[0].run' "$async_wf/main-ci.yml" > "$tmp/admit.sh"
   printf '%s\n' 'route=authoritative' | cmp -s - "$GITHUB_OUTPUT" || fail 'current main dispatch'
 )
 yq -o=json '.' "$async_wf/main-ci-validate.yml" | jq -e '
+  .jobs.classify.steps[-1].id == "select" and
+  .jobs.classify.steps[-1].env.RELEASE_COMMIT == "${{ inputs.release_commit }}" and
+  .jobs.classify.steps[-1].run == "go -C scripts/main-ci run . classify --release-commit \"$RELEASE_COMMIT\"" and
+  .jobs.classify.outputs.checkout_sha == "${{ steps.select.outputs.checkout_sha }}" and
   .jobs["main-full"].steps[0].with.ref == "${{ needs.classify.outputs.checkout_sha }}" and
+  .jobs["main-full"].steps[-1].env.SELECTED_SHA == "${{ needs.classify.outputs.checkout_sha }}" and
   (.jobs["main-full"].steps[-1].run | contains("task main-full")) and
   all(.jobs[]; all(.permissions[]?; . == "read"))' >/dev/null || fail 'async validation'
 yq -o=json '.' "$async_wf/main-ci-authoritative.yml" | jq -e --arg report "always() && github.run_attempt == '1'" '

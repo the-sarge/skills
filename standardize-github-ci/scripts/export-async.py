@@ -21,12 +21,16 @@ SOURCES = {
 }
 
 
-def read_source(repo, revision, path, expected):
-    blob = subprocess.run(
-        ["git", "--no-replace-objects", "-C", repo, "cat-file", "blob", f"{revision}:{path}"],
+def cat_file(repo, *args):
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-C", repo, "cat-file", *args],
         env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
         capture_output=True,
     )
+
+
+def read_source(repo, revision, path, expected):
+    blob = cat_file(repo, "blob", f"{revision}:{path}")
     if blob.returncode or hashlib.sha256(blob.stdout).hexdigest() != expected:
         raise SystemExit(f"{path} missing or changed at {revision}. Check the local source and review any upstream diff.")
     return blob.stdout.decode()
@@ -70,6 +74,9 @@ def main():
         parser.error("supply a full lowercase commit SHA")
     if args.output.exists():
         parser.error("use a new staging directory")
+    kind = cat_file(args.source, "-t", args.revision)
+    if kind.returncode or kind.stdout.strip() != b"commit":
+        parser.error("revision must identify a locally available commit object")
     files = {p: adapt(p, read_source(args.source, args.revision, p, sha)) for p, sha in SOURCES.items()}
     args.output.mkdir(mode=0o700)
     module = args.output / "scripts/main-ci"
