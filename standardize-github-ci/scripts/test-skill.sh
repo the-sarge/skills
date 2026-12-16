@@ -2439,6 +2439,13 @@ for workflow in planit implement-architecture-slice loop-review loop-review-merg
     || fail "$workflow: must use the shared bounded review algorithm"
 done
 
+# The specialist can follow corrections while full preparation stays single-pass.
+require_loop_rule '[check their impact on test reliability](#incremental-test-reliability)'
+require_loop_rule 'Use the installed [incremental Test Reliability procedure](../preflight-code-review/SKILL.md#incremental-test-reliability)'
+require_loop_rule 'Advance the last examined SHA only for a valid specialist report.'
+require_loop_rule 'assess incremental Test Reliability alongside source verification at the exact pushed head'
+require_loop_rule 'Before certifying, confirm the review history covers the exact candidate through a valid Test Reliability report or a justified omission'
+
 # Replacement review: one decision for the whole accepted fix set; polish by effect.
 require_loop_rule 'once, for the whole accepted fix set from the initial review'
 require_loop_rule 'Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review.'

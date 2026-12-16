@@ -52,7 +52,7 @@ require_line() {
 }
 
 check_prompt() {
-  local role=$1 file="$out/$1.md" key expected
+  local role=$1 file="$out/$1.md" key expected mode=${2:-initial}
   [[ -f "$file" ]] || fail "missing $role"
   require_line "Base: $base" "$file"
   require_line "Candidate: $head" "$file"
@@ -64,17 +64,22 @@ check_prompt() {
 
   # Compare whole canonical sections, including nested headings, before any supplied data.
   perl -0777 -e '
-    my ($role, $plan, $briefs, $guide, $prompt) = @ARGV;
+    my ($role, $plan, $briefs, $guide, $prompt, $mode) = @ARGV;
     sub read_file { open my $f, "<", shift or die $!; return scalar <$f> }
     my ($instructions) = split /^## Review inputs /m, read_file($prompt);
     my @sections = split /(?=^## )/m, read_file($briefs);
     my @wanted = grep { /^## (?:\Q$role\E reviewer brief|Rules for every reviewer)$/m } @sections;
     die "missing or duplicated section for $role" unless @wanted == 2;
     my $want = join("", @wanted);
+    if ($mode eq "incremental") {
+      my @scope = grep { /^## Incremental Test Reliability$/m } @sections;
+      die "missing or duplicated incremental scope" unless @scope == 1;
+      $want = $scope[0].$want;
+    }
     $want .= "\n".read_file($guide) if $plan eq "plan" && $role =~ /^(Spec|Counterexample|Claims)$/;
     $instructions =~ s/\A.*?(?=^## )//ms;
     die "instructions differ for $role" unless $instructions eq "$want\n";
-  ' "$role" "$plan" "$src/BRIEFS.md" "$src/PLAN-REVIEW.md" "$file"
+  ' "$role" "$plan" "$src/BRIEFS.md" "$src/PLAN-REVIEW.md" "$file" "$mode"
 
   for key in validation standards contract briefing pr; do
     expected=no
@@ -148,6 +153,33 @@ reject() {
 }
 reject "$base" "$head" "$inputs" tests plan pr
 [[ -s "$out/Spec.md" ]] || fail 'overwrote previous prompts'
+
+# A behaviour change after the first review can invalidate untouched tests.
+check_corrections() {
+  local base=$workflow inputs="$tmp/corrections" files key
+  local out="$inputs/prompts"
+  cp -R "$tmp/inputs" "$inputs"
+  rm "$inputs/standards.md" "$inputs/pr.md"
+  "$BASH" "$assembler" "$base" "$head" "$inputs" reliability-only >"$tmp/list"
+  files=("$out"/*.md)
+  [[ ${#files[@]} == 1 && $(cat "$tmp/list") == "$out/Test Reliability.md" ]] || fail 'expected only Test Reliability'
+  check_prompt 'Test Reliability' incremental
+  if grep -qF "$workflow workflow" "$out/Test Reliability.md"; then fail 'included the previously reviewed commit'; fi
+  mv "$out" "$tmp/reviewed"
+  reject "$base" "$head" "$tmp/inputs" reliability-only plan pr
+  reject "$base" "$head" "$inputs" tests
+  reject "$head" "$base" "$inputs" reliability-only
+  reject "$head" "$unrelated" "$inputs" reliability-only
+  for key in validation contract briefing; do
+    rm "$inputs/$key.md"
+    reject "$base" "$head" "$inputs" reliability-only
+    cp "$tmp/inputs/$key.md" "$inputs/"
+  done
+  # shellcheck disable=SC2016
+  require_line 'bash "$skill/scripts/assemble.sh" "$base" "$candidate" "$scratch" reliability-only' "$skill/SKILL.md"
+}
+check_corrections
+echo 'ok - specialist-only correction range, inputs and invalid invocations'
 inputs="$tmp/inputs"
 reject "$base" "$head" "$inputs" maybe plan pr
 reject "$base" "$head" "$inputs" tests maybe pr
@@ -181,6 +213,10 @@ mv "$inputs/prompts" "$tmp/blank-pr"
 rm "$inputs/pr.md"
 cp -R "$src" "$tmp/broken"
 assembler="$tmp/broken/scripts/assemble.sh"
+sed '/^## Incremental Test Reliability$/d' "$src/BRIEFS.md" >"$tmp/broken/BRIEFS.md"
+reject "$workflow" "$head" "$inputs" reliability-only
+[[ ! -e "$inputs/prompts" ]] || fail 'published specialist prompt without incremental scope'
+cp "$src/BRIEFS.md" "$tmp/broken/"
 printf '\n## Claims reviewer brief\nDuplicate\n' >>"$tmp/broken/BRIEFS.md"
 reject "$base" "$head" "$inputs" no-tests no-plan branch
 [[ ! -e "$inputs/prompts" ]] || fail 'partial output left after late error'

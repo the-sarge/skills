@@ -62,6 +62,10 @@ Follow each changed guarantee across handoffs. Check what unchanged consumers ac
 
 Work inside the briefing's supported input domain and non-goals. Finish when you have checked every changed sentence against the code, searched for every changed term and followed each affected handoff. Report each false or stale claim with the text quoted and the code that contradicts it.
 
+## Incremental Test Reliability
+
+Limit findings to test assumptions introduced, changed or invalidated by the corrections described in the briefing. Follow their effects into unchanged tests. For example, stricter identity checks can invalidate an existing fixture even when no test file changed. Use the surrounding implementation and settled decisions as context. Reopen a settled finding only with new evidence from the change. State which assumptions you examined even when you find no defect.
+
 ## Test Reliability reviewer brief
 
 You are a read-only reviewer. Trace the pinned diff through affected tests, fixtures, helpers and execution settings, including untouched tests that depend on changed behaviour or interfaces. For each sensitive assertion, where timing, ordering, shared state, overrides or product guarantees affect the verdict, ask both questions.
