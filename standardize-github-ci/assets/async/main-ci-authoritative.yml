@@ -33,7 +33,7 @@ jobs:
           GOWORK: "off"
           GOTOOLCHAIN: local
           GH_TOKEN: ${{ github.token }}
-          CLASSIFY: ${{ needs.validate.outputs.classify_result || 'failure' }}
+          CLASSIFY: ${{ needs.validate.outputs.classify_result }}
           LANES: ${{ needs.validate.outputs.lanes_json || '{}' }}
           MATRIX: ${{ needs.validate.outputs.run_matrix || 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

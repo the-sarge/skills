@@ -23,6 +23,11 @@ func TestExportedProfile(t *testing.T) {
 	if err != nil || d.Action != StatusAdvanceAndClose || !d.CreateVerified {
 		t.Fatalf("first complete pass must create the checkpoint: %+v %v", d, err)
 	}
+	in.ClassifyResult = ""
+	if _, err := EvaluateStatus(in); err == nil {
+		t.Fatal("missing summary must fail reporting without attributing a lane failure")
+	}
+	in.ClassifyResult = "success"
 	in.LaneResults["main-full"] = "failure"
 	d, err = EvaluateStatus(in)
 	if err != nil || d.Action != StatusRecordFailure {
@@ -74,6 +79,21 @@ func TestAdmissionAndRelease(t *testing.T) {
 	release.Runs[0].ExecutedMatrix = false
 	if EvaluateExactRelease(release).Qualified {
 		t.Fatal("skipped work cannot qualify a release")
+	}
+}
+
+func TestRegistrationGrace(t *testing.T) {
+	now := time.Unix(1000, 0)
+	in := HealthInput{MainSHA: head, VerifiedSHA: base, VerifiedIsAncestorOfMain: true, Now: now}
+	in.MainHeadCommitTime = now.Add(-DefaultRegistrationGrace)
+	if got := EvaluateHealth(in); got.State != HealthPending {
+		t.Fatalf("registration grace must allow a recent tip: %+v", got)
+	}
+	for _, age := range []time.Duration{-time.Second, DefaultRegistrationGrace + time.Second} {
+		in.MainHeadCommitTime = now.Add(-age)
+		if got := EvaluateHealth(in); got.State != HealthUnknown {
+			t.Fatalf("missing run with tip age %v: %+v", age, got)
+		}
 	}
 }
 

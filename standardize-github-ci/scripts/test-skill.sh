@@ -272,7 +272,7 @@ printf '%s\n' "$out" | rg -Fq -- '- None. Repository conforms to the standard.' 
 $out"
 
 conf="$tmp/conformant"
-make_conformant_repo "$conf"
+GIT_DEFAULT_HASH=sha1 make_conformant_repo "$conf"
 run_audit "$conf"; out="$audit_out"
 test "$audit_rc" -eq 0 || fail "audit: conformant repo must exit 0; got $audit_rc:
 $out"
@@ -1117,8 +1117,15 @@ yq ea -i 'select(fi == 0) * select(fi == 1)' "$async_wf/ci.yml" "$skill_root/ass
 run_audit "$async_repo" CI_AUDIT_RULESET_JSON="$mq_rules_health"
 test "$audit_rc" -eq 0 || fail "async CI with terminal health: $audit_out"
 grep -Fq 'Async CI concurrency' <<< "$audit_out" || fail 'missing async CI inventory'
-yq -o=json '.' "$async_wf/main-ci.yml" | jq -e '
+yq -o=json '.' "$async_wf/main-ci.yml" | jq -e \
+  --arg push "github.event_name == 'push' && github.run_attempt == '1'" \
+  --arg admit "github.event_name == 'workflow_dispatch' || github.run_attempt != '1'" \
+  --arg writer "needs.admit.outputs.route == 'authoritative'" \
+  --arg reader "needs.admit.outputs.route == 'readonly'" '
   .on.push == {"branches":["main"]} and
+  .jobs["execute-push"].if == $push and .jobs.admit.if == $admit and
+  .jobs["execute-manual-authoritative"].if == $writer and
+  .jobs["execute-non-authoritative"].if == $reader and
   (.jobs["execute-push"].concurrency as $group |
     $group == {"group":"main-ci-authoritative","cancel-in-progress":false} and
     .jobs["execute-manual-authoritative"].concurrency == $group) and
@@ -1143,6 +1150,7 @@ yq -o=json '.' "$async_wf/main-ci-validate.yml" | jq -e '
   all(.jobs[]; all(.permissions[]?; . == "read"))' >/dev/null || fail 'async validation'
 yq -o=json '.' "$async_wf/main-ci-authoritative.yml" | jq -e '
   .jobs["report-status"] | .needs == "validate" and .if == "always()" and
+    .steps[-1].env.CLASSIFY == "${{ needs.validate.outputs.classify_result }}" and
     .permissions.contents == "write" and .permissions.issues == "write"' >/dev/null || fail 'async reporter'
 
 # ci-health missing needs must fail CI-NEEDS.

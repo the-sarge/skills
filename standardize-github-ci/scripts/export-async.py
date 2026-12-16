@@ -40,6 +40,10 @@ def adapt(path, source):
     if path.endswith("/model.go"):
         lines[0] = "// Command main-ci evaluates and reports post-merge workflow\n"
         lines[36:46] = ['var ValidationLanes = []string{"main-full"}\n']
+        lines[243] = lines[243].replace("non-documentation changes", "full validation required")
+    elif path.endswith("/main.go"):
+        # Incident tracking exemptions are local policy.
+        lines[1195] = '\t\t\t"_Automated operational CI incident._\\n",\n'
     elif path.endswith("/adapter.go"):
         # No path can skip comprehensive validation by default.
         lines[24:32] = ["var DefaultDocsGlobs []string\n"]
