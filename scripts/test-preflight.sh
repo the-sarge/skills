@@ -26,6 +26,9 @@ echo base >file
 git add file
 git commit -qm base
 base=$(git rev-parse HEAD)
+git config diff.ignoreSubmodules all
+git config diff.relative true
+git update-index --add --cacheinfo "160000,$base,dependency"
 echo candidate >file
 literal="\$(touch executed)"
 git commit -qam "candidate $literal"
@@ -47,7 +50,9 @@ check_prompt() {
   [[ -f "$file" ]] || fail "missing $role"
   require_line "Base: $base" "$file"
   require_line "Candidate: $head" "$file"
-  require_line "Diff: git diff $base...$head" "$file"
+  require_line "Diff: git diff --no-relative --ignore-submodules=none --no-ext-diff $base...$head --" "$file"
+  require_line "# $role" "$file"
+  require_line 'State your role and both full reviewed SHAs in your report.' "$file"
   require_line "$head candidate $literal" "$file"
   if grep -qxF "$unrelated unrelated" "$file"; then fail 'included HEAD'; fi
 
@@ -74,8 +79,12 @@ check_prompt() {
       Claims/pr) if [[ $kind == pr ]]; then expected=yes; fi ;;
     esac
     if [[ $expected == yes ]]; then
-      require_line "input-$key $literal" "$file"
-      require_line "end-$key" "$file"
+      perl -0777 -e '
+        my $source = $ARGV[0];
+        my $input = <>;
+        my (undef, $data) = split /^## Review inputs .*?\n/m, scalar <>, 2;
+        die "missing intact $source in $ARGV" unless defined $data && index($data, "\n$input\n") >= 0;
+      ' "$inputs/$key.md" "$file"
     elif grep -qF "input-$key" "$file"; then fail "unexpected $key input for $role"; fi
   done
 }
@@ -117,7 +126,15 @@ reject "$head" "$(git rev-parse HEAD)" "$inputs" tests plan pr
 rm "$inputs/pr.md"
 reject "$base" "$head" "$inputs" tests plan pr
 touch "$inputs/pr.md"
-"$BASH" "$assembler" "$base" "$head" "$inputs" tests plan pr >/dev/null
+mkdir nested
+(
+  cd nested
+  "$BASH" "$assembler" "$base" "$head" "$inputs" tests plan pr >/dev/null
+  read -r -a diff_cmd <<<"$(sed -n 's/^Diff: //p' "$inputs/prompts/Claims.md")"
+  "${diff_cmd[@]}" >"$tmp/diff"
+  require_line 'diff --git a/file b/file' "$tmp/diff"
+  require_line 'diff --git a/dependency b/dependency' "$tmp/diff"
+)
 grep -qxF '### PR body' "$inputs/prompts/Claims.md" || fail 'empty body omitted'
 mv "$inputs/prompts" "$tmp/blank-pr"
 rm "$inputs/pr.md"

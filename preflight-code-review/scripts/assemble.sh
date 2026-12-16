@@ -33,7 +33,8 @@ for pin in "$base" "$candidate"; do
     fail "expected a full commit SHA: $pin"
 done
 git merge-base --is-ancestor "$base" "$candidate" || fail 'base must be an ancestor of candidate'
-if git diff --quiet --no-ext-diff --ignore-submodules=none "$base" "$candidate" --; then
+diff_args=(--no-relative --ignore-submodules=none --no-ext-diff "$base...$candidate" --)
+if git diff --quiet "${diff_args[@]}"; then
   fail 'empty diff'
 else
   [[ $? == 1 ]] || fail 'cannot compare commits'
@@ -65,7 +66,7 @@ attach() {
 prompt() {
   local role=$1
   printf '# %s\n\nState your role and both full reviewed SHAs in your report.\n\n' "$role"
-  printf 'Base: %s\nCandidate: %s\nDiff: git diff %s...%s\n\n' "$base" "$candidate" "$base" "$candidate"
+  printf 'Base: %s\nCandidate: %s\nDiff: git diff %s\n\n' "$base" "$candidate" "${diff_args[*]}"
   section "$role reviewer brief"
   section 'Rules for every reviewer'
   case "$role" in

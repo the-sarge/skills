@@ -366,10 +366,10 @@ change preflight-code-review/SKILL.md
 routes ci-macos 'test-install-skills test-preflight test-skill audit-ci'
 base=$sample
 change preflight-code-review/BRIEFS.md
-routes ci 'test-preflight test-skill audit-ci'
+routes ci "$all"
 base=$sample
 change preflight-code-review/scripts/assemble.sh
-routes ci-macos 'test-preflight test-skill audit-ci'
+routes ci-macos "$all"
 base=$sample
 change _shared/scripts/testdata/mq/case
 routes ci 'test-install-skills test-mq test-skill audit-ci'

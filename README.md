@@ -174,7 +174,7 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 |---|---|
 | Ordinary docs and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
 | Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping preflight, vendor, queue or CI skill changes still run there. |
-| Preflight skill, its prompt tests or `_shared/REVIEW-LOOP.md` | Prompt assembly tests on both platforms, including when the skill entry point alone changes |
+| `preflight-code-review/SKILL.md` or `_shared/REVIEW-LOOP.md` | Also run prompt assembly tests on both platforms. Preflight references, the assembler and its tests take the complete route. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
 | Installer | Installation tests |
