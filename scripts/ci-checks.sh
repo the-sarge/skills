@@ -16,6 +16,7 @@ case "$1" in
       'docs=docs/* LICENSE LICENSE.md LICENSE.txt' \
       'portable=README.md */SKILL.md */agents/openai.yaml' \
       'instructions=_shared/REVIEW-LOOP.md orchestrate-architecture-program/WORKERS.md orchestrate-architecture-program/FOLLOW-UPS.md' \
+      'preflight=preflight-code-review/* _shared/REVIEW-LOOP.md scripts/test-preflight.sh' \
       'skill=standardize-github-ci/* docs/superpowers/specs/2026-08-18-simplify-ci-standard-design.md' \
       'queue=_shared/scripts/mq _shared/scripts/test-mq.sh _shared/scripts/testdata/mq/*' \
       'vendor=vendor/* scripts/check-vendor.sh scripts/test-check-vendor.sh scripts/vendor-refresh.sh' \
@@ -66,6 +67,7 @@ if includes portable instructions vendor install queue; then
   run_suite scripts/test-install-skills.sh
 fi
 if [[ $selected == all ]]; then run_suite scripts/test-ci-tools.sh; fi
+if includes preflight; then run_suite scripts/test-preflight.sh; fi
 if includes queue; then run_suite _shared/scripts/test-mq.sh; fi
 
 # The skill's instruction assertions scan all shipped files. Keep the

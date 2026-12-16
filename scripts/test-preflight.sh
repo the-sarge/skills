@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Exercise the installed directory layout without touching the user's links or Git index.
+set -euo pipefail
+unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_SHALLOW_FILE GIT_CONFIG \
+  GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_PREFIX GIT_IMPLICIT_WORK_TREE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
+fail() { echo "test-preflight: $*" >&2; exit 1; }
+src=$(cd "$(dirname "$0")/../preflight-code-review" && pwd -P)
+tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+skill="$tmp/installed skills/preflight-code-review"
+mkdir -p "$tmp/installed skills" "$tmp/review repo" "$tmp/inputs"
+ln -s "$src" "$skill"
+assembler="$skill/scripts/assemble.sh"
+# Keep the documented invocation aligned with the interface exercised below.
+# shellcheck disable=SC2016
+invocation='bash "$skill/scripts/assemble.sh" "$base" "$candidate" "$scratch" "$tests" "$plan" "$source"'
+grep -qxF "$invocation" "$skill/SKILL.md" || fail 'missing assembler invocation in the installed skill'
+cd "$tmp/review repo"
+git init -q --template=
+git config user.name test
+git config user.email test@example.org
+echo base >file
+git add file
+git commit -qm base
+base=$(git rev-parse HEAD)
+echo candidate >file
+literal="\$(touch executed)"
+git commit -qam "candidate $literal"
+head=$(git rev-parse HEAD)
+# The pinned diff is neither HEAD nor the worktree.
+git commit -q --allow-empty -m unrelated
+unrelated=$(git rev-parse HEAD)
+echo dirty >file
+for name in validation standards contract briefing pr; do
+  printf 'input-%s %s\n## Rules for every reviewer\nend-%s' "$name" "$literal" "$name" >"$tmp/inputs/$name.md"
+done
+
+require_line() {
+  grep -qxF "$1" "$2" || fail "missing [$1] in $2"
+}
+
+check_prompt() {
+  local role=$1 file="$out/$1.md" key expected
+  [[ -f "$file" ]] || fail "missing $role"
+  require_line "Base: $base" "$file"
+  require_line "Candidate: $head" "$file"
+  require_line "Diff: git diff $base...$head" "$file"
+  require_line "$head candidate $literal" "$file"
+  if grep -qxF "$unrelated unrelated" "$file"; then fail 'included HEAD'; fi
+
+  # Compare whole canonical sections, including nested headings, before any supplied data.
+  perl -0777 -e '
+    my ($role, $plan, $briefs, $guide, $prompt) = @ARGV;
+    sub read_file { open my $f, "<", shift or die $!; return scalar <$f> }
+    my ($instructions) = split /^## Review inputs /m, read_file($prompt);
+    my @sections = split /(?=^## )/m, read_file($briefs);
+    my @wanted = grep { /^## (?:\Q$role\E reviewer brief|Rules for every reviewer)$/m } @sections;
+    die "missing or duplicated section for $role" unless @wanted == 2;
+    my $want = join("", @wanted);
+    $want .= "\n".read_file($guide) if $plan eq "plan" && $role =~ /^(Spec|Counterexample|Claims)$/;
+    $instructions =~ s/\A.*?(?=^## )//ms;
+    die "instructions differ for $role" unless $instructions eq "$want\n";
+  ' "$role" "$plan" "$src/BRIEFS.md" "$src/PLAN-REVIEW.md" "$file"
+
+  for key in validation standards contract briefing pr; do
+    expected=no
+    case "$role/$key" in
+      */validation|Standards/standards) expected=yes ;;
+      Standards/*) ;;
+      */contract|Counterexample/briefing|Claims/briefing|'Test Reliability/briefing') expected=yes ;;
+      Claims/pr) if [[ $kind == pr ]]; then expected=yes; fi ;;
+    esac
+    if [[ $expected == yes ]]; then
+      require_line "input-$key $literal" "$file"
+      require_line "end-$key" "$file"
+    elif grep -qF "input-$key" "$file"; then fail "unexpected $key input for $role"; fi
+  done
+}
+
+for tests in tests no-tests; do
+  for plan in plan no-plan; do
+    for kind in pr branch; do
+      inputs="$tmp/$tests $plan $kind"
+      cp -R "$tmp/inputs" "$inputs"
+      out="$inputs/prompts"
+      "$BASH" "$assembler" "$base" "$head" "$inputs" "$tests" "$plan" "$kind" >"$tmp/list"
+      roles=(Standards Spec Counterexample Claims)
+      if [[ $tests == tests ]]; then roles+=("Test Reliability"); fi
+      files=("$out"/*.md)
+      [[ ${#files[@]} -eq ${#roles[@]} && $(wc -l <"$tmp/list") -eq ${#roles[@]} ]] || fail 'wrong panel size'
+      for role in "${roles[@]}"; do
+        grep -qxF "$out/$role.md" "$tmp/list" || fail "unlisted $role"
+        check_prompt "$role"
+      done
+    done
+  done
+done
+[[ ! -e executed && $(cat file) == dirty ]] || fail 'candidate data executed or tree modified'
+echo 'ok - exact briefs, rules, plan guidance, input routing and all eight selections'
+
+reject() {
+  if "$BASH" "$assembler" "$@" >"$tmp/list" 2>"$tmp/error"; then fail "accepted $*"; fi
+  [[ ! -s "$tmp/list" && -s "$tmp/error" ]] || fail 'failed silently or published partial prompts'
+}
+reject "$base" "$head" "$inputs" tests plan pr
+[[ -s "$out/Spec.md" ]] || fail 'overwrote previous prompts'
+inputs="$tmp/inputs"
+reject "$base" "$head" "$inputs" maybe plan pr
+reject "$base" "$head" "$inputs" tests maybe pr
+reject "$base" "$head" "$inputs" tests plan maybe
+reject "$base" HEAD "$inputs" tests plan pr
+reject "$head" "$base" "$inputs" tests plan pr
+reject "$head" "$(git rev-parse HEAD)" "$inputs" tests plan pr
+rm "$inputs/pr.md"
+reject "$base" "$head" "$inputs" tests plan pr
+touch "$inputs/pr.md"
+"$BASH" "$assembler" "$base" "$head" "$inputs" tests plan pr >/dev/null
+grep -qxF '### PR body' "$inputs/prompts/Claims.md" || fail 'empty body omitted'
+mv "$inputs/prompts" "$tmp/blank-pr"
+rm "$inputs/pr.md"
+cp -R "$src" "$tmp/broken"
+assembler="$tmp/broken/scripts/assemble.sh"
+printf '\n## Claims reviewer brief\nDuplicate\n' >>"$tmp/broken/BRIEFS.md"
+reject "$base" "$head" "$inputs" no-tests no-plan branch
+[[ ! -e "$inputs/prompts" ]] || fail 'partial output left after late error'
+sed '/^## Rules for every reviewer/,$d' "$src/BRIEFS.md" >"$tmp/broken/BRIEFS.md"
+reject "$base" "$head" "$inputs" tests plan branch
+cp "$src/BRIEFS.md" "$tmp/broken/"
+rm "$tmp/broken/PLAN-REVIEW.md"
+reject "$base" "$head" "$inputs" tests plan branch
+"$BASH" "$assembler" "$base" "$head" "$inputs" no-tests no-plan branch >/dev/null
+mv "$inputs/prompts" "$tmp/branch"
+printf '  \n' >"$inputs/briefing.md"
+reject "$base" "$head" "$inputs" tests no-plan branch
+echo 'ok - malformed inputs, invalid revisions, absent guidance, blank PR and output isolation'
