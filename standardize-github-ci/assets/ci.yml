@@ -5,7 +5,7 @@
 # sibling `ci-<lane>` jobs with the same guard, timeout, setup steps, and
 # one `task ci-<lane>` step. Never add `strategy.matrix`, unsupported
 # triggers, or path filters; optional `merge_group` support and `needs`
-# (cross-runner artifact exchange or terminal `ci-health`) follow
+# (runner routing, cross-runner artifact exchange or terminal `ci-health`) follow
 # references/ci-policy.md.
 name: ci
 on:
@@ -38,3 +38,4 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - run: task ci
+        id: gate
