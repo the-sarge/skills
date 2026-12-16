@@ -2453,7 +2453,19 @@ reject_retired_wording \
 
 # Base updates: one ordered review decision; the updated head is always certified.
 require_loop_rule '### When the default branch advances'
-require_loop_rule "1. If the update needed conflict resolution, or any edit to the PR's own content to work with the new base, run one review of the updated head."
+require_loop_rule '1. If the update needed conflict resolution or edits to the PR, run one review of the updated head unless the only edits resolved [administrative documentation conflicts](#administrative-documentation-conflicts).'
+require_loop_rule 'For a qualifying resolution, continue to rule 2.'
+require_loop_rule '### Administrative documentation conflicts'
+require_loop_rule 'Resolutions that change behavior, requirements, acceptance criteria, instructions, tests, executable inputs or validation obligations never qualify.'
+require_loop_rule 'If the resolution is mixed or uncertain, use ordinary review and certification.'
+require_loop_rule 'Use focused certification only if rule 3 carries review forward'
+require_loop_rule 'The sole exception to identical revisions is [administrative documentation conflicts](#administrative-documentation-conflicts).'
+require_loop_rule 'Only when rule 3 preserves review after resolving [administrative documentation conflicts](#administrative-documentation-conflicts)'
+require_loop_rule 'Run the documentation checks on the new head'
+require_loop_rule 'Reuse only completed, passing results for the same obligation and configuration whose inputs and coverage are demonstrably unchanged from the actual tested revision.'
+require_loop_rule 'Run every affected, missing, failed, interrupted or uncertain check and any check explicitly required on the new head.'
+require_loop_rule 'Record a new receipt for the exact updated head and base'
+require_loop_rule 'Never carry forward hosted checks.'
 require_loop_rule '2. Otherwise, if the new base changes an interface or contract the PR relies on,'
 require_loop_rule 'fix accepted `fix-now` findings and verify them at the exact pushed head unless every one is docs-only polish, run no further review'
 require_loop_rule "A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first"
