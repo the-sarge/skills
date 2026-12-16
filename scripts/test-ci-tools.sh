@@ -233,7 +233,7 @@ repo="$t/repo"
 mkdir -p "$repo/scripts" "$repo/_shared/scripts" "$repo/standardize-github-ci/scripts" "$repo/docs"
 cp "$here/../Taskfile.yml" "$repo/"
 cp "$here"/ci-{tools,base,classify,checks}.sh "$repo/scripts/"
-for script in scripts/{check-vendor,test-check-vendor,test-install-skills,test-ci-tools}.sh \
+for script in scripts/{check-vendor,test-check-vendor,test-install-skills,test-ci-tools,test-preflight}.sh \
               _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,test-validation,audit-ci}.sh; do
   cat >"$repo/$script" <<'EOF'
 echo "$0" >>"$FIXTURE/consumers"
@@ -346,7 +346,7 @@ change() {
   sample="$(commit_fixture)"
 }
 original=$base
-all='check-vendor test-check-vendor test-install-skills test-ci-tools test-mq test-skill test-validation audit-ci'
+all='check-vendor test-check-vendor test-install-skills test-ci-tools test-preflight test-mq test-skill test-validation audit-ci'
 base=$full
 sample=$full
 routes ci "$all"
@@ -359,8 +359,17 @@ change README.md
 change _shared/REVIEW-LOOP.md
 echo '# edit' >> standardize-github-ci/scripts/test-skill.sh
 sample="$(commit_fixture)"
-routes ci 'test-install-skills test-skill test-validation audit-ci'
-routes ci-macos 'test-install-skills test-skill test-validation audit-ci'
+routes ci 'test-install-skills test-preflight test-skill test-validation audit-ci'
+routes ci-macos 'test-install-skills test-preflight test-skill test-validation audit-ci'
+base=$sample
+change preflight-code-review/SKILL.md
+routes ci-macos 'test-install-skills test-preflight test-skill audit-ci'
+base=$sample
+change preflight-code-review/BRIEFS.md
+routes ci "$all"
+base=$sample
+change preflight-code-review/scripts/assemble.sh
+routes ci-macos "$all"
 base=$sample
 change _shared/scripts/testdata/mq/case
 routes ci 'test-install-skills test-mq test-skill audit-ci'

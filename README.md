@@ -82,7 +82,7 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 ## Workflow skills
 
-`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its read-only reviewers work in parallel and include Test Reliability when test evidence could be affected.
+`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-select-and-dispatch-reviewers) supplies the complete briefs to parallel read-only reviewers. It adds plan guidance for decisions and workflow instructions and includes Test Reliability independently when test evidence could be affected.
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.
@@ -164,7 +164,7 @@ task ci             # select affected suites for the PR diff
 bash _shared/scripts/test-mq.sh             # Linux
 ```
 
-The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation.
+The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. The full checks also run `bash scripts/test-preflight.sh` to verify role selection, prompt contents and input handling through an installed skill link.
 
 Tool installation requires Perl for per-version file locking. It uses a writable `skills-ci-tools` directory under the first available location among `RUNNER_TEMP`, `XDG_CACHE_HOME` and `$HOME/.cache`. Keep this cache private to your user. The installer accepts a cached executable by SHA-256 or an external tool on `PATH` by version. Otherwise it downloads the pinned release and verifies both archive and binary checksums before publishing it.
 
@@ -173,11 +173,12 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 | Changed inputs | Selected work |
 |---|---|
 | Ordinary docs and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
-| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping vendor, queue or CI skill changes still run there. |
+| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping preflight, vendor, queue or CI skill changes still run there. |
+| `preflight-code-review/SKILL.md` or `_shared/REVIEW-LOOP.md` | Also run prompt assembly tests on both platforms. Preflight references, the assembler and its tests take the complete route. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
 | Installer | Installation tests |
 | CI skill or the design spec its tests read | CI skill fixtures and affected-check regression tests |
-| Taskfile, shared CI tools, workflow, empty or unclassified change (including other skill reference files and templates outside the CI skill) | Complete checks |
+| Taskfile, shared CI tools, workflow, empty or unclassified change (including reference files and templates in other skills outside the listed groups) | Complete checks |
 
 Every applicable non-documentation route also checks whitespace, runs the CI skill’s repository-wide instruction assertions and audits CI. A failed comparison cannot justify a shortcut. An unavailable base stops the mandatory whitespace check. Use the [timing guide](standardize-github-ci/references/affected-checks.md) to distinguish runner wait from execution.
