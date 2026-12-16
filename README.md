@@ -154,10 +154,10 @@ Claude's hosted GitHub proxy rejects GraphQL-backed `gh pr` commands. Without a 
 ```bash
 task check          # every check, with the bash on PATH
 task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH, nested scripts included
-task ci             # the PR gate: a change only to docs/ or licence files runs task docs-check alone
+task ci             # select affected suites for the PR diff
 ```
 
-`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `scripts/test-ci-tools.sh`, `_shared/scripts/test-mq.sh` and `standardize-github-ci/scripts/test-skill.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
+`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `scripts/test-ci-tools.sh`, `_shared/scripts/test-mq.sh` and the CI skill’s `test-skill.sh` and `test-validation.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
 
 ```bash
 /bin/bash _shared/scripts/test-mq.sh        # macOS bash 3.2
@@ -168,4 +168,16 @@ The tests use temporary homes and fixture repositories and need no network. Run 
 
 Tool installation requires Perl for per-version file locking. It uses a writable `skills-ci-tools` directory under the first available location among `RUNNER_TEMP`, `XDG_CACHE_HOME` and `$HOME/.cache`. Keep this cache private to your user. The installer accepts a cached executable by SHA-256 or an external tool on `PATH` by version. Otherwise it downloads the pinned release and verifies both archive and binary checksums before publishing it.
 
-Pull requests follow the [portfolio CI standard](standardize-github-ci/references/ci-policy.md): `.github/workflows/ci.yml` requires `ci-required` (`task ci` on Linux) and `ci-macos` (`task ci-macos`, which runs `task check-macos` when shell code, its fixtures, vendored files or CI files change). Only changes under `docs/` and licence files count as docs-only; skill text runs the full check.
+Pull requests follow the [portfolio CI standard](standardize-github-ci/references/ci-policy.md). Both required jobs start on ready PRs. Linux runs `task ci` and macOS runs `task ci-macos` under system Bash. [The suite selection script](scripts/ci-checks.sh) combines affected checks for mixed changes. `task check` and `task check-macos` always run everything.
+
+| Changed inputs | Selected work |
+|---|---|
+| Ordinary docs and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
+| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping vendor, queue or CI skill changes still run there. |
+| Queue helper, tests or fixtures | Queue and installation tests on both platforms |
+| Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
+| Installer | Installation tests |
+| CI skill or the design spec its tests read | CI skill fixtures and affected-check regression tests |
+| Taskfile, shared CI tools, workflow, empty or unclassified change (including other skill reference files and templates outside the CI skill) | Complete checks |
+
+Every applicable non-documentation route also checks whitespace, runs the CI skill’s repository-wide instruction assertions and audits CI. A failed comparison cannot justify a shortcut. An unavailable base stops the mandatory whitespace check. Use the [timing guide](standardize-github-ci/references/affected-checks.md) to distinguish runner wait from execution.

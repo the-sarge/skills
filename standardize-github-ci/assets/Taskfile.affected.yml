@@ -1,0 +1,55 @@
+# Optional alternative to the ci, check and ci-platform tasks in Taskfile.ci.yml.
+# Replace example paths and check bodies together. Keep docs-check and platform.
+# The only cheap paths are the union of these reviewed, independent sets.
+version: '3'
+
+vars:
+  CI_DOCS_GLOBS: 'README.md docs/guides/*.md LICENSE'
+  CI_INSTRUCTION_GLOBS: 'planit/SKILL.md _shared/REVIEW-LOOP.md'
+  CI_TOOL_GLOBS: 'tools/export/*'
+
+tasks:
+  ci:
+    desc: Run every applicable check or the complete pre-merge gate
+    cmds:
+      - |
+        set -e
+        result="$(scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}})"
+        case "$result" in
+          affected=all|affected=) task check ;;
+          affected=*)
+            task docs-check
+            case ",${result#affected=}," in *,instructions,*) task instructions-check ;; esac
+            case ",${result#affected=}," in *,tool,*) task tool-check ;; esac ;;
+          *) task check ;;
+        esac
+
+  check:
+    desc: All pre-merge checks, including checks shared by every path
+    cmds:
+      - task: docs-check
+      - task: instructions-check
+      - task: tool-check
+      - task: source-check
+
+  ci-platform:
+    desc: Only prose and instructions have been proved platform-independent
+    cmds:
+      - |
+        result="$(scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}})"
+        case "$result" in
+          affected=docs|affected=instructions|affected=docs,instructions|affected=instructions,docs) echo "platform lane not applicable" ;;
+          *) task platform ;;
+        esac
+
+  instructions-check:
+    cmds:
+      - echo "replace with instruction and installation checks"
+
+  tool-check:
+    cmds:
+      - echo "replace with tool tests"
+
+  source-check:
+    cmds:
+      - echo "replace with remaining fast source checks"

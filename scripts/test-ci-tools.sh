@@ -232,11 +232,12 @@ ok 'reject both a bad archive and a bad binary inside an accepted archive'
 repo="$t/repo"
 mkdir -p "$repo/scripts" "$repo/_shared/scripts" "$repo/standardize-github-ci/scripts" "$repo/docs"
 cp "$here/../Taskfile.yml" "$repo/"
-cp "$here"/ci-{tools,base,classify}.sh "$repo/scripts/"
+cp "$here"/ci-{tools,base,classify,checks}.sh "$repo/scripts/"
 for script in scripts/{check-vendor,test-check-vendor,test-install-skills,test-ci-tools}.sh \
-              _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,audit-ci}.sh; do
+              _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,test-validation,audit-ci}.sh; do
   cat >"$repo/$script" <<'EOF'
 echo "$0" >>"$FIXTURE/consumers"
+if test "${FAIL_SUITE:-}" = "$0"; then echo "deliberate failure $0" >&2; exit 1; fi
 case "$PATH" in
   "$EXPECTED/actionlint-1.7.12:$EXPECTED/ripgrep-16.0.0:$EXPECTED/yq-4.54.3:"*) ;;
   *) echo "unexpected tool prefix in $PATH" >&2; exit 1 ;;
@@ -251,11 +252,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_PREFIX GIT_IMPLICIT_WORK_TREE \
   GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
-unset CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT
+unset CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT CI_REMOTE
 git init -q --template=
+git config user.name test
+git config user.email test@example.org
 commit_fixture() {
   git add . &&
-    git -c user.name=test -c user.email=test@example.org commit -qm fixture &&
+    git commit -qm fixture &&
     git rev-parse HEAD
 }
 base="$(commit_fixture)"
@@ -266,19 +269,52 @@ bad_docs="$(commit_fixture)"
 git restore --source="$docs" docs/example.md
 echo change >scripts/example.sh
 full="$(commit_fixture)"
+# Two independent merges of the same parents give two best bases. Only
+# one comparison sees the script, so choosing either base is unsafe.
+(
+  other="$(git commit-tree "$full^{tree}" -p "$base" -m other)"
+  target="$(git commit-tree "$full^{tree}" -p "$other" -p "$docs" -m target)"
+  head="$(git commit-tree "$bad_docs^{tree}" -p "$docs" -p "$other" -m candidate)"
+  git update-ref refs/remotes/origin/cross "$target"
+  export CI_DEFAULT_BRANCH=cross CI_HEAD_SHA="$head" CI_BASE_SHA=''
+  classify() { "$repo/scripts/ci-classify.sh" --affected 'docs=*.md' 'source=scripts/*'; }
+  test "$(classify)" = affected=all || fail 'ambiguous base allowed a shortcut'
+  if scripts/ci-base.sh >"$t/base" 2>"$t/base-error"; then fail 'accepted ambiguous whitespace range'; fi
+  grep -q CI_BASE_SHA "$t/base-error" || fail 'missing explicit base guidance'
+  test "$(CI_BASE_SHA="$docs" classify)" = affected=docs || fail 'explicit docs range'
+  CI_BASE_SHA="$other"
+  test "$(scripts/ci-base.sh)" = "$other" || fail 'lost explicit base'
+  git config diff.relative true
+  union="$(classify)"
+  case "$union" in affected=docs,source|affected=source,docs) ;; *) fail "mixed range: $union" ;; esac
+  test "$(cd docs && classify)" = "$union" || fail 'subdirectory hid a changed script'
+  git config --unset diff.relative
+)
+ok 'ambiguous ancestry requires an explicit base and paths stay repository-relative'
+
 run_task() {
-  CI_BASE_SHA="$base" CI_HEAD_SHA="$1" PATH="$search" task "$2" >"$t/task.log" 2>&1
+  # Keep Task's color resets out of the timing lines in the combined log.
+  NO_COLOR=1 CI_BASE_SHA="$base" CI_HEAD_SHA="$1" PATH="$search" task "$2" >"$t/task.log" 2>&1
 }
 expect_task() {
   run_task "$@" || { cat "$t/task.log" >&2; fail "$2"; }
 }
 search="$t/pin:$tools"
 export RUNNER_TEMP="$t/runner \"cache" XDG_CACHE_HOME="$t/xdg \"cache" HOME="$t/home \"cache"
+expect_docs_timing() {
+  if test "$(grep -c '^CI elapsed ' "$t/task.log")" != 1 ||
+      ! grep -Eq "^CI elapsed [0-9]+s [(]exit $1[)] task docs-check$" "$t/task.log"; then
+    cat "$t/task.log" >&2
+    fail 'expected only the docs timing'
+  fi
+}
 expect_task "$docs" ci
+expect_docs_timing 0
 expect_task "$docs" ci-macos
 grep -q 'macOS lane not applicable' "$t/task.log" || fail 'macOS work ran on docs'
 if run_task "$bad_docs" ci; then fail 'missed whitespace error'; fi
 grep -q 'trailing whitespace' "$t/task.log" || { cat "$t/task.log" >&2; fail 'whitespace check'; }
+expect_docs_timing '[1-9][0-9]*'
 test ! -e "$t/consumers" && test ! -d "$RUNNER_TEMP/skills-ci-tools" || fail 'docs ran tool setup'
 ok 'quoted cache root leaves docs whitespace checks and macOS classification independent'
 
@@ -291,6 +327,90 @@ check_root() {
   grep -q 'audit-ci.sh' "$t/consumers" || fail 'audit did not receive the prefix'
   ok "$2 passed the literal $3 path to install and consumers"
 }
+# Record actual script invocations through both Task entries. Each commit
+# below contributes exactly one new input relative to the previous base.
+export EXPECTED="$RUNNER_TEMP/skills-ci-tools"
+routes() {
+  local lane=$1 expected=$2 actual
+  rm -f "$t/consumers"
+  expect_task "$sample" "$lane"
+  actual=''
+  if test -f "$t/consumers"; then
+    actual=$(sed 's|.*/||; s/\.sh$//' "$t/consumers" | paste -sd ' ' -)
+  fi
+  test "$actual" = "$expected" || fail "$lane selected [$actual], expected [$expected]"
+}
+change() {
+  mkdir -p "$(dirname "$1")"
+  echo edit >>"$1"
+  sample="$(commit_fixture)"
+}
+original=$base
+all='check-vendor test-check-vendor test-install-skills test-ci-tools test-mq test-skill test-validation audit-ci'
+base=$full
+sample=$full
+routes ci "$all"
+change planit/SKILL.md
+routes ci 'test-install-skills test-skill audit-ci'
+routes ci-macos ''
+routes check "$all"
+# Same mix as the shared preparation change: README, instructions, review loop and skill test.
+change README.md
+change _shared/REVIEW-LOOP.md
+echo '# edit' >> standardize-github-ci/scripts/test-skill.sh
+sample="$(commit_fixture)"
+routes ci 'test-install-skills test-skill test-validation audit-ci'
+routes ci-macos 'test-install-skills test-skill test-validation audit-ci'
+base=$sample
+change _shared/scripts/testdata/mq/case
+routes ci 'test-install-skills test-mq test-skill audit-ci'
+base=$sample
+change _shared/scripts/mq
+routes ci-macos 'test-install-skills test-mq test-skill audit-ci'
+rm -f "$t/consumers"
+if FAIL_SUITE=_shared/scripts/test-mq.sh run_task "$sample" ci; then fail 'ignored queue suite failure'; fi
+grep -Fq 'deliberate failure _shared/scripts/test-mq.sh' "$t/task.log" || { cat "$t/task.log" >&2; fail 'queue failure not reached'; }
+grep -Eq 'CI elapsed [0-9]+s .exit 1. .*test-mq.sh' "$t/task.log" || fail 'missing elapsed time for failed suite'
+base=$sample
+change vendor/example/demo/SKILL.md
+routes ci-macos 'check-vendor test-check-vendor test-install-skills test-skill audit-ci'
+base=$sample
+change scripts/install-skills.sh
+routes ci 'test-install-skills test-skill audit-ci'
+base=$sample
+change LICENSE.tools/SKILL.md
+routes ci 'test-install-skills test-skill audit-ci'
+base=$sample
+change LICENSE.tools/run.sh
+routes ci "$all"
+routes ci-macos "$all"
+base=$sample
+change new-input
+routes ci "$all"
+routes ci-macos "$all"
+base=$sample
+git mv new-input docs/new-input
+sample="$(commit_fixture)"
+routes ci "$all"
+base=$sample
+change .github/workflows/ci.yml
+routes ci "$all"
+for unclassified in explainer/references/design.md _shared/CONTRACT-CLOSURE.md; do
+  base=$sample
+  change "$unclassified"
+  routes ci "$all"
+  routes ci-macos "$all"
+done
+base=$original
+ok 'affected suites, mixed changes, both Bash paths, full fallback and failure propagation'
+git update-ref refs/remotes/other/collision "$bad_docs"
+git tag collision "$bad_docs"
+for branch in other/collision collision; do
+  if CI_BASE_SHA="" CI_DEFAULT_BRANCH="$branch" CI_HEAD_SHA="$bad_docs" PATH="$search" task ci >"$t/task.log" 2>&1; then
+    fail 'an unrelated ref authorized a whitespace check'
+  fi
+  grep -q 'cannot determine a trustworthy base' "$t/task.log" || { cat "$t/task.log" >&2; fail 'wrong base error'; }
+done
 check_root "$RUNNER_TEMP" ci RUNNER_TEMP
 unset RUNNER_TEMP
 check_root "$XDG_CACHE_HOME" ci-macos XDG_CACHE_HOME
