@@ -58,7 +58,7 @@ tasks:
       - echo "replace with the repository's deep checks (race, vulnerability scan, SAST); keep bounded fuzzing on the nightly if it is slow or flaky"
 
   platform:
-    desc: Platform lane body (repository-owned; only if ci-platform is used)
+    desc: Platform lane body (repository-owned; used by static or routed platform lanes)
     cmds:
       - echo "replace with the repository's platform-specific checks"
 

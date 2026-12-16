@@ -6,6 +6,8 @@
 # SC2016: single quotes are intentional where they hold literal GitHub
 #         Actions expression syntax (e.g. ${{ ... }}), not shell expansion.
 set -euo pipefail
+# Synthetic repositories supply their own event and diff range.
+unset GITHUB_EVENT_NAME CI_BASE_SHA CI_HEAD_SHA GITHUB_OUTPUT
 
 skill_root="$(cd "$(dirname "$0")/.." && pwd)"
 repo_root="$(cd "$skill_root/.." && pwd)"
@@ -1014,6 +1016,8 @@ run_audit "$routed"
 test "$audit_rc" -eq 0 || fail "Windows fallback: $audit_out"
 for drift in \
   'del(.jobs["ci-macos"].needs)' \
+  '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest"' \
+  '.jobs["ci-macos"].permissions.contents = "write"' \
   '.jobs["ci-macos"]["runs-on"] |= sub("macos-latest", "self-hosted")' \
   '.jobs["ci-macos"]["runs-on"] = "${{ needs.ci-required.outputs.affected }}"' \
   '.jobs["ci-macos"]["runs-on"] = ["self-hosted", "${{ needs.ci-required.outputs.affected }}"]' \

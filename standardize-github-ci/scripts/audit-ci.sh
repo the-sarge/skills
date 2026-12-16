@@ -137,6 +137,7 @@ else
     || deviate CI-JOBS 'ci.yml: job ci-required is required'
 
   job_names="$(printf '%s' "$wf" | jq -r '(.jobs? // {} | if type=="object" then . else {} end) | keys_unsorted[]' 2>/dev/null || true)"
+  has_route=false
   other_ci_jobs="$(printf '%s\n' "$job_names" | { grep -E '^ci-' || true; } | { grep -vxF 'ci-health' || true; } | LC_ALL=C sort)"
 
   while IFS= read -r job; do
@@ -195,6 +196,7 @@ else
       if printf '%s' "$wf" | jq -e --arg job "$job" '
           .jobs["ci-required"] as $gate | .jobs[$job] as $lane
           | $job != "ci-required" and $job != "ci-health"
+          and ($lane | (has("permissions") | not) or .permissions == {"contents":"read"})
           and ($lane.needs == "ci-required" or $lane.needs == ["ci-required"])
           and ($lane["runs-on"] | IN(
             "${{ needs.ci-required.outputs.affected == \u0027docs\u0027 && \u0027ubuntu-latest\u0027 || \u0027macos-latest\u0027 }}",
@@ -202,9 +204,10 @@ else
           and $gate.outputs.affected == "${{ steps.gate.outputs.affected }}"
           and ([$gate.steps[] | select((.id // "" | ascii_downcase) == "gate") | [.id,.run]] == [["gate","task ci"]])
         ' >/dev/null 2>&1; then
+        has_route=true
         printf -- '- Runner routing: `%s` waits for `ci-required`. Verify native and docs execution and measure added latency.\n' "$job"
       else
-        deviate CI-ROUTING "ci.yml: $job may use needs in runs-on only for the exact approved docs route from ci-required (see references/runner-routing.md)"
+        deviate CI-ROUTING "ci.yml: $job may use needs in runs-on only for the exact approved docs route from ci-required with inherited or explicit contents: read permissions (see references/runner-routing.md)"
       fi
     fi
     # needs: is permitted for (a) runner routing or a cross-runner artifact exchange (destination ci-<lane>, never ci-required)
@@ -489,6 +492,9 @@ else
       fi
     fi
   done <<< "$job_names"
+  if test "$has_route" = false && j '.jobs["ci-required"].outputs.affected == "${{ steps.gate.outputs.affected }}"'; then
+    deviate CI-ROUTING "ci.yml: ci-required exports the routing output without a matching routed lane"
+  fi
 
   jobs_map="$(printf '%s' "$wf" | jq -c '(.jobs? // {}) | if type=="object" then . else {} end' 2>/dev/null)" || jobs_map='{}'
   test -n "$jobs_map" || jobs_map='{}'

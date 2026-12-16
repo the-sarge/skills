@@ -110,7 +110,8 @@ route() {
 route docs-check docs
 PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux expect ci-macos docs-check
 PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Darwin expect ci-macos platform
-GITHUB_EVENT_NAME=merge_group CI_BASE_SHA="$(git rev-parse main)" PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux expect ci-macos docs-check
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA= route "$full" all
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA= expect ci-platform platform
 if GITHUB_EVENT_NAME=merge_group PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux task --silent ci-macos >log 2>&1; then
   fail 'missing merge group base accepted on Linux'
 fi
@@ -139,6 +140,10 @@ expect ci-platform ''
 CI_BASE_SHA=missing route "$full" all
 GITHUB_EVENT_NAME=merge_group CI_BASE_SHA="$(git rev-parse HEAD^)" route docs-check,instructions-check instructions
 CI_BASE_SHA=missing expect ci-platform platform
+# The group contains only docs. Inferring main would also include instructions.
+echo more >> README.md
+commit
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA="$(git rev-parse HEAD^)" PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux expect ci-macos docs-check
 for invalid in '' broken all=docs 'tools= '; do
   test "$(scripts/ci-classify.sh --affected 'docs=*' "$invalid")" = affected=all || fail 'invalid group'
 done
