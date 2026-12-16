@@ -1,4 +1,4 @@
 interface:
   display_name: "Standardize GitHub CI"
-  short_description: "Audit and apply the draft-gated CI standard with optional merge-queue support"
+  short_description: "Plan affected checks, runner routing, merge queues and optional asynchronous CI"
   default_prompt: "Use $standardize-github-ci to audit this repository against the portfolio CI standard (including optional merge_group and terminal ci-health support) and, with approval, migrate it to the draft-gated pull_request workflow, Taskfile ci contract, and squash-only ruleset."

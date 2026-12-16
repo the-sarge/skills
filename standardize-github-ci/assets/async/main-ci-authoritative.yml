@@ -1,0 +1,43 @@
+name: main-ci-authoritative
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  validate:
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    uses: ./.github/workflows/main-ci-validate.yml
+
+  report-status:
+    needs: validate
+    if: always() && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Record the result even when validation failed
+        env:
+          GOWORK: "off"
+          GOTOOLCHAIN: local
+          GH_TOKEN: ${{ github.token }}
+          CLASSIFY: ${{ needs.validate.outputs.classify_result }}
+          LANES: ${{ needs.validate.outputs.lanes_json || '{}' }}
+          MATRIX: ${{ needs.validate.outputs.run_matrix || 'true' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          go -C scripts/main-ci run . status --mode continuous --authoritative=true \
+            --classify-result "$CLASSIFY" --lanes-json "$LANES" \
+            --run-matrix="$MATRIX" --run-url "$RUN_URL"

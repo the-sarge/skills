@@ -10,6 +10,10 @@ Migrate one repository at a time to the [portfolio CI standard](ci-policy.md). E
 4. Record which jobs run on self-hosted labels; those labels move to `runs-on` of the corresponding `ci-*` job.
 5. Grep every workflow, script, Taskfile, and doc for every caller of a Taskfile target that the migration renames or redefines (`task ci` becomes the fast PR gate; `check`/`docs-check` may absorb old lanes). Decide each caller explicitly. Every tag-push release workflow calls `task release-gate` (define it from `assets/Taskfile.ci.yml`: `check` plus the deep checks the PR gate skips); scheduled workflows call `nightly` or another descriptive name; none call `task ci` or `task ci-<lane>`: those classify against a PR merge base that does not exist on a tag or schedule and are deliberately the narrow gate, so a release that keeps calling `task ci` silently validates less than before (the audit reports this as `WF-TASK-CI`).
 
+### Validation timing
+
+After selecting affected checks, compare the remaining pre-merge delay with the cost of discovering a regression on the default branch. Follow [asynchronous CI](async-ci.md) for an existing split or a proposed move. Record a separate adoption or retention decision for each expensive suite. Preserve existing blocking checks through scratch qualification and the initial parallel run. Apply the [staged cutover and rollback](async-ci.md#qualify-before-cutover) independently of §9.
+
 ### Queue eligibility
 
 Report live mode separately from adoption readiness. The live audit uses repository metadata and effective rules to recommend the next step. The recommendation is advisory. Use the installed `mq mode` for merge dispatch. Preserve an active queue even if discovery is incomplete. For a direct repository, evaluate these cases in order.
