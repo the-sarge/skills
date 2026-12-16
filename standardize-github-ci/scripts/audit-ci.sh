@@ -137,6 +137,8 @@ else
     || deviate CI-JOBS 'ci.yml: job ci-required is required'
 
   job_names="$(printf '%s' "$wf" | jq -r '(.jobs? // {} | if type=="object" then . else {} end) | keys_unsorted[]' 2>/dev/null || true)"
+  routing_output=false
+  j '.jobs["ci-required"].outputs.affected == "${{ steps.gate.outputs.affected }}"' && routing_output=true
   has_route=false
   other_ci_jobs="$(printf '%s\n' "$job_names" | { grep -E '^ci-' || true; } | { grep -vxF 'ci-health' || true; } | LC_ALL=C sort)"
 
@@ -208,6 +210,13 @@ else
         printf -- '- Runner routing: `%s` waits for `ci-required`. Verify native and docs execution and measure added latency.\n' "$job"
       else
         deviate CI-ROUTING "ci.yml: $job may use needs in runs-on only for the exact approved docs route from ci-required with inherited or explicit contents: read permissions (see references/runner-routing.md)"
+      fi
+    elif test "$routing_output" = true && test "$job" != ci-health &&
+         jj '([.needs] | flatten | index("ci-required") != null)'; then
+      # A static dependent must have exchange wiring of its own. CI-PIN checks the refs.
+      if ! j 'any(.jobs["ci-required"].steps[]; (.uses // "") | startswith("actions/upload-artifact@"))' ||
+         ! js 'any(.[]; (.uses // "") | startswith("actions/download-artifact@"))'; then
+        deviate CI-ROUTING "ci.yml: $job needs ci-required but has neither a runner selector nor an artifact exchange"
       fi
     fi
     # needs: is permitted for (a) runner routing or a cross-runner artifact exchange (destination ci-<lane>, never ci-required)
@@ -492,7 +501,7 @@ else
       fi
     fi
   done <<< "$job_names"
-  if test "$has_route" = false && j '.jobs["ci-required"].outputs.affected == "${{ steps.gate.outputs.affected }}"'; then
+  if test "$routing_output" = true && test "$has_route" = false; then
     deviate CI-ROUTING "ci.yml: ci-required exports the routing output without a matching routed lane"
   fi
 
@@ -698,8 +707,12 @@ elif test "${CI_AUDIT_RULESET:-}" = live; then
     || gh_failed "the default branch of $slug" 'missing branch metadata'
   test -n "$default_branch" || gh_failed "the default branch of $slug" 'empty response'
   default_branch_enc="$(jq -rn --arg s "$default_branch" '$s | @uri')"
-  rules_json="$(gh api "repos/$slug/rules/branches/$default_branch_enc" 2>&1)" \
-    || gh_failed "default-branch rules for $slug" "$rules_json"
+  pages="$(gh api --paginate "repos/$slug/rules/branches/$default_branch_enc" 2>&1)" \
+    || gh_failed "default-branch rules for $slug" "$pages"
+  rules_json="$(jq -ces '
+    select(length > 0 and all(.[]; type == "array" and all(.[]; (.type | type == "string" and length > 0))))
+    | add' <<< "$pages" 2>/dev/null)" \
+    || gh_failed "default-branch rules for $slug" 'missing or malformed rules page'
   rules_source="live \`$slug\` \`$default_branch\`"
   rules_origin="live $slug $default_branch"
   if protection_err="$(gh api --silent "repos/$slug/branches/$default_branch_enc/protection" 2>&1)"; then

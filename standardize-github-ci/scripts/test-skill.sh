@@ -779,7 +779,15 @@ case "$*" in
       404) printf 'gh: Branch not protected (HTTP 404)\n' >&2; exit 1 ;;
       *) printf 'gh: Resource not accessible (HTTP %s)\n' "${GH_FAKE_PROTECTION}" >&2; exit 1 ;;
     esac ;;
-  *'/rules/branches/'*) cat "$GH_FAKE_RULES" ;;
+  *'/rules/branches/'*)
+    cat "$GH_FAKE_RULES"
+    case "$*" in
+      *--paginate*) case "${GH_FAKE_NEXT:-}" in
+        '') ;;
+        fail) exit 1 ;;
+        *) cat "$GH_FAKE_NEXT" ;;
+      esac ;;
+    esac ;;
   *) printf '%s\n' "$GH_FAKE_REPO" ;;
 esac
 SH
@@ -929,6 +937,21 @@ actionlint "$mq_repo/.github/workflows/ci.yml" || fail 'actionlint: merge_group 
 
 mq_rules="$tmp/mq-rules.json"
 jq '.rules' "$mq_ruleset_asset" > "$mq_rules"
+# Only the second live page reveals the active queue.
+git -C "$mq_repo" remote add origin https://github.com/example/repo.git
+jq 'map(select(.type != "merge_queue"))' "$mq_rules" > "$tmp/first"
+jq 'map(select(.type == "merge_queue"))' "$mq_rules" > "$tmp/second"
+for page in "$tmp/second" "$tmp/rules-notfound.json" fail; do
+  run_audit "$mq_repo" PATH="$ghbin:$PATH" CI_AUDIT_RULESET=live GH_FAKE_REPO="$org" GH_FAKE_RULES="$tmp/first" GH_FAKE_NEXT="$page"
+  if test "$page" = "$tmp/second"; then
+    test "$audit_rc" -eq 0 || fail "paginated rules: $audit_out"
+    grep -Fq 'Merge mode: `queue`' <<< "$audit_out" || fail 'queue on second page missed'
+    grep -q 'preserve the existing queue' <<< "$audit_out" || fail 'second page recommendation'
+  else
+    test "$audit_rc" -eq 2 || fail "incomplete rules accepted: $audit_out"
+    if grep -Eq 'Merge mode:|Queue recommendation:' <<< "$audit_out"; then fail 'advice from incomplete rules'; fi
+  fi
+done
 run_audit "$mq_repo" CI_AUDIT_RULESET_JSON="$mq_rules"; out="$audit_out"
 test "$audit_rc" -eq 0 || fail "audit: merge_group repo with merge_queue ruleset must conform (rc=$audit_rc):
 $out"
@@ -1014,6 +1037,22 @@ yq -i '.tasks["ci-windows"] = {"cmds":["task platform"]}' "$routed/Taskfile.yml"
 actionlint "$route_wf" || fail 'actionlint: Windows fallback'
 run_audit "$routed"
 test "$audit_rc" -eq 0 || fail "Windows fallback: $audit_out"
+# A second valid selector must not hide a broken dependency.
+yq ea -i 'select(fi == 0) * select(fi == 1)' "$route_wf" "$tmp/direct.yml"
+actionlint "$route_wf" || fail 'actionlint: two routes'
+run_audit "$routed"
+test "$audit_rc" -eq 0 || fail "two routes: $audit_out"
+yq -i '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest" | .jobs["ci-macos"].needs = ["ci-required"]' "$route_wf"
+run_audit "$routed"
+test "$audit_rc" -eq 3 || fail "missing selector accepted: $audit_out"
+expect_deviation "$audit_out" CI-ROUTING
+# A static lane may instead consume an artifact from the routing producer.
+yq -i '.jobs["ci-macos"]["runs-on"] = "macos-latest" |
+  .jobs["ci-required"].steps += [{"uses":"actions/upload-artifact@fedcba9876543210fedcba9876543210fedcba98","with":{"name":"bundle","path":"dist"}}] |
+  .jobs["ci-macos"].steps = [.jobs["ci-macos"].steps[0], {"uses":"actions/download-artifact@0123456789abcdef0123456789abcdef01234567","with":{"name":"bundle"}}] + .jobs["ci-macos"].steps[1:]' "$route_wf"
+actionlint "$route_wf" || fail 'actionlint: route and exchange'
+run_audit "$routed"
+test "$audit_rc" -eq 0 || fail "route and exchange: $audit_out"
 for drift in \
   'del(.jobs["ci-macos"].needs)' \
   '.jobs["ci-macos"]["runs-on"] = "ubuntu-latest"' \
