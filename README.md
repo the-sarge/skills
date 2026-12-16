@@ -172,8 +172,8 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 
 | Changed inputs | Selected work |
 |---|---|
-| Ordinary docs and licences alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
-| README, skill instructions or agent manifests | Installation and skill contract tests. Ordinary skill text alone needs no macOS work. |
+| Ordinary docs and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
+| README, skill instructions or agent manifests | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping vendor, queue or CI skill changes still run there. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
 | Installer | Installation tests |

@@ -237,7 +237,7 @@ for script in scripts/{check-vendor,test-check-vendor,test-install-skills,test-c
               _shared/scripts/test-mq.sh standardize-github-ci/scripts/{test-skill,test-validation,audit-ci}.sh; do
   cat >"$repo/$script" <<'EOF'
 echo "$0" >>"$FIXTURE/consumers"
-if test "${FAIL_SUITE:-}" = "$0"; then exit 1; fi
+if test "${FAIL_SUITE:-}" = "$0"; then echo "deliberate failure $0" >&2; exit 1; fi
 case "$PATH" in
   "$EXPECTED/actionlint-1.7.12:$EXPECTED/ripgrep-16.0.0:$EXPECTED/yq-4.54.3:"*) ;;
   *) echo "unexpected tool prefix in $PATH" >&2; exit 1 ;;
@@ -332,13 +332,23 @@ routes ci 'test-install-skills test-mq test-skill audit-ci'
 base=$sample
 change _shared/scripts/mq
 routes ci-macos 'test-install-skills test-mq test-skill audit-ci'
+rm -f "$t/consumers"
 if FAIL_SUITE=_shared/scripts/test-mq.sh run_task "$sample" ci; then fail 'ignored queue suite failure'; fi
+grep -Fq 'deliberate failure _shared/scripts/test-mq.sh' "$t/task.log" || { cat "$t/task.log" >&2; fail 'queue failure not reached'; }
+grep -Eq 'CI elapsed [0-9]+s .exit 1. .*test-mq.sh' "$t/task.log" || fail 'missing elapsed time for failed suite'
 base=$sample
 change vendor/example/demo/SKILL.md
 routes ci-macos 'check-vendor test-check-vendor test-install-skills test-skill audit-ci'
 base=$sample
 change scripts/install-skills.sh
 routes ci 'test-install-skills test-skill audit-ci'
+base=$sample
+change LICENSE.tools/SKILL.md
+routes ci 'test-install-skills test-skill audit-ci'
+base=$sample
+change LICENSE.tools/run.sh
+routes ci "$all"
+routes ci-macos "$all"
 base=$sample
 change new-input
 routes ci "$all"

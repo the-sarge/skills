@@ -4,6 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd -P)"
 assets="$here/../assets"
 tmp="$(mktemp -d)"
+tmp="$(cd "$tmp" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -77,7 +78,9 @@ expect ci docs-check,instructions-check
 expect ci-platform ''
 CI_BASE_SHA=missing expect ci "$full"
 CI_BASE_SHA=missing expect ci-platform platform
-test "$(scripts/ci-classify.sh --only '' 2>/dev/null)" = only=false || fail 'empty allowlist'
+for invalid in '' broken all=docs 'tools= '; do
+  test "$(scripts/ci-classify.sh --affected 'docs=*' "$invalid")" = affected=all || fail 'invalid group'
+done
 test "$(CI_DOCS_GLOBS='' scripts/ci-classify.sh 2>/dev/null)" = docs_only=false || fail 'empty prose globs'
 test "$(CI_MATCH_GLOBS=' ' scripts/ci-classify.sh 2>/dev/null)" = matches=true || fail 'empty match globs'
 yq -i '.vars.CI_TOOL_GLOBS = "planit/* tools/export/*"' Taskfile.yml
@@ -111,5 +114,6 @@ CI_BASE_SHA="$before" expect ci "$full"
 CI_BASE_SHA="$before" expect ci-platform platform
 git config --unset diff.ignoreSubmodules
 # A selected failure must remain a failing gate.
-yq -i '.tasks."instructions-check".cmds = ["exit 1"]' Taskfile.yml
-if CI_HEAD_SHA="$group_base" task --silent ci >/dev/null 2>&1; then fail 'lost failure'; fi
+yq -i '.tasks."instructions-check".cmds = ["echo deliberate-failure >&2 && exit 1"]' Taskfile.yml
+if CI_HEAD_SHA="$group_base" task --silent ci >log 2>&1; then fail 'lost failure'; fi
+grep -Fq 'deliberate-failure' log || { cat log >&2; fail 'failed before injected failure'; }

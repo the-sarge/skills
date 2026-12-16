@@ -7,9 +7,9 @@
 #     file match these globs? Prints `matches=true` or `matches=false`. Fails closed:
 #     any doubt (no base, empty diff) => true, so the lane runs.
 #
-#   --only 'path1 path2 ...': are ALL changed paths covered by this list?
-#     Prints only=true|false. Empty allowlists and uncertainty give only=false.
-#     This explicit mode is independent of CI_DOCS_GLOBS and CI_MATCH_GLOBS.
+#   --affected 'name=globs' ...: select every matching group in one diff.
+#     Prints affected=group,group or affected=all on uncertainty or uncovered paths.
+#     Names are lowercase identifiers. Globs have the same syntax as CI_MATCH_GLOBS.
 #
 # Env:
 #   CI_BASE_SHA        explicit base commit (default: merge-base with the default branch)
@@ -27,17 +27,16 @@ set -f # never pathname-expand the globs
 
 remote="${CI_REMOTE:-origin}"
 head="${CI_HEAD_SHA:-HEAD}"
-allow="${CI_DOCS_GLOBS-*.md docs/* DEV-JOURNAL.md LICENSE LICENSE.*}"
+docs_globs="${CI_DOCS_GLOBS-*.md docs/* DEV-JOURNAL.md LICENSE LICENSE.*}"
 match_globs="${CI_MATCH_GLOBS:-}"
 
 # Mode is selected by the presence of CI_MATCH_GLOBS, not its content: a set-but-empty value
 # (for example an undefined Taskfile variable) is match mode with no globs and fails closed to true.
 key=docs_only
 test -z "${CI_MATCH_GLOBS+x}" || key=matches
-if test "${1:-}" = --only; then
-  key=only
-  allow=''
-  if test "$#" = 2; then allow=$2; fi
+if test "${1:-}" = --affected; then
+  key=affected
+  shift
 fi
 
 emit() {
@@ -48,9 +47,12 @@ emit() {
   exit 0
 }
 
-# Fail-closed answer: docs/only modes => false (run everything); match mode => true (run the lane).
 fail_closed() {
-  if test "$key" = matches; then emit true; else emit false; fi
+  case "$key" in
+    matches) emit true ;;
+    affected) emit all ;;
+    *) emit false ;;
+  esac
 }
 
 default_branch="${CI_DEFAULT_BRANCH:-${GITHUB_BASE_REF:-}}"
@@ -89,6 +91,31 @@ if ! test -s "$changed_list"; then
   fail_closed
 fi
 
+if test "$key" = affected; then
+  for group in "$@"; do
+    [[ $group =~ ^[a-z][a-z0-9_]*= && ${group%%=*} != all && ${group#*=} == *[![:space:]]* ]] || fail_closed
+  done
+  selected=''
+  while IFS= read -r -d '' path; do
+    matched=false
+    for group in "$@"; do
+      name=${group%%=*}
+      for glob in ${group#*=}; do
+        # shellcheck disable=SC2254
+        case "$path" in
+          $glob)
+            matched=true
+            if [[ ,$selected, != *,"$name",* ]]; then selected="${selected:+$selected,}$name"; fi
+            break ;;
+        esac
+      done
+    done
+    if ! "$matched"; then fail_closed; fi
+  done < "$changed_list"
+  test -n "$selected" || fail_closed
+  emit "$selected"
+fi
+
 if test "$key" = matches; then
   if [[ -z "${match_globs//[[:space:]]/}" ]]; then
     printf 'ci-classify: CI_MATCH_GLOBS is empty; failing closed (lane runs)\n' >&2
@@ -109,7 +136,7 @@ fi
 while IFS= read -r -d '' path; do
   test -n "$path" || continue
   matched=false
-  for glob in $allow; do
+  for glob in $docs_globs; do
     # shellcheck disable=SC2254
     case "$path" in
       $glob) matched=true; break ;;

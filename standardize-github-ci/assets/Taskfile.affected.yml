@@ -18,16 +18,15 @@ tasks:
     cmds:
       - |
         set -e
-        covered="$(scripts/ci-classify.sh --only "$PROSE $INSTRUCTIONS $TOOL")"
-        if [ "$covered" != only=true ]; then
-          task check
-        else
-          task docs-check
-          instructions="$(CI_MATCH_GLOBS="$INSTRUCTIONS" scripts/ci-classify.sh)"
-          tool="$(CI_MATCH_GLOBS="$TOOL" scripts/ci-classify.sh)"
-          if [ "$instructions" != matches=false ]; then task instructions-check; fi
-          if [ "$tool" != matches=false ]; then task tool-check; fi
-        fi
+        result="$(scripts/ci-classify.sh --affected "docs=$PROSE" "instructions=$INSTRUCTIONS" "tool=$TOOL")"
+        case "$result" in
+          affected=all|affected=) task check ;;
+          affected=*)
+            task docs-check
+            case ",${result#affected=}," in *,instructions,*) task instructions-check ;; esac
+            case ",${result#affected=}," in *,tool,*) task tool-check ;; esac ;;
+          *) task check ;;
+        esac
 
   check:
     desc: All pre-merge checks, including checks shared by every path
@@ -44,10 +43,9 @@ tasks:
       TOOL: '{{.CI_TOOL_GLOBS}}'
     cmds:
       - |
-        covered="$(scripts/ci-classify.sh --only "$PORTABLE")"
-        tool="$(CI_MATCH_GLOBS="$TOOL" scripts/ci-classify.sh)"
-        case "$covered/$tool" in
-          only=true/matches=false) echo "platform lane not applicable" ;;
+        result="$(scripts/ci-classify.sh --affected "portable=$PORTABLE" "tool=$TOOL")"
+        case "$result" in
+          affected=portable) echo "platform lane not applicable" ;;
           *) task platform ;;
         esac
 

@@ -13,14 +13,14 @@ Choose comparable completed attempts for documentation, instructions, tooling an
 | `run_s` | Job start to completion, including setup and teardown. |
 | `before_work_s`, `work_s` | Time before and inside the unique Task or health step. Both are included in execution. A dash means unavailable, skipped or ambiguous. |
 
-Use logs to identify the actual suites and their durations. A short step alone cannot identify a shortcut. For queue deployments record the gap from the final successful ready-PR check to observed admission separately, using the matching head and queue entry. Leave it unknown without reliable timestamps. Avoid inferring a polling delay or adding parallel job durations to estimate elapsed time.
+Use logs to identify the actual suites and their durations. The Skills pilot prints `CI elapsed` with whole seconds and exit status separately for tool installation and each executed suite. The Task step also includes classification and setup. A short step alone cannot identify a shortcut. For queue deployments record the gap from the final successful ready-PR check to observed admission separately, using the matching head and queue entry. Leave it unknown without reliable timestamps. Avoid inferring a polling delay or adding parallel job durations to estimate elapsed time.
 
 ## Map inputs to suites
 
 1. Inventory commands in the full `check` and each additional lane. For each, list the source, fixtures, consumers, generated inputs, runner and shared dependencies. Include instructions and manifests that change behavior. Treat Markdown as documentation only where the repository establishes that meaning.
 2. Identify checks such as whitespace or policy validation that must still run across several groups. Keep shared setup, workflow changes and unknown paths on the full route. Approve a shortcut only when every changed path is covered by reviewed groups.
 3. For independent suites on the same runner, merge the selected tasks from [Taskfile.affected.yml](../assets/Taskfile.affected.yml) into [Taskfile.ci.yml](../assets/Taskfile.ci.yml). Replace sample paths and commands together. Preserve every existing obligation in `task check`. Keep additional lanes and release targets complete. Do not move checks to post-merge as part of this change.
-4. Run `scripts/ci-classify.sh --only "$paths"` to establish coverage, then use `CI_MATCH_GLOBS` to select every matching suite. Patterns are space-separated Bash case globs. An asterisk can cross directory separators. Match both sides of renames. Use the same base and head throughout. Empty diffs, unavailable comparisons or unrecognized paths require full work. Propagate failures of selected commands.
+4. Run `scripts/ci-classify.sh --affected "docs=$PROSE" "tool=$TOOL"` once per lane. Each argument assigns space-separated globs to a lowercase identifier. The classifier returns `affected=all` on uncertainty or an uncovered path. Otherwise it returns the comma-separated union of matching names, such as `affected=docs,tool`. Treat the order as unspecified and match whole names. Patterns are space-separated Bash case globs. An asterisk can cross directory separators. Match both sides of renames. Use the same base and head throughout. Empty diffs, unavailable comparisons or unrecognized paths require full work. Propagate failures of selected commands.
 
 ## Verify
 
