@@ -2441,6 +2441,8 @@ done
 
 # The specialist can follow corrections while full preparation stays single-pass.
 require_loop_rule '[check their impact on test reliability](#incremental-test-reliability)'
+require_loop_rule 'select on the direct tree comparison `git diff --no-relative --ignore-submodules=none --no-ext-diff --no-textconv <prior-sha> <candidate-sha> --`'
+require_loop_rule 'For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward.'
 require_loop_rule 'Trace product behaviour, interface and contract changes into dependent tests even when no test file changed.'
 require_loop_rule 'Use the installed [incremental Test Reliability procedure](../preflight-code-review/SKILL.md#incremental-test-reliability)'
 require_loop_rule 'Advance the last examined SHA only for a valid specialist report.'

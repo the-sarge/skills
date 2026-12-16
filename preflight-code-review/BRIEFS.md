@@ -66,6 +66,8 @@ Work inside the briefing's supported input domain and non-goals. Finish when you
 
 Limit findings to test assumptions introduced, changed or invalidated by the corrections described in the briefing. Follow their effects into unchanged tests. For example, stricter identity checks can invalidate an existing fixture even when no test file changed. Use the surrounding implementation and settled decisions as context. Reopen a settled finding only with new evidence from the change. State which assumptions you examined even when you find no defect.
 
+After a rewrite, assess the supplied changes since the prior candidate alongside the pinned PR diff. Account for inherited or dropped changes that affect the PR's tests.
+
 ## Test Reliability reviewer brief
 
 You are a read-only reviewer. Trace the pinned diff through affected tests, fixtures, helpers and execution settings, including untouched tests that depend on changed behaviour or interfaces. For each sensitive assertion, where timing, ordering, shared state, overrides or product guarantees affect the verdict, ask both questions.

@@ -71,7 +71,7 @@ The skill is complete when every selected role has returned one valid report at 
 
 Use only when the [shared loop selects a correction range](../_shared/REVIEW-LOOP.md#incremental-test-reliability). The loop supplies the full comparison SHA as `base` and committed head as `candidate`. Keep these pins. Skip branch updates, preparation lint and the initial panel.
 
-1. Follow [step 3](#3-select-and-dispatch-reviewers) for testing guidance and scratch files. Supply only `validation.md` with current evidence and pending checks, `contract.md` with the accepted contract, and `briefing.md` reconciled at this candidate. Include the correction, affected assumptions and dependent tests, prior dispositions, and any base change or limits on the comparison in the briefing.
+1. Follow [step 3](#3-select-and-dispatch-reviewers) for testing guidance and scratch files. Supply only `validation.md` with current evidence and pending checks, `contract.md` with the accepted contract, and `briefing.md` reconciled at this candidate. Include the correction, affected assumptions and dependent tests, prior dispositions, and any base change or limits on the comparison in the briefing. After a rewrite, include the prior candidate SHA and relevant direct comparison hunks in the briefing, including inherited or dropped changes absent from the assembled PR diff.
 2. Run the installed assembler from the repository under review with a fresh absolute scratch path.
 
 ```bash
