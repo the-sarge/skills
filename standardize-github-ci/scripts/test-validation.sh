@@ -110,8 +110,8 @@ route() {
 route docs-check docs
 PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux expect ci-macos docs-check
 PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Darwin expect ci-macos platform
-GITHUB_EVENT_NAME=merge_group CI_BASE_SHA= route "$full" all
-GITHUB_EVENT_NAME=merge_group CI_BASE_SHA= expect ci-platform platform
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA='' route "$full" all
+GITHUB_EVENT_NAME=merge_group CI_BASE_SHA='' expect ci-platform platform
 if GITHUB_EVENT_NAME=merge_group PATH="$tmp/.git/bin:$PATH" TEST_KERNEL=Linux task --silent ci-macos >log 2>&1; then
   fail 'missing merge group base accepted on Linux'
 fi
