@@ -24,7 +24,7 @@ SOURCES = {
 def read_source(repo, revision, path, expected):
     blob = subprocess.run(
         ["git", "--no-replace-objects", "-C", repo, "cat-file", "blob", f"{revision}:{path}"],
-        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
         capture_output=True,
     )
     if blob.returncode or hashlib.sha256(blob.stdout).hexdigest() != expected:

@@ -544,7 +544,7 @@ if test -d "$workflow_dir"; then
     fi
     if test "$base_name" = main-ci.yml; then
       # Report evidence for the standard layout without certifying arbitrary workflows.
-      printf -- '  - Async CI concurrency (push, manual): %s\n' "$(jq -c '[.["execute-push"].concurrency, .["execute-manual-authoritative"].concurrency]' <<< "$ojobs")"
+      printf -- '  - Async CI concurrency (push, manual): %s\n' "$(jq -c '[.["execute-push"], .["execute-manual-authoritative"]] | map(if type == "object" then .concurrency else null end)' <<< "$ojobs" 2>/dev/null)"
       printf -- '  - Check checkpoint ancestry, open incidents, health and exact release evidence per references/async-ci.md.\n'
     fi
     push_kind="$(printf '%s' "$owf" | jq -r '

@@ -12,7 +12,7 @@ jobs:
 
   report-status:
     needs: validate
-    if: always()
+    if: always() && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

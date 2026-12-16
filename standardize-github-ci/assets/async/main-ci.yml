@@ -30,7 +30,7 @@ jobs:
     uses: ./.github/workflows/main-ci-authoritative.yml
 
   admit:
-    if: github.event_name == 'workflow_dispatch' || github.run_attempt != '1'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -57,14 +57,15 @@ jobs:
             if [[ "$GITHUB_SHA" == "$tip" ]]; then
               echo route=authoritative >> "$GITHUB_OUTPUT"
             else
-              echo 'Skipping superseded main dispatch or retry'
+              echo 'Skipping superseded main dispatch'
               echo route=stale >> "$GITHUB_OUTPUT"
             fi
           fi
 
+  # Selective reruns can retain a prior attempt's admission output.
   execute-manual-authoritative:
     needs: admit
-    if: needs.admit.outputs.route == 'authoritative'
+    if: github.run_attempt == '1' && needs.admit.outputs.route == 'authoritative'
     concurrency:
       group: main-ci-authoritative
       cancel-in-progress: false
