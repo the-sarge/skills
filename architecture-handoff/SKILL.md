@@ -92,7 +92,9 @@ When a scoped run updates a program created under older proof-oriented rules, ex
 
 ## Step 3 — Finalize, publish, and merge repo docs
 
-Finalize one current plan per track plus the program overview using [TEMPLATES.md](TEMPLATES.md). The program overview records stable track identity, plan pointers, slice-level blocking edges that cross tracks, parallel-safe frontiers, sizes, outcomes closed with no code, and binding rules. It does not mirror substantive slice contracts or audit history.
+Finalize one current plan per track plus the program overview using [TEMPLATES.md](TEMPLATES.md). Keep the overview stable. Record track identities, plan pointers, cross-track blocking edges, parallel-safe scopes, sizes, outcomes closed with no code and binding rules. Keep the live frontier, assignments and progress counts on the GitHub tracker in Step 4. Keep substantive contracts in the plans and audit history behind links.
+
+Check whether two independent slices could land in either order without rewriting the same status text. Where committed completion is required, put each marker in the owning slice section, away from adjacent status rows. Avoid shared completion lists and rolling summaries. Preserve existing obligations until an authorized plan change replaces them.
 
 Audit the docs, then commit and push them on a dedicated branch. Publish and merge that branch through the repository's authorized docs path before creating or updating issues and task-manager mirrors. Satisfy the repository's required review, validation, hosted-CI, and merge gates for docs; do not substitute an unmerged branch, open PR, or successful branch check for default-branch publication.
 
@@ -112,7 +114,7 @@ Create or update exactly one **child issue per audited slice** using [TEMPLATES.
 - Record blocking child issues using native relationships when available, otherwise explicit links.
 - Apply the repo's agent-ready label only to frontier issues whose blockers are complete. Do not label blocked work ready.
 
-Then create or update one tracking issue for the program. It contains stable parent identities, blocked markers, the current frontier, and a program-index pointer. Child contracts and audit narratives remain in the plan and linked history.
+Then create or update one tracking issue for the program. It contains stable parent identities, blocked markers, the current frontier, active assignments and a program-index pointer. Child contracts and audit narratives remain in the plan and linked history.
 
 ## Step 5 — Mirror OmniFocus
 

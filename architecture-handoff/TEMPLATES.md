@@ -8,7 +8,7 @@ Use these shapes after the slice graph passes the agent's evidence audit. Keep p
 # {Track Name} Implementation Plan
 
 **Date:** {YYYY-MM-DD}
-**Status:** Accepted; not yet implemented
+**Plan decision:** Accepted
 **Track:** {n} of {N} in the {date} architecture deepening program
 **Depends on:** {track/slice, or "nothing — safe to start first"}
 **Related:** {settled ADRs and plans}
@@ -35,9 +35,9 @@ Use these shapes after the slice graph passes the agent's evidence audit. Keep p
 
 ## Slice Graph
 
-| Slice | Status/disposition | Delivers | Blocked by | Removes temporary seam |
+| Slice | Existing-work disposition | Delivers | Blocked by | Removes temporary seam |
 |---|---|---|---|---|
-| 1 | {new/retain/rework/replace/close} | {end-to-end behavior} | None | {seam or n/a} |
+| 1 | {new/retain/rework/split/replace/close} | {end-to-end behavior} | None | {seam or n/a} |
 
 ## Implementation Slices
 
@@ -48,6 +48,8 @@ Use these shapes after the slice graph passes the agent's evidence audit. Keep p
 **Existing-work disposition:** {For open PRs/branches: retain, rework, split, replace, or close, with unresolved-review and diff evidence. Otherwise "new slice."}
 
 **Blocked by:** {Audited slice identifiers, or none.}
+
+{Only when committed completion is required, locate this slice's own marker here. Keep live readiness and assignments on the tracking issue.}
 
 **Single owner after merge:** {Owner for every durable fact/transition touched.}
 
@@ -94,7 +96,7 @@ Follow the shared review-loop and contract-closure protocols supplied by `$imple
 ```markdown
 # Architecture Deepening Program — {date}
 
-**Status:** Accepted; tracks not yet implemented
+**Plan decision:** Accepted
 
 ## What this is
 
@@ -104,13 +106,13 @@ Follow the shared review-loop and contract-closure protocols supplied by `$imple
 
 {Rejected candidates, adopted guardrails, and settled ADRs.}
 
-## Tracks, dependencies, and frontier
+## Tracks and dependencies
 
-| # | Track | Plan | Parent issue | Blocked by | Slices | Status |
-|---|---|---|---|---|---|---|
-| 1 | {name} | {plan link} | {issue or pending} | None | {count} | FRONTIER |
+| # | Track | Plan | Blocked by | Slices |
+|---|---|---|---|---|
+| 1 | {name} | {plan link} | None | {count} |
 
-{Cross-track slice edges, parallel-safe work, and recommended starter.}
+{Cross-track slice edges and parallel-safe scopes. Point to the GitHub tracking issue for live progress and assignments.}
 
 ## Rules that bind every track
 
@@ -167,6 +169,10 @@ Program index: **`docs/adr/{date}-architecture-deepening-program.md`**.
 ## Current frontier
 
 - [ ] #{child} — {ready slice}
+
+## Active and held work
+
+- #{child} — {assignment, branch, PR and head when known, last step, admission state, any blocker and release condition}
 
 ## Tracks
 
