@@ -18,7 +18,7 @@ Require the child issue to contain all of the following:
 - A 40-character plan commit, plan path, and exact slice heading.
 - Current state and blocker links. The child is a pointer surface; the exact plan slice owns the substantive contract.
 
-Read the repository instructions; child and parent current state; the current default-branch slice contract; a bounded diff from its recorded plan commit when the governing contract changed; its referenced invariants and ADR/domain docs; only the unresolved review history named by the slice; and the relevant program dependencies and live GitHub tracker entry linked through the parent. Stay inside the slice's declared context budget: do not ingest complete historical plan versions, audit chronology, or mirrored contracts.
+Read the repository instructions; child and parent current state; the current default-branch slice contract; a bounded diff from its recorded plan commit when the governing contract changed; its referenced invariants and ADR/domain docs; only the unresolved review history named by the slice; and the relevant program dependencies and live GitHub tracker entry linked through the parent. For older parents without that link, verify the assigned tracker or find the unique tracker referencing the program index and parent. If unclear, ask for its URL. Stay inside the slice's declared context budget: do not ingest complete historical plan versions, audit chronology, or mirrored contracts.
 
 Read the shared [review-loop baseline](../_shared/REVIEW-LOOP.md) and [contract-closure baseline](../_shared/CONTRACT-CLOSURE.md) here, not when implementation or review begins. Stop if either shared baseline is unavailable.
 
