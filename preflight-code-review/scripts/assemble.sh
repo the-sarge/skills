@@ -5,19 +5,29 @@ unset CDPATH
 umask 077
 
 fail() { printf 'assemble: %s\n' "$*" >&2; exit 1; }
-if [[ $# != 6 ]]; then
+required=(validation contract briefing)
+if [[ $# == 4 && $4 == reliability-only ]]; then
+  roles=("Test Reliability")
+  plan=no-plan
+  source_kind=branch
+elif [[ $# == 6 ]]; then
+  required+=(standards)
+  roles=(Standards Spec Counterexample Claims)
+  case "$4" in
+    tests) roles+=("Test Reliability") ;;
+    no-tests) ;;
+    *) fail 'select tests or no-tests' ;;
+  esac
+  plan=$5
+  source_kind=$6
+else
   echo 'usage: bash assemble.sh BASE CANDIDATE INPUT_DIR tests|no-tests plan|no-plan pr|branch' >&2
+  echo '       bash assemble.sh BASE CANDIDATE INPUT_DIR reliability-only' >&2
   exit 2
 fi
-base=$1 candidate=$2 inputs=$3 tests=$4 plan=$5 source_kind=$6
+base=$1 candidate=$2 inputs=$3 mode=$4
 skill=$(cd "$(dirname "$0")/.." && pwd -P)
 inputs=$(cd -- "$inputs" && pwd -P)
-roles=(Standards Spec Counterexample Claims)
-case "$tests" in
-  tests) roles+=("Test Reliability") ;;
-  no-tests) ;;
-  *) fail 'select tests or no-tests' ;;
-esac
 case "$plan" in
   plan|no-plan) ;;
   *) fail 'select plan or no-plan' ;;
@@ -41,7 +51,7 @@ else
 fi
 commits=$(git log --no-decorate --no-notes --no-show-signature --format='%H %s' "$base..$candidate" --)
 repo=$(git rev-parse --show-toplevel)
-for file in validation standards contract briefing; do
+for file in "${required[@]}"; do
   path="$inputs/$file.md"
   if [[ ! -f "$path" ]] || ! grep -q '[^[:space:]]' "$path"; then
     fail "missing or empty $path"
@@ -70,6 +80,9 @@ prompt() {
   local role=$1
   printf '# %s\n\nState your role and both full reviewed SHAs in your report.\n\n' "$role"
   printf 'Base: %s\nCandidate: %s\nDiff: git diff %s\n\n' "$base" "$candidate" "${diff_args[*]}"
+  if [[ $mode == reliability-only ]]; then
+    section 'Incremental Test Reliability'
+  fi
   section "$role reviewer brief"
   section 'Rules for every reviewer'
   case "$role" in

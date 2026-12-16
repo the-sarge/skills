@@ -1,11 +1,11 @@
 ---
 name: preflight-code-review
-description: Preflight a pinned diff with parallel read-only reviewers. Use when the shared PR review loop prepares for its initial RAS review. For an ad hoc review of a branch or PR, use code-review.
+description: Prepare the initial candidate and dispatch read-only reviewers, or run an incremental Test Reliability review of corrections in the shared PR review loop. For an ad hoc review of a branch or PR, use code-review.
 ---
 
 # Preflight code review
 
-Four always-on reviewers and one conditional reviewer each read one immutable diff, in parallel and with fresh contexts:
+For [incremental Test Reliability](#incremental-test-reliability), go directly to that section. For initial preparation, follow steps 1–4. Four core reviewers and one conditional reviewer each read one immutable diff, in parallel and with fresh contexts:
 
 - **Standards:** documented repository rules and a code-smell baseline.
 - **Spec:** the accepted contract.
@@ -66,3 +66,16 @@ Issue all selected subagent calls together and wait for every one. Where the har
 **Report.** Present the selected reports under `## Standards`, `## Spec`, `## Counterexample`, `## Claims`, and (when selected) `## Test Reliability`, verbatim or lightly cleaned, together with the pinned base and candidate SHAs, the Test Reliability selection decision and explanation, the plan review selection, and the testing-guidance provenance (final `<candidate-sha>` and each supplied guidance path, or `none` when no testing guidance was supplied). Keep the reports separate and in their own order; reranking across reviewers would let one axis mask another. End with one line per selected reviewer giving its finding count and worst finding.
 
 The skill is complete when every selected role has returned one valid report at the pinned SHAs and been presented with the selection decision, testing-guidance provenance, and per-reviewer summary lines, or when an incomplete preparation condition has been surfaced to the invoking workflow's decision path.
+
+## Incremental Test Reliability
+
+Use only when the [shared loop selects a correction range](../_shared/REVIEW-LOOP.md#incremental-test-reliability). The loop supplies the full comparison SHA as `base` and committed head as `candidate`. Keep these pins. Skip branch updates, preparation lint and the initial panel.
+
+1. Follow [step 3](#3-select-and-dispatch-reviewers) for testing guidance and scratch files. Supply only `validation.md` with current evidence and pending checks, `contract.md` with the accepted contract, and `briefing.md` reconciled at this candidate. Include the correction, affected assumptions and dependent tests, prior dispositions, and any base change or limits on the comparison in the briefing. After a rewrite, include the prior candidate SHA and relevant direct comparison hunks in the briefing, including inherited or dropped changes absent from the assembled PR diff.
+2. Run the installed assembler from the repository under review with a fresh absolute scratch path.
+
+```bash
+bash "$skill/scripts/assemble.sh" "$base" "$candidate" "$scratch" reliability-only
+```
+
+3. Dispatch only the listed Test Reliability prompt verbatim to a fresh read-only subagent at the [step 3 model tier](#3-select-and-dispatch-reviewers). Require exactly one report naming Test Reliability and both full pins. Return it with the reason for selection, guidance paths at the candidate or `none`, finding count and worst finding. On assembly, delivery or report failure, return incomplete with the reason and revisions to the loop's decision path. An earlier report cannot substitute for this range.
