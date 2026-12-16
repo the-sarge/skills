@@ -33,7 +33,7 @@ for pin in "$base" "$candidate"; do
     fail "expected a full commit SHA: $pin"
 done
 git merge-base --is-ancestor "$base" "$candidate" || fail 'base must be an ancestor of candidate'
-diff_args=(--no-relative --ignore-submodules=none --no-ext-diff "$base...$candidate" --)
+diff_args=(--no-relative --ignore-submodules=none --no-ext-diff --no-textconv "$base...$candidate" --)
 if git diff --quiet "${diff_args[@]}"; then
   fail 'empty diff'
 else
@@ -58,9 +58,12 @@ section() {
 }
 
 attach() {
-  printf '\n### %s\n\n' "$1"
-  cat "$inputs/$2.md"
-  printf '\n'
+  local file="$inputs/$2.md" fence
+  # Supplied headings and code fences must stay inside their own labeled block.
+  fence=$(LC_ALL=C awk 'BEGIN { f = "~~~" } { while (index($0, f)) f = f "~" } END { print f }' "$file")
+  printf '\n### %s\n\n%s\n' "$1" "$fence"
+  cat "$file"
+  printf '\n%s\n' "$fence"
 }
 
 prompt() {

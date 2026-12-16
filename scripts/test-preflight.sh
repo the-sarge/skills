@@ -23,9 +23,15 @@ git init -q --template=
 git config user.name test
 git config user.email test@example.org
 echo base >file
-git add file
+echo 'workflow.md diff=outline' >.gitattributes
+git config diff.outline.textconv 'head -n 1'
+printf '# Workflow\nbefore\n' >workflow.md
+git add file .gitattributes workflow.md
 git commit -qm base
 base=$(git rev-parse HEAD)
+printf '# Workflow\nafter\n' >workflow.md
+git commit -qam workflow
+workflow=$(git rev-parse HEAD)
 git config diff.ignoreSubmodules all
 git config diff.relative true
 git update-index --add --cacheinfo "160000,$base,dependency"
@@ -50,7 +56,7 @@ check_prompt() {
   [[ -f "$file" ]] || fail "missing $role"
   require_line "Base: $base" "$file"
   require_line "Candidate: $head" "$file"
-  require_line "Diff: git diff --no-relative --ignore-submodules=none --no-ext-diff $base...$head --" "$file"
+  require_line "Diff: git diff --no-relative --ignore-submodules=none --no-ext-diff --no-textconv $base...$head --" "$file"
   require_line "# $role" "$file"
   require_line 'State your role and both full reviewed SHAs in your report.' "$file"
   require_line "$head candidate $literal" "$file"
@@ -110,6 +116,32 @@ done
 [[ ! -e executed && $(cat file) == dirty ]] || fail 'candidate data executed or tree modified'
 echo 'ok - exact briefs, rules, plan guidance, input routing and all eight selections'
 
+# The same text on opposite sides of a repeated heading changes its authority.
+for side in contract briefing; do
+  pair="$tmp/in-$side"
+  cp -R "$tmp/inputs" "$pair"
+  printf 'A' >"$pair/contract.md"
+  printf 'C' >"$pair/briefing.md"
+  separator=$'\n\n### Reconciled review briefing\n\n'
+  if [[ $side == contract ]]; then
+    printf 'A%sB\n~~~~' "$separator" >"$pair/contract.md"
+  else
+    printf 'B\n~~~~%sC' "$separator" >"$pair/briefing.md"
+  fi
+  "$BASH" "$assembler" "$base" "$head" "$pair" tests plan branch >/dev/null
+  for role in Counterexample Claims 'Test Reliability'; do
+    perl -0777 -e '
+      my ($prompt, $contract, $briefing) = (scalar <>, scalar <>, scalar <>);
+      for my $label ("Accepted contract", "Reconciled review briefing") {
+        my ($fence, $body) = $prompt =~ /^### \Q$label\E\n\n(~{3,})\n(.*?)\n\1$/ms;
+        my $want = $label eq "Accepted contract" ? $contract : $briefing;
+        die "ambiguous $label" unless defined $body && $body eq $want && index($body, $fence) < 0;
+      }
+    ' "$pair/prompts/$role.md" "$pair/contract.md" "$pair/briefing.md"
+  done
+done
+echo 'ok - repeated input headings preserve contract and briefing attribution'
+
 reject() {
   if "$BASH" "$assembler" "$@" >"$tmp/list" 2>"$tmp/error"; then fail "accepted $*"; fi
   [[ ! -s "$tmp/list" && -s "$tmp/error" ]] || fail 'failed silently or published partial prompts'
@@ -129,9 +161,18 @@ touch "$inputs/pr.md"
 mkdir nested
 (
   cd nested
-  "$BASH" "$assembler" "$base" "$head" "$inputs" tests plan pr >/dev/null
-  read -r -a diff_cmd <<<"$(sed -n 's/^Diff: //p' "$inputs/prompts/Claims.md")"
-  "${diff_cmd[@]}" >"$tmp/diff"
+  pin='git diff --no-relative --ignore-submodules=none --no-ext-diff --no-textconv'
+  grep -qF "$pin <base-sha>...<candidate-sha> --" "$skill/SKILL.md" || fail 'pin command differs'
+  read -r -a pin_cmd <<<"$pin"
+  for revision in "$workflow" "$head"; do
+    "${pin_cmd[@]}" "$base...$revision" -- >"$tmp/selection"
+    require_line '+after' "$tmp/selection"
+    "$BASH" "$assembler" "$base" "$revision" "$inputs" tests plan pr >/dev/null
+    read -r -a diff_cmd <<<"$(sed -n 's/^Diff: //p' "$inputs/prompts/Claims.md")"
+    "${diff_cmd[@]}" >"$tmp/diff"
+    cmp "$tmp/selection" "$tmp/diff"
+    if [[ $revision == "$workflow" ]]; then mv "$inputs/prompts" "$tmp/only-workflow"; fi
+  done
   require_line 'diff --git a/file b/file' "$tmp/diff"
   require_line 'diff --git a/dependency b/dependency' "$tmp/diff"
 )
