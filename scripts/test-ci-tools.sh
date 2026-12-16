@@ -360,8 +360,22 @@ routes ci "$all"
 base=$sample
 change .github/workflows/ci.yml
 routes ci "$all"
+for unclassified in explainer/references/design.md _shared/CONTRACT-CLOSURE.md; do
+  base=$sample
+  change "$unclassified"
+  routes ci "$all"
+  routes ci-macos "$all"
+done
 base=$original
 ok 'affected suites, mixed changes, both Bash paths, full fallback and failure propagation'
+git update-ref refs/remotes/other/collision "$bad_docs"
+git tag collision "$bad_docs"
+for branch in other/collision collision; do
+  if CI_BASE_SHA="" CI_DEFAULT_BRANCH="$branch" CI_HEAD_SHA="$bad_docs" PATH="$search" task ci >"$t/task.log" 2>&1; then
+    fail 'an unrelated ref authorized a whitespace check'
+  fi
+  grep -q 'cannot determine a trustworthy base' "$t/task.log" || { cat "$t/task.log" >&2; fail 'wrong base error'; }
+done
 check_root "$RUNNER_TEMP" ci RUNNER_TEMP
 unset RUNNER_TEMP
 check_root "$XDG_CACHE_HOME" ci-macos XDG_CACHE_HOME

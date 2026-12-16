@@ -15,28 +15,47 @@ cat >gh <<'SH'
 #!/usr/bin/env bash
 set -eu
 case "$*" in
-  'api repos/a/b/actions/runs/10/attempts/1')
-    echo '{"id":10,"run_attempt":1,"status":"completed","head_sha":"abc","run_started_at":"2026-01-01T05:00:00Z"}' ;;
-  'api --paginate repos/a/b/actions/runs/10/attempts/1/jobs?per_page=100')
-    echo '{"total_count":2,"jobs":[{"id":1,"run_id":10,"run_attempt":1,"head_sha":"abc","status":"completed","name":"ci-required","labels":["linux"],"conclusion":"success","created_at":"2026-01-01T05:00:02Z","started_at":"2026-01-01T05:05:02Z","completed_at":"2026-01-01T05:05:12Z","steps":[{"name":"Run task ci","started_at":"2026-01-01T05:05:07Z","completed_at":"2026-01-01T05:05:08Z"}]}]}' | sed "s/Run task ci/${WORK_NAME:-Run task ci}/"
+  'api repos/a/b/actions/runs/10/attempts/2')
+    echo '{"id":10,"run_attempt":2,"status":"completed","head_sha":"abc","run_started_at":"2026-01-01T10:24:50Z"}' ;;
+  'api --paginate --slurp repos/a/b/actions/runs/10/attempts/2/jobs?per_page=100')
     case "${BAD_PAGE:-}" in
-      missing) exit 0 ;;
       failed) exit 1 ;;
-      wrong) attempt=2 ;;
-      *) attempt=1 ;;
-    esac
-    printf '{"total_count":2,"jobs":[{"id":2,"run_id":10,"run_attempt":%s,"head_sha":"abc","status":"completed","name":"ci-arm","labels":[],"conclusion":"skipped"}]}\n' "$attempt" ;;
+      missing) jq '.[0:1]' pages ;;
+      wrong) jq '.[1].jobs[0].run_attempt = 1' pages ;;
+      *) cat pages ;;
+    esac ;;
   *) exit 2 ;;
 esac
 SH
 chmod +x gh
-timing() { PATH="$tmp:$PATH" "$here/ci-timing.sh" a/b 10 1; }
+# Offset timestamps intentionally sort in a different order from absolute time.
+cat >pages <<'JSON'
+[
+  {"total_count":5,"jobs":[
+    {"id":1,"name":"ci-macos","labels":["mac"],"conclusion":"success",
+     "created_at":"2026-01-01T10:24:52Z","started_at":"2026-01-01T02:24:54.000-08:00","completed_at":"2026-01-01T02:33:16-08:00",
+     "steps":[{"name":"Health"},{"name":"Run task ci-macos","started_at":"2026-01-01T10:24:57Z","completed_at":"2026-01-01T10:33:15Z"}]},
+    {"id":2,"name":"ci-arm","conclusion":"skipped"}]},
+  {"total_count":5,"jobs":[
+    {"id":3,"name":"ci-required","conclusion":"success",
+     "started_at":"2026-01-01T10:03:23Z","completed_at":"2026-01-01T10:24:41Z"},
+    {"id":4,"name":"ci-health","conclusion":"success",
+     "started_at":"2026-01-01T10:25:00Z","completed_at":"2026-01-01T10:25:10Z",
+     "steps":[{"name":"Task"},{"name":"Health gate","started_at":"2026-01-01T10:25:01Z","completed_at":"2026-01-01T10:25:09Z"}]},
+    {"id":5,"name":"ci-extra","conclusion":"success",
+     "started_at":"2026-01-01T10:25:00Z","completed_at":"2026-01-01T10:25:10Z",
+     "steps":[{"name":"Task","started_at":"2026-01-01T10:25:01Z"},{"name":"Run task ci-extra"}]}]}
+]
+JSON
+jq '.[].jobs[] += {run_id:10,run_attempt:2,head_sha:"abc",status:"completed"}' pages > complete && mv complete pages
+timing() { PATH="$tmp:$PATH" "$here/ci-timing.py" a/b 10 2; }
 out="$(timing)"
-grep -Fxq $'ci-required\tsuccess\tlinux\t300\t10\t5\t1' <<< "$out" || fail "$out"
+grep -Fxq $'ci-macos\tsuccess\tmac\t2\t502\t3\t498' <<< "$out" || fail "$out"
 grep -Fxq $'ci-arm\tskipped\t\t-\t-\t-\t-' <<< "$out" || fail "$out"
-grep -Fxq 'start to last job (s): 312' <<< "$out" || fail "$out"
-health="$(WORK_NAME='Health gate' timing)"
-grep -Fxq $'ci-required\tsuccess\tlinux\t300\t10\t5\t1' <<< "$health" || fail "$health"
+grep -Fxq $'ci-required\tcarried\t\t-\t-\t-\t-' <<< "$out" || fail "$out"
+grep -Fxq $'ci-health\tsuccess\t\t-\t10\t1\t8' <<< "$out" || fail "$out"
+grep -Fxq $'ci-extra\tsuccess\t\t-\t10\t-\t-' <<< "$out" || fail "$out"
+grep -Fxq 'start to last job (s): 506' <<< "$out" || fail "$out"
 for issue in missing failed wrong; do
   if BAD_PAGE=$issue timing >/dev/null 2>&1; then fail "accepted $issue page"; fi
 done
@@ -49,6 +68,7 @@ git config user.name 'CI tests'
 git config user.email ci@example.invalid
 mkdir -p scripts planit _shared tools/export
 cp "$assets/ci-classify.sh" scripts/
+export TOOL=go PROSE='*' INSTRUCTIONS=none PORTABLE='*'
 yq eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' "$assets/Taskfile.ci.yml" "$assets/Taskfile.affected.yml" > Taskfile.yml
 # Record actual execution. Task prints command text even for untaken branches.
 for t in docs-check instructions-check tool-check source-check platform; do
@@ -70,6 +90,13 @@ expect ci "$full" # empty diff
 echo text > README.md
 commit
 expect ci docs-check
+git update-ref refs/remotes/other/collision HEAD
+git tag collision HEAD
+for branch in other/collision collision; do
+  CI_DEFAULT_BRANCH=$branch expect ci "$full"
+done
+git update-ref refs/remotes/fixture/main main
+CI_REMOTE=fixture expect ci docs-check
 expect ci-platform ''
 echo text > planit/SKILL.md
 echo text > _shared/REVIEW-LOOP.md
@@ -94,7 +121,7 @@ expect ci-platform platform
 group_base="$(git rev-parse HEAD)"
 echo text > tools/export/test
 commit
-CI_BASE_SHA="$group_base" expect ci docs-check,tool-check
+TOOL=foo CI_BASE_SHA="$group_base" expect ci docs-check,tool-check
 mv tools/export/code unrecognized
 commit
 expect ci "$full"

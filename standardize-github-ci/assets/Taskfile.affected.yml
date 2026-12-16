@@ -11,14 +11,10 @@ vars:
 tasks:
   ci:
     desc: Run every applicable check or the complete pre-merge gate
-    env:
-      PROSE: '{{.CI_DOCS_GLOBS}}'
-      INSTRUCTIONS: '{{.CI_INSTRUCTION_GLOBS}}'
-      TOOL: '{{.CI_TOOL_GLOBS}}'
     cmds:
       - |
         set -e
-        result="$(scripts/ci-classify.sh --affected "docs=$PROSE" "instructions=$INSTRUCTIONS" "tool=$TOOL")"
+        result="$(scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}})"
         case "$result" in
           affected=all|affected=) task check ;;
           affected=*)
@@ -38,14 +34,11 @@ tasks:
 
   ci-platform:
     desc: Only prose and instructions have been proved platform-independent
-    env:
-      PORTABLE: '{{.CI_DOCS_GLOBS}} {{.CI_INSTRUCTION_GLOBS}}'
-      TOOL: '{{.CI_TOOL_GLOBS}}'
     cmds:
       - |
-        result="$(scripts/ci-classify.sh --affected "portable=$PORTABLE" "tool=$TOOL")"
+        result="$(scripts/ci-classify.sh --affected docs={{shellQuote .CI_DOCS_GLOBS}} instructions={{shellQuote .CI_INSTRUCTION_GLOBS}} tool={{shellQuote .CI_TOOL_GLOBS}})"
         case "$result" in
-          affected=portable) echo "platform lane not applicable" ;;
+          affected=docs|affected=instructions|affected=docs,instructions|affected=instructions,docs) echo "platform lane not applicable" ;;
           *) task platform ;;
         esac
 

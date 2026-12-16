@@ -173,11 +173,11 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 | Changed inputs | Selected work |
 |---|---|
 | Ordinary docs and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
-| README, skill instructions or agent manifests | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping vendor, queue or CI skill changes still run there. |
+| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping vendor, queue or CI skill changes still run there. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
 | Installer | Installation tests |
 | CI skill or the design spec its tests read | CI skill fixtures and affected-check regression tests |
-| Taskfile, shared CI tools, workflow, empty or unclassified change | Complete checks |
+| Taskfile, shared CI tools, workflow, empty or unclassified change (including other skill reference files and templates outside the CI skill) | Complete checks |
 
 Every applicable non-documentation route also checks whitespace, runs the CI skill’s repository-wide instruction assertions and audits CI. A failed comparison cannot justify a shortcut. An unavailable base stops the mandatory whitespace check. Use the [timing guide](standardize-github-ci/references/affected-checks.md) to distinguish runner wait from execution.

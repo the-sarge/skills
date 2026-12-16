@@ -57,17 +57,19 @@ fail_closed() {
 
 default_branch="${CI_DEFAULT_BRANCH:-${GITHUB_BASE_REF:-}}"
 if test -z "$default_branch"; then
-  default_branch="$(git symbolic-ref -q --short "refs/remotes/$remote/HEAD" 2>/dev/null | sed "s#^$remote/##" || true)"
+  ref="$(git symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null || true)"
+  case "$ref" in refs/remotes/"$remote"/*) default_branch=${ref#"refs/remotes/$remote/"} ;; esac
   default_branch="${default_branch:-main}"
 fi
 
 base="${CI_BASE_SHA:-}"
 if test -z "$base"; then
-  if git rev-parse --verify -q "$remote/$default_branch^{commit}" >/dev/null; then
-    base="$(git merge-base "$remote/$default_branch" "$head" 2>/dev/null || true)"
-  elif git rev-parse --verify -q "$default_branch^{commit}" >/dev/null; then
-    base="$(git merge-base "$default_branch" "$head" 2>/dev/null || true)"
-  fi
+  for ref in "refs/remotes/$remote/$default_branch" "refs/heads/$default_branch"; do
+    if tip="$(git show-ref --verify --hash "$ref" 2>/dev/null)"; then
+      base="$(git merge-base "$tip" "$head" 2>/dev/null || true)"
+      break
+    fi
+  done
 fi
 
 if test -z "$base" || ! git rev-parse --verify -q "$base^{commit}" >/dev/null || ! git rev-parse --verify -q "$head^{commit}" >/dev/null; then
