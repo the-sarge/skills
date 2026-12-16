@@ -65,9 +65,10 @@ def main():
         durations = ["-"] * 4
         if start and began and began < start:
             result = "carried"
-        elif start and began and result != "skipped":
-            if end and end >= began:
-                ends.append(end)
+        elif start and end and end >= (began or start):
+            ends.append(end)
+
+        if start and began and result not in {"carried", "skipped"}:
             step = work_step(job)
             work = timestamp(step.get("started_at"))
             durations = [seconds(timestamp(job.get("created_at")), began), seconds(began, end),

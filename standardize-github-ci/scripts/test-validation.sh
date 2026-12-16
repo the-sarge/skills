@@ -56,12 +56,17 @@ grep -Fxq $'ci-required\tcarried\t\t-\t-\t-\t-' <<< "$out" || fail "$out"
 grep -Fxq $'ci-health\tsuccess\t\t-\t10\t1\t8' <<< "$out" || fail "$out"
 grep -Fxq $'ci-extra\tsuccess\t\t-\t10\t-\t-' <<< "$out" || fail "$out"
 grep -Fxq 'start to last job (s): 506' <<< "$out" || fail "$out"
+# A terminal skipped job has a completion time but no execution to credit.
+jq '.[0].jobs[1].completed_at = "2026-01-01T10:33:19Z"' pages > updated && mv updated pages
+out="$(timing)"
+grep -Fxq 'start to last job (s): 509' <<< "$out" || fail "$out"
+grep -Fxq $'ci-arm\tskipped\t\t-\t-\t-\t-' <<< "$out" || fail "$out"
 for issue in missing failed wrong; do
   if BAD_PAGE=$issue timing >/dev/null 2>&1; then fail "accepted $issue page"; fi
 done
 
 command -v task >/dev/null || fail 'task is required for affected checks'
-unset CI_HEAD_SHA CI_BASE_SHA CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT
+unset CI_HEAD_SHA CI_BASE_SHA CI_MATCH_GLOBS CI_DOCS_GLOBS GITHUB_OUTPUT CI_REMOTE
 export CI_DEFAULT_BRANCH=main
 git init -q --template= -b main
 git config user.name 'CI tests'
