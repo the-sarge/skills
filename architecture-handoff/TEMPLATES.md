@@ -39,6 +39,8 @@ Use these shapes after the slice graph passes the agent's evidence audit. Keep p
 |---|---|---|---|---|
 | 1 | {new/retain/rework/split/replace/close} | {end-to-end behavior} | None | {seam or n/a} |
 
+{Map each original scenario once to its accepting slice or evidence of a landed result. Identify who demonstrates cross-slice behavior even when several slices contribute checks.}
+
 ## Implementation Slices
 
 ### Slice 1 — {Title}
@@ -73,7 +75,7 @@ Use these shapes after the slice graph passes the agent's evidence audit. Keep p
 
 **TDD and preservation evidence:** {First failing example at the owner or characterization test, caller demonstration, what each seam catches and misses, and focused checks protecting preserved behavior.}
 
-**Dispatch context budget:** {Current slice, referenced invariants, linked unresolved history and bounded governing diff if needed. Justify fit through implementation, tests, likely repair and verification from the traced work and a comparable landed slice if available.}
+**Dispatch context budget:** {Current slice, referenced invariants, linked unresolved history and bounded governing diff if needed. Justify fit through implementation, tests, likely repair and verification from the traced work and a comparable landed slice if available. Explain what affected the estimate, separating holds from implementation and review work.}
 
 **Slice decision audit:** {Strongest viable split and adjacent merge. Weigh isolated failure modes against extra review and integration cycles. Name any obligation a cut strands. Record reasons and revisit triggers for rejected options and the owner's design outcome for a contained design.}
 
