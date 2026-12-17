@@ -17,9 +17,15 @@ Assign each planned check to the stage where its result is needed. Follow explic
 - **Before RAS**, run the agreed characterization and focused behavior tests, including affected consumers, tags and concurrency paths. Complete required formatting, vet, lint and static checks during implementation and preparation.
 - **During review**, run focused regressions for accepted fixes and any checks required for that review or verification. Carry checks scheduled for later stages forward as pending.
 - **At final local certification**, follow the focused certification rules for qualifying [administrative documentation conflicts](#administrative-documentation-conflicts), including when to reuse results from a previous head. For all other candidates, run planned package-wide and repository-wide suites and stress gates on the final candidate. Count a suite covered by the certification command once. Reuse a separate earlier suite result only if it satisfies the same obligation on the identical head, base and configuration and no final rerun is required. On this ordinary path, always run the repository's final certification and every planned final stress gate.
-- **Hosted CI** runs at the stages defined by the repository. Distinguish required pre-merge checks from any post-merge validation.
+- **Hosted CI** runs at the stages defined by the repository. Distinguish required pre-merge checks from any post-merge validation. When required pre-merge CI skips Go tests, [plan complete Go package suites](#go-package-coverage) for final local certification.
 
 Run a broad suite or stress gate earlier only when required or when focused checks cannot resolve a specific risk before the next decision. Record that requirement or risk in the plan or review history. An early run does not waive final certification. Preserve the approved scope, evidence budget and all required checks.
+
+### Go package coverage
+
+When required pre-merge CI skips Go tests, derive the package list from the full candidate diff against the assessed base. Include every touched Go package and every affected consumer package, including those with unchanged tests. Trace changes to defaults, zero values and configuration structs through callers that omit the changed setting. Reassess the list after corrections. Account for every reviewer-reported omission, even in a report with no findings. For each flagged package outside the diff, include it or record why it is unaffected.
+
+At ordinary final certification, run `go test -count=1 <packages...>` without test filters or `-race` for the complete list. Count equivalent suites already covered under [validation timing](#validation-timing). Keep repository requirements for tags, platforms, targeted race tests and stress runs. A passing `-run` selection cannot certify a package. Record the package list, commands and results in the receipt and resolve any missing coverage before certifying.
 
 ## For each PR
 
@@ -231,6 +237,8 @@ This applies to every deferred finding, including ones a verification run still 
 Before certifying, confirm the review history covers the exact candidate through a valid Test Reliability report or a justified omission and any subsequent [incremental decisions](#incremental-test-reliability). Include base-update corrections and repairs after validation failures. If relevant changes lack coverage, return to their review phase before certifying. Reuse covered work when the test assumptions still hold.
 
 After bounded review, push the final candidate and verify the worktree is clean. Discover the target branch's live mode via [Merge path](#merge-path) before certifying; in `queue` mode, perform the pinned base assessment in [Queue mode](#queue-mode) first. Certify the exact pushed head and base under [validation timing](#validation-timing). Run `task preflight` when available or the repository's documented local equivalents and retain the receipt. Only when rule 3 preserves review after resolving [administrative documentation conflicts](#administrative-documentation-conflicts), use the focused certification below instead.
+
+Before signing the receipt, [reconcile Go package coverage](#go-package-coverage) when required pre-merge CI skips Go tests. Apply the existing reuse rules for qualifying administrative documentation conflicts.
 
 A changed candidate always requires a new receipt before readiness, admission or merge. In `direct` mode, a base advance also invalidates the old receipt. In `queue` mode, another PR landing on the target branch does not invalidate a certified receipt unless the PR branch itself is updated. A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first, except under the docs-only polish policy above; a base update follows [When the default branch advances](#when-the-default-branch-advances).
 
