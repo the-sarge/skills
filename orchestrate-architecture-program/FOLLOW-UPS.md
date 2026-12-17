@@ -21,11 +21,11 @@ Delegation changes who provides routine triage direction and initial in-scope pl
 2. Explicitly dispatch the installed `triage` skill with the delegation source and this reference. If it is explicit-only, use the harness's supported explicit invocation or load its installed instructions as part of this authorized dispatch; preserve its installation policy. The skill may come from another package and must not be replaced with a guessed local copy.
 3. The triage worker gathers context and returns its category/state recommendation at its normal "wait for direction" point. The orchestrator reviews it and records delegated direction on the issue, then resumes that worker. Preserve the skill's AI disclaimer on triage comments, repository label mapping, reproduction, redundancy/prior-rejection checks, and agent-brief requirements.
 4. Supply already settled answers from accepted contracts when clarification is needed. Ask the human for unresolved product preferences, unavailable facts, or an owner-only decision. Routine factual label corrections may be directed by the orchestrator; unresolved contradictory intent cannot.
-5. Apply the verified outcome. A disproved claim or new evidence returns for a revised decision rather than forcing the provisional recommendation. If the outcome depends on repository documents produced during triage, complete the publication step below before marking it ready or closing it. Mirror the resulting GitHub state under the main skill's mirror policy.
+5. Apply the verified outcome. A disproved claim or new evidence returns for a revised decision rather than forcing the provisional recommendation. If the outcome depends on repository documents produced during triage, complete the publication step below before marking it ready or closing it. For a marked slice apply the [fresh dispatch check](../implement-architecture-slice/SKILL.md#fresh-dispatch-check) before publishing readiness. Mirror the resulting GitHub state under the main skill's mirror policy.
 
 | Final state | Scheduling consequence |
 | --- | --- |
-| `ready-for-agent`, audited slice marker present | Route to `implement-architecture-slice` after checking blockers |
+| `ready-for-agent`, audited slice marker present | Recheck [eligibility before claiming](../implement-architecture-slice/SKILL.md#fresh-dispatch-check) and route to `implement-architecture-slice`. Use [recovery](SKILL.md#resume-decisions-and-completion) for an interrupted attempt. |
 | `ready-for-agent`, standalone and within delegation | Dispatch `planit` for a concrete plan |
 | `needs-info` | Record exact missing evidence and resume when it arrives; continue independent work |
 | `ready-for-human` | Present the specific human action and recommendation |
