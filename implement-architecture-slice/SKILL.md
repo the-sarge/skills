@@ -68,7 +68,9 @@ Compare the result with the exact accepted plan and referenced invariants. Recor
 
 - At preflight, recheck current code and emit Step 2 again. During implementation, continue Step 3 against the confirmed contract.
 - During preparation, follow the [preparation pass resumption rules](../_shared/REVIEW-LOOP.md#code-review-preparation-pass).
-- During RAS review or verification, retain the source review, dispositions and rounds already used. Resume the [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) at the interrupted phase. Test accepted fixes, verify the source findings at the exact pushed head as required, and request only reviews still owed. The receipt grants no extra round or verification credit.
+- During RAS review or verification, retain the source review, dispositions and rounds already used. Resume the [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) at the interrupted phase. Test accepted fixes, verify the source findings at the exact pushed head as required, and request only reviews still owed.
+
+A repeated root across rounds can trigger a stop without expanding the current verification. To continue fixing during verification, show which accepted finding from its source review remains unresolved, including the family that finding had to cover, or identify the accepted in-scope [incremental Test Reliability](../_shared/REVIEW-LOOP.md#incremental-test-reliability) finding. If a required repair has no authorized route under the shared algorithm, keep the stop and report the decision needed. A receipt grants no extra round or verification credit.
 
 ## 3. Implement one PR
 
