@@ -27,7 +27,7 @@ Draft one implementation-plan doc per track in `docs/adr/` using [TEMPLATES.md](
 - Track dependencies, behavioral-preservation gates, approach-level stop conditions, artifact classifications, representation contracts, evidence budgets, and any contract-closure matrix required by the risk triggers below.
 - The slice graph from Step 2; do not finalize or commit it before the agent audit passes.
 - The disposition of existing work: retain, re-slice, replace, or close, with evidence.
-- A context budget for each slice: the exact current slice contract, referenced invariants, relevant unresolved history, and bounded governing diff an implementer must receive.
+- A context budget for each slice: the exact current slice contract, referenced invariants, relevant unresolved history, settled evidence required for briefing or repeated-root comparison, and bounded governing diff an implementer must receive.
 
 Keep each plan normative and current: outcome, boundaries, invariants, acceptance evidence, blockers, and stop conditions only. Put review chronology, run IDs, historical candidate SHAs, verification receipts, and superseded findings in linked audit artifacts or PR discussion. Also draft or update the pointer-based program-overview doc. Before resolving new domain terms or recording ADRs, load and apply the installed `domain-modeling` skill; its glossary and ADR criteria govern those records, while this workflow retains its slice audit and publication order. When an ownership or interface decision remains unresolved, load `codebase-design` as a design reference alongside the shared design-cost policy. Keep settled decisions closed unless the existing gates establish a reason to revisit them.
 
@@ -46,7 +46,7 @@ Every slice must satisfy all of these rules:
 - **Vertical and complete** — Deliver one narrow behavior through its real interfaces and tests. Keep each mutation with its required terminal result, reversal or recovery, including lost replies and restart where promised. Do not ship an unused schema or model ahead of its operations.
 - **Independently green** — If the next slice never ships, what still works and how can the caller demonstrate it? For a behavior-preserving prefactor, show the existing caller still works and which decision or risk the change isolates.
 - **Context-sized** — Starting with the bounded reading in Step 1, account for missing implementation, affected consumers and fixtures, distinct failure modes, tests, likely review repairs and verification in one fresh context. Challenge that estimate with a comparable landed slice when available. Compare elapsed time, compactions before opening the PR, revisions due to missing contract facts, repeated verification and integration conflicts. Record holds separately. Use available observations to refine later cuts without imposing thresholds. Otherwise justify fit from the traced work. Split again if doubtful.
-- **Explicitly ordered** — For each blocker, name the behavior or invariant that fails without it. Shared files, registries, migrations, views and API versions alone justify coordination, never a dependency. Identify competing edits or allocations separately so independent work can proceed and allocations follow actual landing order. A slice with no blockers belongs on the implementation frontier.
+- **Explicitly ordered** — For each blocker, name the behavior or invariant that fails without it. Shared files, registries, migrations, views and API versions alone justify coordination, never a dependency. Identify competing edits or allocations separately so independent work can proceed and allocations follow actual landing order. A slice with no remaining dependencies still needs the live eligibility check in Step 4.
 - **TDD-shaped**: name the test seams with what each catches and misses, and the failing or characterization tests written first, including restart, failure, or concurrency tests where the behavior crosses those seams, and keep their count inside the declared evidence budget.
 - **Smallest blast radius**: trace effects beyond the immediate goal across shared/global state, concurrency and ordering, public interfaces and schemas, failure modes, performance, security, and dependencies. Flag every effect not fully traced. Weigh alternatives with the shared design-cost reference: obligations before contract changes before footprint.
 
@@ -114,7 +114,7 @@ Create or update exactly one **child issue per audited slice** using [TEMPLATES.
 - Link the parent track issue and source plan.
 - Record stable slice identity and current state; keep the end-to-end delivery, acceptance criteria, representation contract, artifact classification, evidence budget, and stop conditions in the exact plan slice.
 - Record blocking child issues using native relationships when available, otherwise explicit links.
-- Apply the repo's agent-ready label only to frontier issues whose blockers are complete. Do not label blocked work ready.
+- Check live closure evidence, assignments and applicable holds. Only open, unclaimed children with satisfied dependencies and permission to start belong on the dispatchable frontier. Reconcile agent-ready labels accordingly, respecting frozen records. Keep active and held work separate on the tracker with owners, release conditions and any expressly permitted preparation. A hold limits only the actions it covers and adds no dependency edge.
 
 Then create or update one tracking issue for the program. It contains stable parent identities, blocked markers, the current frontier, active assignments and a program-index pointer. Link it from each in-scope parent issue and verify the child → parent → tracker path without changing the accepted plan commit. Child contracts and audit narratives remain in the plan and linked history.
 
@@ -126,17 +126,17 @@ Use the omnifocus-cli skill under the user's parent task:
 - Use `set-group-type --sequential` only for a genuinely linear track. Preserve parallel-safe work; do not invent ordering that is absent from the slice graph.
 - Prefix blocked slice titles with `BLOCKED by ...`; notes contain stable identity, current state, blockers, child and parent issue pointers, the dispatch skill, and the normative plan pointer. Do not copy the contract, audit narrative, or exact plan SHA into task-manager mirrors.
 - Track notes contain the parent issue and plan pointers, current state, dependency warnings, and slice count.
-- Update the program-parent note with the program index, tracking issue, current frontier, and per-slice ritual: review loop → merge → dev-journal completion account → complete slice task.
+- Mirror the dispatchable frontier separately from active work and holds. Include the program index, tracker and per-slice sequence of review, merge, dev-journal completion account and task completion.
 
 ## Step 6 — Report; do not dispatch
 
 This run's terminal action is the report below. Do not launch `$implement-architecture-slice` or any implementation agent for any child, including a verified frontier child. Every sentence in this step that mentions dispatching is text you deliver to the operator, not an action you take.
 
-Immediately before writing the report, fetch the remote default branch again and verify that every frontier child's recorded plan commit remains reachable and its exact plan slice is present there. A child whose plan commit is not reachable from the current remote default branch must be reported as not dispatchable even if its branch was pushed or its docs PR is open.
+Immediately before reporting, recheck Step 4 eligibility and reconcile any changed labels, tracker and mirrors without disturbing frozen work. Fetch the remote default branch again and verify that every frontier child's recorded plan commit remains reachable and its exact plan slice is present there. A child whose plan commit is not reachable from the current remote default branch must be reported as not dispatchable even if its branch was pushed or its docs PR is open.
 
 Deliver: the merged default-branch plan commit, docs PR and merge receipt, tracking issue, all parent/child issue links, OmniFocus mapping, current frontier, parallel-safe work, and these standing instructions for the operator to use when they choose to dispatch:
 
-> Dispatch each verified frontier child issue to a fresh agent with `$implement-architecture-slice`. Coordinate competing edits and allocations at assignment. That skill checks the caller path and context fit before implementation. A scoped re-audit records a receipt when the accepted contract still covers the repair and publishes any authorized contract revision before resuming. Stop for a decision or request `$architecture-handoff` for changes to representation, topology, adjacent scope, product intent, irreversible authority or the one-PR boundary. Clear context between child issues.
+> At assignment, recheck live dependencies, holds and ownership. Dispatch only an eligible, unclaimed frontier child to a fresh agent with `$implement-architecture-slice`. Coordinate competing edits and allocations at assignment. That skill checks the caller path and context fit before implementation. A scoped re-audit records a receipt when the accepted contract still covers the repair and publishes any authorized contract revision before resuming. Stop for a decision or request `$architecture-handoff` for changes to representation, topology, adjacent scope, product intent, irreversible authority or the one-PR boundary. Clear context between child issues.
 
 ## Final audit
 
@@ -155,7 +155,7 @@ Before finishing, verify:
 - Every newly authoritative persisted fact has constructor, validation, restart, and destructive-consumer coverage in the same slice.
 - Every transitional seam has a coherent intermediate contract and a blocking removal slice.
 - Every dispatchable slice traces a real caller through its owner, demonstrates a coherent intermediate state and accounts for likely repairs and verification in its context budget. Audit history stays behind links.
-- All blocking edges are genuine, all frontier labels are correct, and no blocked work is presented as ready.
+- All blocking edges are genuine, all frontier labels are correct, and no blocked, start-held or assigned work is presented as ready for new dispatch.
 - Parent issues, program trackers, and OmniFocus notes contain current state and pointers rather than mirrored substantive contracts, and exact code-head certification is not conflated with administrative plan or mirror state.
 - No untraced blast-radius effect is silently accepted.
 - Every rejected alternative records its reason and a revisit trigger or `none: rejected on merit`, and every contained design records the owner's design and its outcome.
