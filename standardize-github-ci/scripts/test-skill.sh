@@ -2445,6 +2445,8 @@ require_loop_rule 'Include every touched Go package and every affected consumer 
 require_loop_rule 'run `go test -count=1 <packages...>` without test filters or `-race`'
 require_loop_rule 'Account for every reviewer-reported omission'
 require_loop_rule 'Before signing the receipt, [reconcile Go package coverage](#go-package-coverage)'
+require_loop_rule 'reassess [Go package coverage](#go-package-coverage) against the prospective merge tree'
+require_loop_rule 'including new callers or tests in previously covered packages'
 
 # The specialist can follow corrections while full preparation stays single-pass.
 require_loop_rule '[check their impact on test reliability](#incremental-test-reliability)'
