@@ -11,6 +11,8 @@ Execute exactly one audited slice. Treat its committed plan as the design author
 
 Accept one GitHub child issue or its mirrored OmniFocus task. When given OmniFocus, use `omnifocus-cli` to resolve the child issue URL.
 
+**Recover any outstanding queue submission first.** If a queue submission may be outstanding, establish the submission identity and certified head. Preserve any active watcher. Once the prior operation has stopped and, for a replacement, the previous owner has stopped, follow the shared [queue recovery rules](../_shared/REVIEW-LOOP.md#queue-mode) for that submission before plan drift or eligibility can interrupt observation, even after a mode change. Preserve all uncertainty and closure stops. Never auto-resubmit. Observation grants no authority to edit, admit new work or advance successors while a contract or eligibility stop remains.
+
 Require the child issue to contain all of the following:
 
 - `<!-- architecture-handoff-slice:v1 -->`.
@@ -32,7 +34,7 @@ Take repository facts and any `Review-loop exception:` entries as the shared rev
 
 If the slice qualifies for the shared [legacy-program rebaseline](../_shared/CONTRACT-CLOSURE.md#keep-contracts-and-tracking-bounded), freeze dispatch and route to `$architecture-handoff`; do not reinterpret the legacy contract inside this execution workflow.
 
-Once one marked child, one accepted contract, one intended PR and a closed blocker set agree, start fresh execution at Step 2. On resumption, recover the last completed step, source findings, dispositions, consumed rounds and any pending operations. Continue at the first unfinished step under its existing rules, including shared queue recovery for a possible submission. Never restart preparation or submit again merely because a worker changed.
+Once one marked child, one accepted contract, one intended PR and a closed blocker set agree, start fresh execution at Step 2. On resumption, recover the last completed step, source findings, dispositions, consumed rounds and any pending operations. Use any recovery result above and continue at the first unfinished step under its existing rules. Never restart preparation or submit again merely because a worker changed.
 
 ## 2. Emit the execution preflight
 

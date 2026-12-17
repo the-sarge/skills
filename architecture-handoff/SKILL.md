@@ -114,7 +114,7 @@ Create or update exactly one **child issue per audited slice** using [TEMPLATES.
 - Link the parent track issue and source plan.
 - Record stable slice identity and current state; keep the end-to-end delivery, acceptance criteria, representation contract, artifact classification, evidence budget, and stop conditions in the exact plan slice.
 - Record blocking child issues using native relationships when available, otherwise explicit links.
-- Check live closure evidence, assignments and applicable holds. Only open, unclaimed children with satisfied dependencies and permission to start belong on the dispatchable frontier. Reconcile agent-ready labels accordingly, respecting frozen records. Keep active and held work separate on the tracker with owners, release conditions and any expressly permitted preparation. A hold limits only the actions it covers and adds no dependency edge.
+- Check live closure evidence, assignments and applicable holds. Only open, unclaimed children with satisfied dependencies, permission to start and a verified Step 3 plan reference belong on the dispatchable frontier. Reconcile agent-ready labels accordingly, respecting frozen records. Keep active and held work separate on the tracker with owners, release conditions and any expressly permitted preparation. A hold limits only the actions it covers and adds no dependency edge.
 
 Then create or update one tracking issue for the program. It contains stable parent identities, blocked markers, the current frontier, active assignments and a program-index pointer. Link it from each in-scope parent issue and verify the child → parent → tracker path without changing the accepted plan commit. Child contracts and audit narratives remain in the plan and linked history.
 
@@ -132,7 +132,7 @@ Use the omnifocus-cli skill under the user's parent task:
 
 This run's terminal action is the report below. Do not launch `$implement-architecture-slice` or any implementation agent for any child, including a verified frontier child. Every sentence in this step that mentions dispatching is text you deliver to the operator, not an action you take.
 
-Immediately before reporting, recheck Step 4 eligibility and reconcile any changed labels, tracker and mirrors without disturbing frozen work. Fetch the remote default branch again and verify that every frontier child's recorded plan commit remains reachable and its exact plan slice is present there. A child whose plan commit is not reachable from the current remote default branch must be reported as not dispatchable even if its branch was pushed or its docs PR is open.
+Immediately before reporting, determine provisional eligibility from live dependencies, assignments and holds. Before publishing any readiness changes, fetch the remote default branch again. For each candidate confirm its recorded plan commit is reachable from that branch and contains the exact accepted slice, still current at the tip. Exclude any unverified child and report the discrepancy. Use the same verified frontier for agent-ready labels, tracker, OmniFocus and the report. Preserve frozen records and flag any mismatch.
 
 Deliver: the merged default-branch plan commit, docs PR and merge receipt, tracking issue, all parent/child issue links, OmniFocus mapping, current frontier, parallel-safe work, and these standing instructions for the operator to use when they choose to dispatch:
 
