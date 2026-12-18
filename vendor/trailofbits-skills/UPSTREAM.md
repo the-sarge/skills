@@ -10,4 +10,4 @@ Keep this vendored directory strictly unmodified (`local-changes.tsv` empty) so 
 
 ## Refreshing
 
-Every file must match `upstream.sha256`; `scripts/check-vendor.sh` enforces it. Because `trailofbits/skills` does not publish Git tags for individual skill updates, `source.conf` pins an explicit commit SHA in `tag`. Refresh to a newer commit with `scripts/vendor-refresh.sh trailofbits-skills --tag <commit-sha>`.
+Every file must match `upstream.sha256` or a row in `local-changes.tsv`; `scripts/check-vendor.sh` enforces that integrity check, and keeping `local-changes.tsv` empty is a repository policy enforced by review. Because `trailofbits/skills` does not publish Git tags for individual skill updates, `source.conf` pins an explicit commit SHA in `tag`. Refresh to a newer commit with `scripts/vendor-refresh.sh trailofbits-skills --tag <commit-sha>`.
