@@ -33,7 +33,9 @@ On every continuation and before reporting, compare the current map to the lates
 
 ## Pick the operation
 
-- **Continue or deepen.** Read the parent summary, assumptions and open questions. Reuse supported answers by reference. If interrupted, verify saved artifacts and pending actions before continuing from the last confirmed step. Never retry an uncertain external action just because a receipt is absent.
+Before investigating any direction, check the index for pending actions across all iterations and verify saved artifacts. Reconcile each pending entry against the external record before reusing its authorization. If the outcome is uncertain, leave it pending, skip any repeat and continue independent work.
+
+- **Continue or deepen.** Read the parent summary, assumptions and open questions. Reuse supported answers by reference.
 - **Change a premise.** Record the old and new premise, mark its direct users and transitive dependents for reconsideration, and recheck any affected evidence. Explain why each recommendation changed or survived.
 - **Explore an alternative.** Start a sibling from the chosen parent. Keep common criteria and the original direction for comparison. Distinguish a hypothetical relaxation from a change to a live constraint.
 - **Discard.** Leave the artifacts aside. Point to the current live map and first eligible question after accounting for other people's work. A fresh session can resume ordinary Wayfinder from that map alone. Discarding requires no deletion, reset, reopening or mirror edit.

@@ -1,19 +1,20 @@
 ---
 name: fogcutter
-description: Explore an existing Wayfinder map autonomously in a reversible workspace. Use for a provisional first pass, a deeper investigation, a competing direction or a changed premise. Leave live decisions to Wayfinder.
+description: Explore an existing Wayfinder map autonomously in a reversible workspace. Use for a provisional first pass, a deeper investigation, a competing direction or a changed premise. Resume or set aside a prior exploration. Leave live decisions to Wayfinder.
 ---
 
 # Fogcutter
 
-Work toward a Wayfinder destination until the next useful step needs the owner. Deliver a recommendation they can challenge, the evidence behind it and a way to continue from any iteration.
+Give the owner a recommendation they can challenge, the evidence behind it and a way to continue from any iteration.
 
 Start with `$fogcutter <map URL, local path or issue number> [brief]`. An existing exploration index also identifies its map. Resolve a bare number in the intended repository. Use a unique map already established in context. If the target is ambiguous, ask which one. A loose idea goes to the owner and `wayfinder` for charting first.
 
 ## Authority
 
 - Keep the live map, tickets, assignments, dependencies, mirrors and accepted project records read-only. Work on provisional answers in the exploration. A human question stays open in Wayfinder even when its proposed answer lets you investigate dependent questions here.
-- Never speak for the owner, simulate user feedback or count agent agreement as approval. Distinguish what the owner said, what you observed, what you inferred and what you recommend.
+- Never speak for the owner, simulate user feedback or count agent agreement as evidence or approval. Give reasons for a preference or label it as a working judgment. Distinguish what the owner said, what you observed, what you inferred and what you recommend.
 - Stay within the requested investigation. Use isolated notes and disposable experiments. Implementation, production changes and adopting decisions belong to separate work. Require authorization for publication, contacting others, spending, disclosure, provisioning or irreversible actions. Reuse permissions already granted. Leave an unauthorized step pending and continue independent work.
+- Before you or a delegate start an external action whose repetition could cause harm, cost money or exceed permission, save a pending entry in the exploration index. Include the scope of permission, how to identify the action and where to check its outcome. If you cannot save it, leave the action unstarted. Record the confirmed outcome when known.
 - Use the map's Notes, tracker guide, domain vocabulary and relevant skills for their methods. Keep their live interviews, tracker writes and delivery actions outside this pass. Only start exploration when the user wants autonomous investigation. Discussing a map or working an ordinary Wayfinder ticket leaves that workflow intact.
 
 ## Run an iteration
