@@ -2443,7 +2443,7 @@ done
 require_loop_rule 'When required pre-merge CI skips Go tests, [plan Go package coverage](#go-package-coverage)'
 require_loop_rule 'Include every touched Go package and every affected consumer package'
 require_loop_rule 'An isolated read with known callers can be certified with named tests'
-require_loop_rule 'verify that each selected test ran'
+require_loop_rule 'Run with `-count=1` and verify that each selected test ran'
 require_loop_rule 'Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts'
 require_loop_rule 'when impact is uncertain or named tests leave gaps'
 require_loop_rule 'Keep coverage for unrelated advances'
