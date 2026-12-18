@@ -11,7 +11,7 @@ Follow the same operation from the caller through storage and recovery to the re
 
 When the symptom could originate in different layers, [test the assumption that changes the fix](../_shared/DESIGN-COST.md#experiment-before-debating).
 
-- **A field disappears after an older client saves a record.** Round-trip a record containing the field through that client. Compare the stored record before and after the save. If the field survives, trace the reader. If it disappears, inspect the outgoing payload to see whether the server received it.
+- **A field disappears after an older client saves a record.** Round-trip a record containing the field through that client. Compare the stored record before and after the save. If the field survives, trace the reader. If it disappears, compare what the client sent with what the server received for that same save. If you cannot observe receipt, leave it unresolved.
 - **After restart the dashboard shows two deliveries for one job.** Count deliveries at the receiver. If it saw one, check reporting. If it saw two, reproduce the failure and read the job's completion marker through a fresh connection before recovery starts. An absent marker points to the write or its preservation. A present marker shifts the next probe to how recovery reads and uses it.
 
 ## Plan independent PRs
