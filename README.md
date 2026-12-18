@@ -106,7 +106,7 @@ run time. Do not hardcode an absolute path — it breaks for every other install
 
 ## Vendored skills
 
-`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd`, `pr` and `writing-for-agents`. They install like any other skill. Each vendored source keeps:
+`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd`, `pr` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). They install like any other skill. Each vendored source keeps:
 
 | File | Holds |
 | --- | --- |
