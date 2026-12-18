@@ -16,6 +16,8 @@ Before planning, inspect any supplied issue. When given an OmniFocus task, use `
 ### 1. Plan
 
 - Write the plan, then present it to the approval owner defined above **before writing any code**. For delegated approval, retain the GitHub decision receipt and approved plan revision.
+- When an uncertain behavior could change the plan, [test the assumption](../_shared/DESIGN-COST.md#experiment-before-debating).
+- For cross-layer durability bugs, use [durability-bugs](../durability-bugs/SKILL.md) to split the fix into independent PRs and run a brief design review before presenting the plan.
 - Implementation happens in a branch, divided into multiple PRs if needed, using TDD where appropriate. Include proposed test seams, what each catches and misses, and any sensitive-assertion premises for new or affected existing tests in the plan approval, following the shared [TDD handoff](../_shared/IMPLEMENTATION-PRACTICES.md#tdd-handoff). Load `codebase-design` when a material interface or ownership choice remains unresolved; use it as a reference without reopening settled decisions.
 - Give each PR an explicit review contract: the current outcome, acceptance criteria, existing behavior on the changed surface that must be preserved, non-goals, approved blast radius, artifact classifications, representation domain and owner, guarantee level, terminating evidence plan, and review-round budget. Treat that contract as both the minimum to deliver and the ceiling a review finding cannot silently expand.
 - Classify every material artifact through the shared contract-closure policy and record any explicit approval for a verification aid to block shipped work.

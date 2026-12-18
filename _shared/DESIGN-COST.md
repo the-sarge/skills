@@ -18,6 +18,12 @@ This reference guides judgment inside the boundary that the accepted work contra
 - The **state owner** is the module that mutates a piece of state. A **contract owner** is whoever may change a closed contract.
 - A **contained design** adds a mechanism beside a module — a side channel, adapter, or hand-off — instead of changing that module's core or a contract.
 
+## Experiment before debating
+
+When a design choice hinges on uncertain behavior, state what each explanation predicts and which decision the result would change. Reuse existing evidence if it settles the question. Otherwise run the smallest authorized experiment that distinguishes the predictions, using disposable state. Record how to repeat it, what happened and how that affects the design.
+
+Limit the conclusion to the conditions observed. Product intent and trade-offs still need judgment. If the result is inconclusive or the experiment exceeds the current workflow's permissions, keep the assumption open and name the check that would settle it.
+
 ## Weigh obligations before footprint
 
 Among options the accepted work contract allows, compare in this default order:

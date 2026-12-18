@@ -44,6 +44,7 @@ Inspect the current code to confirm the plan's factual assumptions. Emit a short
 
 - The accepted outcome, non-goals, and one-PR boundary.
 - The smallest real caller and observable result without a successor. Trace current code at `file:line` through access checks and adapters to the owner and back, including required failure or recovery paths. Identify missing links, who supplies them and material role or platform differences.
+- For a slice of a cross-layer durability fix, include the [brief design review](../durability-bugs/SKILL.md#review-the-design-before-coding). Check the approved slice against current code and route contradictions through [scoped re-audit](#scoped-re-audit-branch).
 - Changing facts recomputed from their authoritative source, such as registry membership, permissions, limits and available allocations. Distinguish an incidental snapshot from an explicit requirement.
 - Each material artifact's classification, including the payoff, supported domain, owner, and retirement policy for any verification aid approved as a blocking maintained deliverable.
 - The supported input domain, representation owner, universal/canonical-subset/example-level guarantee, and finite terminating evidence.

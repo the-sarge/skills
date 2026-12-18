@@ -1,0 +1,3 @@
+interface:
+  display_name: "Durability Bugs"
+  short_description: "Diagnose durability failures and plan independent fixes"
