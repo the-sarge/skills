@@ -11,7 +11,7 @@ For [incremental Test Reliability](#incremental-test-reliability), go directly t
 - **Spec:** the accepted contract.
 - **Counterexample:** traces failure paths and whether tests catch regressions.
 - **Claims:** finds text and dependent code that the change makes false.
-- **Test Reliability (conditional):** checks how a test can reject correct behaviour or miss a regression, hang or conceal the first failure.
+- **Test Reliability (conditional):** challenges test reliability and test design — how a test can reject correct behaviour or valid refactors, miss a regression, test mocks or tautologies, leak test-only production hooks, hang, or conceal the first failure.
 
 Their briefs live in [BRIEFS.md](BRIEFS.md). This skill prepares the candidate, selects and dispatches the reviewers, verifies report completeness, and returns their reports. Dispositions, fixes, and receipts belong to the invoking workflow. In the shared review loop that is the [code-review preparation pass](../_shared/REVIEW-LOOP.md#code-review-preparation-pass). The skill runs only under an invoking workflow, which supplies the contract every reviewer works within.
 
