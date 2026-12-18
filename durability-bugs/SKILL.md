@@ -12,7 +12,10 @@ Follow the same operation from the caller through storage and recovery to the re
 When the symptom could originate in different layers, [test the assumption that changes the fix](../_shared/DESIGN-COST.md#experiment-before-debating).
 
 - **A field disappears after an older client saves a record.** Round-trip a record containing the field through that client. Compare the stored record before and after the save. If the field survives, trace the reader. If it disappears, compare what the client sent with what the server received for that same save. If you cannot observe receipt, leave it unresolved.
-- **After restart the dashboard shows two deliveries for one job.** Count deliveries at the receiver. If it saw one, check reporting. If it saw two, reproduce the failure and read the job's completion marker through a fresh connection before recovery starts. An absent marker points to the write or its preservation. A present marker shifts the next probe to how recovery reads and uses it.
+- **After restart the dashboard shows two deliveries for one job.** Count deliveries at the receiver. If it saw one, check reporting. If it saw two, match them to dispatch attempts for that job and establish when each began. Leave unobserved timing or write outcomes open.
+  - If both attempts began after restart, inspect recovery claims and dispatch. If both began before restart, trace the original dispatch.
+  - For a pre-restart attempt retried after restart, reproduce the failure and read the completion marker through a fresh connection before recovery starts. If present, check how recovery reads and uses it.
+  - If the marker is absent, trace the earlier attempt. If the sender stopped before writing, check how recovery handles an unknown delivery outcome. A failed write calls for inspecting the write and error handling. A confirmed durable write calls for checking preservation.
 
 ## Plan independent PRs
 
