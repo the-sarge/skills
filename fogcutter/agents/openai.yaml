@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fogcutter"
+  short_description: "Explore a Wayfinder map without changing live decisions"
+  default_prompt: "Use $fogcutter to explore this Wayfinder map autonomously and show what evidence would change your recommendation."
