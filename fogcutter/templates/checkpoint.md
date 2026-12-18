@@ -1,6 +1,6 @@
 # {Map title} · Original checkpoint
 
-Captured {UTC timestamp} from {canonical map locator and version or export}. Exploration home {path or branch}. Live tracker and mirror {locations or limits on access}.
+Captured {UTC timestamp} from {canonical map locator and version or export, including the live checkout and path for local maps}. Exploration home {stable location for all directions, including how to find any external action record}. Live tracker and mirror {locations or limits on access}.
 
 ## Starting state
 

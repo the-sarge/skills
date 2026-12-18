@@ -4,7 +4,7 @@
 
 ## Brief and observed changes
 
-{Requested focus and assumptions. Record live map and source differences since the last observation, the versions now in use and any verification gaps.}
+{Requested focus and assumptions. Record live map and source differences since the last observation, the versions now in use and any verification gaps. Identify differences from the inputs behind inherited answers.}
 
 ## Recommendation and evidence
 

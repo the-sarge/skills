@@ -26,9 +26,9 @@
 
 {Unclear areas within the destination. Keep specific questions in the working answers.}
 
-## Pending actions
+## External actions
 
-{Carry unresolved entries across iterations. Include the iteration, authorized scope, identifying details and where to verify the outcome. Link confirmed outcomes and preserve the record when changing direction. Omit if empty.}
+{Link the current record shared across directions. Flag unresolved outcomes, surviving effects and overlapping live tasks. Omit if none.}
 
 ## Resume or discard
 
