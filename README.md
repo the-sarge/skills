@@ -82,6 +82,8 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 ## Workflow skills
 
+[Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
+
 `planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-select-and-dispatch-reviewers) supplies the complete briefs to parallel read-only reviewers. It adds plan guidance for decisions and workflow instructions and includes Test Reliability independently when test evidence could be affected.
 
 After corrections, [Test Reliability](_shared/REVIEW-LOOP.md#incremental-test-reliability) can run alone on changes since its last review. This includes product changes that could invalidate untouched tests. The specialist runs alongside RAS verification when possible. Certification checks that relevant changes have been covered.
