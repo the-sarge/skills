@@ -21,7 +21,7 @@ Package a grilled architecture review so implementing agents never re-derive the
 
 Draft one implementation-plan doc per track in `docs/adr/` using [TEMPLATES.md](TEMPLATES.md). Each plan must contain:
 
-- Grilled decisions with reasoning and verified facts anchored to `file:line`.
+- Grilled decisions with reasoning and verified facts anchored to `file:line`. When an uncertain behavior could change the design or a dependency, [test the assumption](../_shared/DESIGN-COST.md#experiment-before-debating).
 - Reversed/rejected directions explicitly marked "do not do this," each with its reason and a revisit trigger or `none: rejected on merit`, per the shared [design-cost reference](../_shared/DESIGN-COST.md).
 - Non-goals and settled ADRs/guardrails not to re-litigate.
 - Track dependencies, behavioral-preservation gates, approach-level stop conditions, artifact classifications, representation contracts, evidence budgets, and any contract-closure matrix required by the risk triggers below.
@@ -40,6 +40,8 @@ Decompose each track before publishing it. A slice is one intended PR and one fr
 Audit existing or in-progress slices first, including unresolved findings and regressions. When design decisions change the work, re-cut the affected boundaries and edges on the evidence. Treat the old slice count as incidental. Give each original accepted scenario one explicit destination in the graph. Name the slice responsible for demonstrating it, including any cross-slice comparison, or cite the landed result that already satisfies it. Other slices may supply supporting checks.
 
 **Trace before sizing.** Which real caller can demonstrate the behavior by the end of this slice? Follow one request through access checks, adapters and state to the decision owner and back to the observable result. Anchor existing links at `file:line`. Identify missing reads, writes, fields or recovery paths and the slice that supplies each. Check materially different roles and supported platforms where the path diverges. For changing registries or allocations, verify the authoritative source and distinguish the required capabilities and limits from incidental counts or next available numbers.
+
+**Cross-layer durability bugs.** Consider preservation, durable representation, recovery behavior and reporting separately. [Plan an independent slice](../durability-bugs/SKILL.md#plan-independent-prs) for each that needs a fix. If a slice combines them, use the split comparison below to show which guarantee would break if they shipped separately.
 
 Every slice must satisfy all of these rules:
 

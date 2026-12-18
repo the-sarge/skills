@@ -25,7 +25,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | --- | --- |
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
-| `_shared/DESIGN-COST.md` | weighing design options by the ordering and consistency obligations they add before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
+| `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 
 These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
@@ -81,6 +81,8 @@ operation is not yet clear. The rest map to one RAS operation each:
 | `ras-admin` | init, config, and maintenance |
 
 ## Workflow skills
+
+[Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
 
 [Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
 
