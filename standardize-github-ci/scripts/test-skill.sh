@@ -2439,9 +2439,15 @@ for workflow in planit implement-architecture-slice loop-review loop-review-merg
     || fail "$workflow: must use the shared bounded review algorithm"
 done
 
-# Review evidence and focused checks cannot replace unfiltered Go certification.
-require_loop_rule 'When required pre-merge CI skips Go tests, [plan complete Go package suites](#go-package-coverage)'
+# A bounded change can use named tests. Broader risks still require unfiltered suites.
+require_loop_rule 'When required pre-merge CI skips Go tests, [plan Go package coverage](#go-package-coverage)'
 require_loop_rule 'Include every touched Go package and every affected consumer package'
+require_loop_rule 'An isolated read with known callers can be certified with named tests'
+require_loop_rule 'verify that each selected test ran'
+require_loop_rule 'Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts'
+require_loop_rule 'when impact is uncertain or named tests leave gaps'
+require_loop_rule 'Keep coverage for unrelated advances'
+reject_retired_wording -F -e 'plan complete Go package suites' -e 'A passing `-run` selection cannot certify a package'
 require_loop_rule 'run `go test -count=1 <packages...>` without test filters or `-race`'
 require_loop_rule 'Account for every reviewer-reported omission'
 require_loop_rule 'Before signing the receipt, [reconcile Go package coverage](#go-package-coverage)'
