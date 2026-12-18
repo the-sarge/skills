@@ -29,9 +29,9 @@ Evaluate each area against the target repository's real code, guards, and runtim
 
 ## Remediation hierarchy
 
-Choose the narrowest intervention that addresses a confirmed mechanism, test-design flaw, or stale testing-contract entry, in this order:
+Choose the narrowest intervention that addresses a confirmed mechanism, demonstrated test-design flaw or coverage gap, or stale testing-contract entry, in this order:
 
-1. **Eliminate bad assumptions locally** — Fix, strengthen, decouple, or remove the flawed test or fixture directly (witness the real event, hold the prerequisite, replace an internal mock with the real collaborator, separate identities, isolate state).
+1. **Eliminate bad assumptions or gaps locally** — Fix, strengthen, decouple, or remove the flawed test or fixture directly (witness the real event, hold the prerequisite, replace an internal mock with the real collaborator, separate identities, isolate state), or add a focused test at an uncovered high-risk seam.
 2. **Share repeated mechanics** — Extract or reuse a focused local helper only when multiple tests share the same fragile seam; confirm existing helpers and rules before adding new ones.
 3. **Use existing precise enforcement** — Prefer an existing static check, race detector, or exact assertion over prose reminders.
 4. **Use prose for judgment** — Document recurring or consequential fixture judgment in a repository-owned testing contract (or a brief comment next to the constraint) only when code and tooling cannot express it cleanly.
