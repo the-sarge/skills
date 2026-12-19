@@ -26,6 +26,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
+| `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, and single-pass polish discipline |
 
 These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
@@ -98,6 +99,8 @@ programs; `implement-architecture-slice` executes one of its child slices.
 `orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and the vendored `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
+
+`writing-prose` drafts, co-writes, rewrites, and reviews human-facing prose (READMEs, guides, RFCs, ADRs, specs, PR bodies, memos, emails, and essays) against `_shared/WRITING-STANDARD.md`, with opt-in co-write interviews, fresh-reader testing, and personal voice-sample matching for authored prose. `audit-docs` is explicitly user-invoked to sweep one repository's human-facing documentation for factual drift, Diátaxis mode-mixing, AI slop, redundancy, and cold-reader blind spots under read-only `audit`, `plan`, `apply`, and `verify` modes.
 
 ## Scripts
 
