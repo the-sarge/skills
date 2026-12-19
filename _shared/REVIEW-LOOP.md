@@ -327,7 +327,7 @@ Reconciling only observes; it never changes the PR or submits it. Preserve a wat
 - `queued` or `merged` at the exact certified head: run `mq wait <pr> --head <certified-sha>` to resume watching or verify closure.
 - `closed`: stop with no merge closure.
 - `head-changed` with a non-null `landed_sha`: the PR landed at a different head. Handle it as `13` (`merged-unverified`) with the mismatch evidence, and do not convert to draft.
-- `head-changed` with a null `landed_sha`: once the PR is confirmed open, the old submission is no longer outstanding. Return to [Merge path](#merge-path) with the new head as a changed candidate; its live mode governs any stop, draft conversion, review, and certification.
+- `head-changed` with a null `landed_sha`: once the PR is confirmed open, the old submission is no longer outstanding. Return to [Merge path](#merge-path) with the new head as a changed candidate and read the live mode. Unless that mode stops you, convert the PR to draft (`gh pr ready --undo`), complete the review and certification that mode requires, then mark it ready again.
 - `open-unqueued` (including after an interrupted `enqueue`, removal, or withdrawal), or ambiguous or unreadable state: **do not auto-resubmit** — report live GitHub state and escalate to the owner.
 
 ### Closure receipt
