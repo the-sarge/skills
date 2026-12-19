@@ -2499,6 +2499,9 @@ reject_retired_wording \
 # bounded end after the replacement review. `loop-review` is the only review-only loop.
 require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop.'
 # RAS outcome checks
+rg -Fxq '### RAS run outcomes' "$review_loop" || fail 'review loop: missing RAS outcome anchor'
+rg -Fq 'Check the overall review and individual agent results with `ras status <run-id> --json`' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: inspect agent results'
+rg -Fq 'any failed reviewers by name and reported error' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: disclose individual failures'
 require_loop_rule 'Dispatch the full configured review panel with its configured timeout.'
 require_loop_rule 'A completed RAS review with a complete synthesis establishes that RAS met its configured quorum.'
 require_loop_rule 'Disclose any individual reviewer failure and continue to independent finding disposition without retrying solely for that failure.'
