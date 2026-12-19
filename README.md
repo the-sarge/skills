@@ -176,7 +176,7 @@ task ci             # select affected suites for the PR diff
 bash _shared/scripts/test-mq.sh             # Linux
 ```
 
-The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. The full checks also run `bash scripts/test-preflight.sh` to verify role selection, prompt contents and input handling through an installed skill link.
+The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. The full checks also run `bash scripts/test-preflight.sh` to verify the reviewer panel, prompt contents and input handling through an installed skill link.
 
 Tool installation requires Perl for per-version file locking. It uses a writable `skills-ci-tools` directory under the first available location among `RUNNER_TEMP`, `XDG_CACHE_HOME` and `$HOME/.cache`. Keep this cache private to your user. The installer accepts a cached executable by SHA-256 or an external tool on `PATH` by version. Otherwise it downloads the pinned release and verifies both archive and binary checksums before publishing it.
 

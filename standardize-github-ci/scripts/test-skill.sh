@@ -2464,8 +2464,20 @@ require_loop_rule 'Use the installed [incremental Test Reliability procedure](..
 require_loop_rule 'Advance the last examined SHA only for a valid specialist report.'
 require_loop_rule 'run incremental Test Reliability alongside source verification at the exact pushed head'
 require_loop_rule 'continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from incremental Test Reliability'
-require_loop_rule 'Before certifying, confirm the review history covers the exact candidate through valid Test Reliability reports from preparation and every [correction batch](#incremental-test-reliability).'
-reject_retired_wording -F -e 'a justified omission' -e 'Select the specialist when' -e 'Test Reliability (conditional)'
+require_loop_rule 'Before certifying, confirm valid [Test Reliability](#incremental-test-reliability) reports cover the exact candidate, including every batch of corrections.'
+require_loop_rule 'run it now from the original preparation base, even with no corrections pending, and brief the whole range as the correction'
+require_loop_rule 'Treat any other certification-phase base update as a batch of corrections, even when it merged cleanly.'
+require_loop_rule 'A candidate whose tree matches the last examined one is already covered.'
+rg -Fq 'Every initial preparation dispatches Standards, Spec, Counterexample, Claims and Test Reliability.' "$repo_root/preflight-code-review/SKILL.md" \
+  || fail 'preflight-code-review/SKILL.md: initial preparation must dispatch all five reviewers'
+for rule in \
+  '**For each changed behaviour the contract owns, which test would fail if that behaviour broke?**' \
+  'If none would, report the gap.' \
+  'Limit findings to missing tests for behaviour the corrections change'; do
+  rg -Fq -- "$rule" "$repo_root/preflight-code-review/BRIEFS.md" || fail "preflight-code-review/BRIEFS.md: missing rule: $rule"
+done
+reject_retired_wording -F -e 'a justified omission' -e 'Select the specialist when' -e 'Test Reliability (conditional)' \
+  -e 'add **Test Reliability** whenever' -e 'Omit it only when test evidence cannot change'
 
 # Replacement review: one decision for the whole accepted fix set; polish by effect.
 require_loop_rule 'once, for the whole accepted fix set from the initial review'
