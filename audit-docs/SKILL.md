@@ -115,5 +115,5 @@ Inspect a repository read-only without making repairs against a known plan or pr
 ## Scope boundaries
 
 - Operate on one repository per invocation.
-- Route agent-instruction maintenance (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`) to `writing-for-agents`, test auditing to `standardize-testing`, CI workflow work to `standardize-github-ci`, and release work to `standardize-publication`.
+- Route agent-instruction maintenance (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`) to `writing-for-agents`, test auditing to `audit-tests`, CI workflow work to `standardize-github-ci`, and release work to `standardize-publication`.
 - Keep recommendations minimal and repository-owned: do not impose a mandatory documentation template, invent speculative docs, add a prose-lint CI gate, or modify frozen historical records.
