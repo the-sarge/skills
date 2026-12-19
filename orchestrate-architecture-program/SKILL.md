@@ -61,7 +61,7 @@ Use existing runtime capacity and accepted slice/review budgets. Preserve the co
 
 ## 3. Supervise and reconcile
 
-Stay active while owned workers run. Use the harness's result/wait controls and resume workers with precise remaining work. When only hosted checks or queue observation remain, use the applicable authorized CI watcher policy with at most one active watcher per PR head per [Queue mode](../_shared/REVIEW-LOOP.md#queue-mode); workers and coordinator must never duplicate watchers. Diagnose failures under the execution skill before reruns or retries.
+Stay active while owned workers run. Use the harness's result/wait controls and resume workers with precise remaining work. When only hosted checks or queue observation remain, use one active watcher per PR head per [Background watchers](../_shared/REVIEW-LOOP.md#background-watchers); workers and coordinator must never duplicate watchers. Diagnose failures under the execution skill before reruns or retries.
 
 Workers own their slice through review, validation, merge, journal and child issue closure. The coordinator owns shared parent/tracker updates, successor readiness and scheduling. Re-read live evidence before writing, preserve concurrent updates and reconcile only affected successors. Apply the [fresh dispatch check](../implement-architecture-slice/SKILL.md#fresh-dispatch-check) before each promotion. If two slices unblock the same child, verify both closures whichever lands first.
 
