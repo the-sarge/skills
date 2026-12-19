@@ -2357,7 +2357,7 @@ rg -Fq 'skipped' "$policy" || fail 'ci-policy.md: must state the skipped-check m
 rg -Fq 'post-ready' "$migration" || fail 'migration.md: must describe the post-ready run'
 # A workflow run's `event` is the trigger name; the activity type lives in the
 # payload, so no document may tell an agent to match on `event: ready_for_review`.
-for doc in "$policy" "$migration" "$skill_md" "$repo_root/_shared/REVIEW-LOOP.md"; do
+for doc in "$policy" "$migration" "$skill_md" "$repo_root/_shared/REVIEW-LOOP.md" "$repo_root/_shared/MERGE-PATH.md"; do
   if rg -Fq 'event: ready_for_review' "$doc"; then
     fail "$doc: a workflow run reports event: pull_request, never event: ready_for_review"
   fi
@@ -2377,7 +2377,7 @@ rg -Fq 'references/ci-policy.md#agent-convention' "$skill_md" || fail 'SKILL.md:
 if rg -Fq 'mq enqueue' "$skill_md"; then
   fail 'SKILL.md: queue-mode path lives in ci-policy.md Agent convention, not restated here'
 fi
-rg -Fq 'The shared [review loop](../../_shared/REVIEW-LOOP.md#merge-path) is the canonical source for merge execution in every mode' "$policy" || fail 'ci-policy.md: agent convention must delegate to _shared/REVIEW-LOOP.md#merge-path'
+rg -Fq 'The shared [review loop](../../_shared/MERGE-PATH.md#merge-path) is the canonical source for merge execution in every mode' "$policy" || fail 'ci-policy.md: agent convention must delegate to _shared/MERGE-PATH.md#merge-path'
 rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$skill_md" || fail 'SKILL.md: must name runnable mq path'
 rg -Fq '<skill-base-dir>/../_shared/scripts/mq' "$policy" || fail 'ci-policy.md: must name runnable mq path'
 rg -Fq '## 9. Enabling or disabling GitHub'\''s native merge queue' "$migration" || fail 'migration.md: must document §9 enable/rollback'
@@ -2387,11 +2387,15 @@ rg -Fq 'For repositories already running in **queue mode** (an active `merge_que
 rg -Fq 'in an **already-active queue**, do not land an executable `scripts/main-ci-health.sh` without `ci-health`' "$migration" || fail 'migration.md: must resolve first-time health bootstrap for already-active queues via §9 rollback'
 
 # --- shared review-loop protocol: one protocol, replacement decision, base updates
-# Each phrase is an operative rule of _shared/REVIEW-LOOP.md, so removing or
+# Each phrase is an operative rule of the file that owns it, so removing or
 # reversing the rule fails here, not only deleting its heading.
 review_loop="$repo_root/_shared/REVIEW-LOOP.md"
 require_loop_rule() {
   rg -Fq -- "$1" "$review_loop" || fail "_shared/REVIEW-LOOP.md: missing operative rule: $1"
+}
+merge_path="$repo_root/_shared/MERGE-PATH.md"
+require_merge_rule() {
+  rg -Fq -- "$1" "$merge_path" || fail "_shared/MERGE-PATH.md: missing operative rule: $1"
 }
 # Fails on any live skill text still carrying retired review-loop wording, and on
 # a failed search (rg exit 2), which must never read as "no matches".
@@ -2422,7 +2426,7 @@ reject_retired_wording \
 # Full loops enter preparation once through the shared algorithm. A slice may
 # point back to the preparation rules when resuming a scoped re-audit.
 preparation_command='Complete one preparation pass with the installed [`preflight-code-review`](../preflight-code-review/SKILL.md) skill'
-preparation_sites="$(rg -F --count-matches --with-filename -- "$preparation_command" "$review_loop" "$repo_root"/*/SKILL.md)" \
+preparation_sites="$(rg -F --count-matches --with-filename -- "$preparation_command" "$review_loop" "$merge_path" "$repo_root"/*/SKILL.md)" \
   || fail 'cannot find the shared preparation command'
 [[ "$preparation_sites" == "$review_loop:1" ]] || fail "expected one preparation command in the shared protocol, found $preparation_sites"
 require_loop_rule 'An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.'
@@ -2446,13 +2450,13 @@ require_loop_rule 'An isolated read with known callers can be certified with nam
 require_loop_rule 'Run with `-count=1` and verify that each selected test ran'
 require_loop_rule 'Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts'
 require_loop_rule 'when impact is uncertain or named tests leave gaps'
-require_loop_rule 'Keep coverage for unrelated advances'
+require_merge_rule 'Keep coverage for unrelated advances'
 reject_retired_wording -F -e 'plan complete Go package suites' -e 'A passing `-run` selection cannot certify a package'
 require_loop_rule 'run `go test -count=1 <packages...>` without test filters or `-race`'
 require_loop_rule 'Account for every reviewer-reported omission'
-require_loop_rule 'Before signing the receipt, [reconcile Go package coverage](#go-package-coverage)'
-require_loop_rule 'reassess [Go package coverage](#go-package-coverage) against the prospective merge tree'
-require_loop_rule 'including new callers or tests in previously covered packages'
+require_merge_rule 'Before signing the receipt, [reconcile Go package coverage](REVIEW-LOOP.md#go-package-coverage)'
+require_merge_rule 'reassess [Go package coverage](REVIEW-LOOP.md#go-package-coverage) against the prospective merge tree'
+require_merge_rule 'including new callers or tests in previously covered packages'
 
 # The specialist can follow corrections while full preparation stays single-pass.
 require_loop_rule '[run Test Reliability on them](#repeat-test-reliability)'
@@ -2461,11 +2465,11 @@ require_loop_rule 'A valid report covers only the base and candidate it names. O
 require_loop_rule 'The one exception is a base update whose review evidence carries forward'
 require_loop_rule 'If no report covers the whole current PR diff, one is due even when no corrections are pending.'
 require_loop_rule 'Use the current committed candidate and its merge base with the fetched target branch'
-require_loop_rule 'For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward.'
+require_merge_rule 'For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward.'
 require_loop_rule 'Use the installed [repeat Test Reliability procedure](../preflight-code-review/SKILL.md#repeat-test-reliability)'
 require_loop_rule 'run repeat Test Reliability alongside source verification at the exact pushed head'
 require_loop_rule 'continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability'
-require_loop_rule 'Before certifying, confirm a valid [Test Reliability](#repeat-test-reliability) report covers the exact candidate, directly or through a base update that carries review evidence forward.'
+require_merge_rule 'Before certifying, confirm a valid [Test Reliability](REVIEW-LOOP.md#repeat-test-reliability) report covers the exact candidate, directly or through a base update that carries review evidence forward.'
 rg -Fq 'Every initial preparation dispatches Standards, Spec, Counterexample, Claims and Test Reliability.' "$repo_root/preflight-code-review/SKILL.md" \
   || fail 'preflight-code-review/SKILL.md: initial preparation must dispatch all five reviewers'
 for rule in \
@@ -2492,28 +2496,28 @@ reject_retired_wording \
   -e 'permitted by the baseline'
 
 # Base updates: one ordered review decision; the updated head is always certified.
-require_loop_rule '### When the default branch advances'
-require_loop_rule '1. If the update needed conflict resolution or edits to the PR, run one review of the updated head unless the only edits resolved [administrative documentation conflicts](#administrative-documentation-conflicts).'
-require_loop_rule 'For a qualifying resolution, continue to rule 2.'
-require_loop_rule '### Administrative documentation conflicts'
-require_loop_rule 'Resolutions that change behavior, requirements, acceptance criteria, instructions, tests, executable inputs or validation obligations never qualify.'
-require_loop_rule 'If the resolution is mixed or uncertain, use ordinary review and certification.'
-require_loop_rule 'Use focused certification only if rule 3 carries review forward'
+require_merge_rule '## When the default branch advances'
+require_merge_rule '1. If the update needed conflict resolution or edits to the PR, run one review of the updated head unless the only edits resolved [administrative documentation conflicts](#administrative-documentation-conflicts).'
+require_merge_rule 'For a qualifying resolution, continue to rule 2.'
+require_merge_rule '## Administrative documentation conflicts'
+require_merge_rule 'Resolutions that change behavior, requirements, acceptance criteria, instructions, tests, executable inputs or validation obligations never qualify.'
+require_merge_rule 'If the resolution is mixed or uncertain, use ordinary review and certification.'
+require_merge_rule 'Use focused certification only if rule 3 carries review forward'
 require_loop_rule 'run planned package-wide and repository-wide suites and stress gates on the final candidate.'
-require_loop_rule 'follow the focused certification rules for qualifying [administrative documentation conflicts](#administrative-documentation-conflicts), including when to reuse results from a previous head.'
-require_loop_rule 'Only when rule 3 preserves review after resolving [administrative documentation conflicts](#administrative-documentation-conflicts)'
-require_loop_rule 'Run the documentation checks on the new head'
-require_loop_rule 'Reuse only completed, passing results for the same obligation and configuration whose inputs and coverage are demonstrably unchanged from the actual tested revision.'
-require_loop_rule 'Run every affected, missing, failed, interrupted or uncertain check and any check explicitly required on the new head.'
-require_loop_rule 'Record a new receipt for the exact updated head and base'
-require_loop_rule 'Never carry forward hosted checks.'
-require_loop_rule '2. Otherwise, if the new base changes an interface or contract the PR relies on,'
-require_loop_rule 'fix accepted `fix-now` findings and verify them at the exact pushed head unless every one is docs-only polish, run no further review'
-require_loop_rule "A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first"
-require_loop_rule 'If, after rule 3 carried the evidence forward,'
-require_loop_rule '3. Otherwise, run no review. The review and verification evidence carries forward.'
-require_loop_rule 'certify the updated head locally and require a successful post-ready `ci` run on it'
-require_loop_rule 'Record every base update in the PR'
+require_loop_rule 'follow the focused certification rules for qualifying [administrative documentation conflicts](MERGE-PATH.md#administrative-documentation-conflicts), including when to reuse results from a previous head.'
+require_merge_rule 'Only when rule 3 preserves review after resolving [administrative documentation conflicts](#administrative-documentation-conflicts)'
+require_merge_rule 'Run the documentation checks on the new head'
+require_merge_rule 'Reuse only completed, passing results for the same obligation and configuration whose inputs and coverage are demonstrably unchanged from the actual tested revision.'
+require_merge_rule 'Run every affected, missing, failed, interrupted or uncertain check and any check explicitly required on the new head.'
+require_merge_rule 'Record a new receipt for the exact updated head and base'
+require_merge_rule 'Never carry forward hosted checks.'
+require_merge_rule '2. Otherwise, if the new base changes an interface or contract the PR relies on,'
+require_merge_rule 'fix accepted `fix-now` findings and verify them at the exact pushed head unless every one is docs-only polish, run no further review'
+require_merge_rule "A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first"
+require_merge_rule 'If, after rule 3 carried the evidence forward,'
+require_merge_rule '3. Otherwise, run no review. The review and verification evidence carries forward.'
+require_merge_rule 'certify the updated head locally and require a successful post-ready `ci` run on it'
+require_merge_rule 'Record every base update in the PR'
 reject_retired_wording \
   -e 'repeat every review, certification' -e 'repeat review, local certification' \
   -e 'repeat every gate required by the repository protocol'
@@ -2679,31 +2683,31 @@ $out"
 
 
 require_loop_rule 'any declared post-merge CI health query, verified base ref, and automated-incident OmniFocus exclusion'
-require_loop_rule 'checking any declared [post-merge CI health](#post-merge-ci-health-opt-in) as that path requires'
-require_loop_rule 'honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in)'
-require_loop_rule 'Immediately before merging, perform the final dispatch check: re-read live `headRefOid`, `baseRefName`, and `mq mode --base <target>`.'
-require_loop_rule 'only when head, target, and `direct` mode remain unchanged, merge with `gh pr merge --squash --match-head-commit <head>`.'
-require_loop_rule '### Post-merge CI health (opt-in)'
-require_loop_rule 'this contract applies consistently across direct-mode pre-merge, queue admission, and terminal `ci-health` verification'
-require_loop_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
-require_loop_rule 'agents are strictly prohibited from creating recovery authorization comments (`<!-- mq-health-recovery:v1 ... -->`) without Josh'\''s specific authorization for that exact recovery'
-require_loop_rule '<!-- mq-health-recovery:v1 pr=<N> head=<40-hex> incident=<N> run=<id> -->'
-require_loop_rule 'lastEditedAt == null'
-require_loop_rule '**Health invocation interface (all four contexts):**'
-require_loop_rule 'discover any repository-declared verified base ref from repository documentation or documented health query output, and resolve its revision when available; never invent a fallback ref'
-require_loop_rule 'omit those automated incident issues from OmniFocus mirroring (both orchestrated and standalone); ordinary follow-up issues created from them retain normal OmniFocus updates.'
+require_loop_rule 'checking any declared [post-merge CI health](MERGE-PATH.md#post-merge-ci-health-opt-in) as that path requires'
+require_loop_rule 'honoring any declared [automated-incident OmniFocus exclusion](MERGE-PATH.md#post-merge-ci-health-opt-in)'
+require_merge_rule 'Immediately before merging, perform the final dispatch check: re-read live `headRefOid`, `baseRefName`, and `mq mode --base <target>`.'
+require_merge_rule 'only when head, target, and `direct` mode remain unchanged, merge with `gh pr merge --squash --match-head-commit <head>`.'
+require_merge_rule '## Post-merge CI health (opt-in)'
+require_merge_rule 'this contract applies consistently across direct-mode pre-merge, queue admission, and terminal `ci-health` verification'
+require_merge_rule '`green` and `pending` allow unrelated work to proceed. `red` and `unknown` hold unrelated merges and new unrelated queue admissions'
+require_merge_rule 'agents are strictly prohibited from creating recovery authorization comments (`<!-- mq-health-recovery:v1 ... -->`) without Josh'\''s specific authorization for that exact recovery'
+require_merge_rule '<!-- mq-health-recovery:v1 pr=<N> head=<40-hex> incident=<N> run=<id> -->'
+require_merge_rule 'lastEditedAt == null'
+require_merge_rule '**Health invocation interface (all four contexts):**'
+require_merge_rule 'discover any repository-declared verified base ref from repository documentation or documented health query output, and resolve its revision when available; never invent a fallback ref'
+require_merge_rule 'omit those automated incident issues from OmniFocus mirroring (both orchestrated and standalone); ordinary follow-up issues created from them retain normal OmniFocus updates.'
 rg -Fq 'They may use `schedule`, `push: tags`, `workflow_dispatch`, or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`.' "$policy" \
   || fail 'ci-policy.md: must permit default-branch push strictly for repository-declared post-merge validation'
 rg -Fq 'the audit reports `WF-PUSH-BRANCH`' "$policy" \
   || fail 'ci-policy.md: must document WF-PUSH-BRANCH and its manual verification boundaries'
-rg -Fq 'check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in); `gh pr merge --squash --match-head-commit <head>`' "$policy" \
+rg -Fq 'check any declared [post-merge CI health](../../_shared/MERGE-PATH.md#post-merge-ci-health-opt-in); `gh pr merge --squash --match-head-commit <head>`' "$policy" \
   || fail 'ci-policy.md: authoritative direct path must check declared post-merge CI health before gh pr merge'
 rg -Fq 'or — strictly for repository-declared post-merge validation on the default branch — `push: branches: [<default-branch>]`' "$migration" \
   || fail 'migration.md: must permit default-branch push strictly for repository-declared post-merge validation'
-rg -Fq 'When `mq mode` reads `direct`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`.' "$migration" \
+rg -Fq 'When `mq mode` reads `direct`: check any declared [post-merge CI health](../../_shared/MERGE-PATH.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`.' "$migration" \
   || fail 'migration.md: direct merge step must check declared post-merge CI health before gh pr merge'
-rg -Fq 'When it reads `queue`, follow [Queue mode](../../_shared/REVIEW-LOOP.md#queue-mode)' "$migration" \
-  || fail 'migration.md: queue merge step must point to _shared/REVIEW-LOOP.md#queue-mode'
+rg -Fq 'When it reads `queue`, follow [Queue mode](../../_shared/MERGE-PATH.md#queue-mode)' "$migration" \
+  || fail 'migration.md: queue merge step must point to _shared/MERGE-PATH.md#queue-mode'
 slice_skill="$repo_root/implement-architecture-slice/SKILL.md"
 rg -Fq 'explicitly selects a discovered verified base revision during a `red` or `unknown` post-merge CI health hold' "$slice_skill" \
   || fail 'implement-architecture-slice/SKILL.md: must honor explicitly selected verified base revision for eligible fresh work during a hold'
@@ -2711,7 +2715,7 @@ rg -Fq 'default-branch push for repository-declared post-merge validation' "$rep
   || fail 'audit-ci.sh: WF-PR-TRIGGER remediation must mention default-branch push for repository-declared post-merge validation'
 orchestrate_skill="$repo_root/orchestrate-architecture-program/SKILL.md"
 orchestrate_workers="$repo_root/orchestrate-architecture-program/WORKERS.md"
-rg -Fq '[post-merge CI health](../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in)' "$orchestrate_skill" \
+rg -Fq '[post-merge CI health](../_shared/MERGE-PATH.md#post-merge-ci-health-opt-in)' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: must link post-merge CI health'
 rg -Fq 'and in direct mode serialize merge turns' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: merge-turn serialization must be scoped to direct mode'
@@ -2731,24 +2735,36 @@ rg -Fq 'any declared automated-incident OmniFocus exclusion' "$orchestrate_worke
   || fail 'orchestrate-architecture-program/WORKERS.md: assignment must propagate narrow OmniFocus exclusion'
 
 # --- two-path review loop and caller contract (simplified GitHub-authoritative protocol)
-for heading in '## Validation timing' '### Validation ownership' '### Merge path' '### Direct mode' '### Queue mode' '### Closure receipt'; do
+for heading in '## Validation timing' '### Validation ownership'; do
   require_loop_rule "$heading"
 done
-require_loop_rule 'GitHub is the sole authoritative repository-wide merge coordinator and state store'
-require_loop_rule 'never automatically resubmit'
-require_loop_rule 'Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments.'
-require_loop_rule 'If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands'
+for heading in '## Merge path' '## Direct mode' '## Queue mode' '## Closure receipt'; do
+  require_merge_rule "$heading"
+done
+# Instructions outside this repository still link to REVIEW-LOOP.md#merge-path.
+require_loop_rule '## Merge path'
+require_loop_rule '[MERGE-PATH.md](MERGE-PATH.md#merge-path)'
+# Review-only runs open MERGE-PATH.md on these conditions alone, so the rules for
+# updating the branch before preparation stay in the review file.
+require_loop_rule 'Read that file when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding.'
+require_loop_rule 'If the candidate lacks the fetched target tip, update the branch'
+require_loop_rule "Record the update in the PR's review history"
+require_loop_rule '**Target GitHub explicitly:** pass `--repo <owner>/<repo>`'
+require_merge_rule 'GitHub is the sole authoritative repository-wide merge coordinator and state store'
+require_merge_rule 'never automatically resubmit'
+require_merge_rule 'Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments.'
+require_merge_rule 'If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands'
 require_loop_rule 'use `Refs #N` rather than auto-closing keywords in `queue` mode'
-require_loop_rule 'Retargeting a PR invalidates prior hosted CI evidence in every mode'
-require_loop_rule 'compare/<landed>...<target>` is `identical` or `ahead`'
-require_loop_rule 'cannot retroactively rescue a failed or missing attempt 1'
+require_merge_rule 'Retargeting a PR invalidates prior hosted CI evidence in every mode'
+require_merge_rule 'compare/<landed>...<target>` is `identical` or `ahead`'
+require_merge_rule 'cannot retroactively rescue a failed or missing attempt 1'
 for caller in "$repo_root/planit/SKILL.md" "$slice_skill" "$repo_root/loop-review-merge/SKILL.md"; do
-  rg -Fq '../_shared/REVIEW-LOOP.md#merge-path' "$caller" \
-    || fail "$caller: must link _shared/REVIEW-LOOP.md#merge-path"
-  rg -Fq '../_shared/REVIEW-LOOP.md#closure-receipt' "$caller" \
-    || fail "$caller: must link _shared/REVIEW-LOOP.md#closure-receipt"
+  rg -Fq '../_shared/MERGE-PATH.md#merge-path' "$caller" \
+    || fail "$caller: must link _shared/MERGE-PATH.md#merge-path"
+  rg -Fq '../_shared/MERGE-PATH.md#closure-receipt' "$caller" \
+    || fail "$caller: must link _shared/MERGE-PATH.md#closure-receipt"
   if rg -Fq 'gh pr merge' "$caller"; then
-    fail "$caller: must delegate merge commands to _shared/REVIEW-LOOP.md#merge-path instead of restating gh pr merge"
+    fail "$caller: must delegate merge commands to _shared/MERGE-PATH.md#merge-path instead of restating gh pr merge"
   fi
 done
 rg -Fq '../_shared/REVIEW-LOOP.md#validation-timing' "$repo_root/planit/SKILL.md" \
@@ -2757,22 +2773,22 @@ rg -Fq '../_shared/REVIEW-LOOP.md#validation-timing' "$slice_skill" \
   || fail 'implement-architecture-slice/SKILL.md: must preserve validation-timing link'
 rg -Fq 'a committed frontier prediction that lands before verification is provisional only' "$slice_skill" \
   || fail 'implement-architecture-slice/SKILL.md: must mark unverified committed frontier predictions as provisional'
-rg -Fq 'Handle `indeterminate` (exit `20`) per the shared [Queue mode](../_shared/REVIEW-LOOP.md#queue-mode) recovery rules' "$slice_skill" \
+rg -Fq 'Handle `indeterminate` (exit `20`) per the shared [Queue mode](../_shared/MERGE-PATH.md#queue-mode) recovery rules' "$slice_skill" \
   || fail 'implement-architecture-slice/SKILL.md: must preserve exit-20 recovery delegation to Queue mode'
 rg -Fq 'On `merged-unverified` (exit `13`), report any provisional committed frontier prediction that landed in the product commit, keep the child issue open, and freeze live labels, tracker, journal, OmniFocus, and successor dispatch' "$slice_skill" \
   || fail 'implement-architecture-slice/SKILL.md: must freeze live mirrors and keep child open on merged-unverified'
-rg -Fq 'Handle `indeterminate` (exit `20`) per the shared [Queue mode](../_shared/REVIEW-LOOP.md#queue-mode) recovery rules' "$repo_root/loop-review-merge/SKILL.md" \
+rg -Fq 'Handle `indeterminate` (exit `20`) per the shared [Queue mode](../_shared/MERGE-PATH.md#queue-mode) recovery rules' "$repo_root/loop-review-merge/SKILL.md" \
   || fail 'loop-review-merge/SKILL.md: must preserve exit-20 recovery delegation to Queue mode'
 rg -Fq "the review loop's merge path for the repository's mode" "$repo_root/architecture-handoff/SKILL.md" \
   || fail 'architecture-handoff/SKILL.md: Operating Discipline must name the mode-aware merge path'
-rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_skill" \
-  || fail 'orchestrate-architecture-program/SKILL.md: must link _shared/REVIEW-LOOP.md#queue-mode'
+rg -Fq '../_shared/MERGE-PATH.md#queue-mode' "$orchestrate_skill" \
+  || fail 'orchestrate-architecture-program/SKILL.md: must link _shared/MERGE-PATH.md#queue-mode'
 rg -Fq 'mq status <pr> --head <certified-sha>' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: resume must inspect live GitHub state via mq status'
 rg -Fq 'keeping local worktree paths, raw runtime identities, and attachment/restoration details in private coordinator records' "$orchestrate_skill" \
   || fail 'orchestrate-architecture-program/SKILL.md: coordination mapping must keep local paths and raw runtime identities private'
-rg -Fq '../_shared/REVIEW-LOOP.md#queue-mode' "$orchestrate_workers" \
-  || fail 'orchestrate-architecture-program/WORKERS.md: must link _shared/REVIEW-LOOP.md#queue-mode'
+rg -Fq '../_shared/MERGE-PATH.md#queue-mode' "$orchestrate_workers" \
+  || fail 'orchestrate-architecture-program/WORKERS.md: must link _shared/MERGE-PATH.md#queue-mode'
 rg -Fq 'keeping local worktree paths, raw runtime identities, and attachment/cleanup restoration details strictly in private coordinator records' "$orchestrate_workers" \
   || fail 'orchestrate-architecture-program/WORKERS.md: worktree cleanup mapping must keep local paths and restoration details private'
 rg -Fq 'In direct mode, obtain the coordinator'\''s serialized merge turn' "$repo_root/orchestrate-architecture-program/FOLLOW-UPS.md" \

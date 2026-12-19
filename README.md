@@ -24,6 +24,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | Document | Owns |
 | --- | --- |
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
+| `_shared/MERGE-PATH.md` | the review loop's second half: exact-head certification, hosted CI, direct and queue merges, base updates, post-merge CI health and closure receipts |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 | `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, single-pass polish discipline, and fresh-reader testing |
@@ -191,7 +192,7 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 | Changed inputs | Selected work |
 |---|---|
 | Files under `docs/` and root LICENSE, LICENSE.md or LICENSE.txt alone, when no row below names the file | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
-| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional inputs from the first row. Overlapping preflight, vendor, queue or CI skill changes still run there. |
+| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, `_shared/MERGE-PATH.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional inputs from the first row. Overlapping preflight, vendor, queue or CI skill changes still run there. |
 | `preflight-code-review/SKILL.md` or `_shared/REVIEW-LOOP.md` | Also run prompt assembly tests on both platforms. Preflight references, the assembler and its tests take the complete route. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |

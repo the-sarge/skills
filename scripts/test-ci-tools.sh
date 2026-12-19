@@ -362,6 +362,10 @@ sample="$(commit_fixture)"
 routes ci 'test-install-skills test-preflight test-skill test-validation audit-ci'
 routes ci-macos 'test-install-skills test-preflight test-skill test-validation audit-ci'
 base=$sample
+change _shared/MERGE-PATH.md
+routes ci 'test-install-skills test-skill audit-ci'
+routes ci-macos 'test-install-skills test-skill audit-ci'
+base=$sample
 change preflight-code-review/SKILL.md
 routes ci-macos 'test-install-skills test-preflight test-skill audit-ci'
 base=$sample

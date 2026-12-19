@@ -15,7 +15,7 @@ case "$1" in
     result="$(scripts/ci-classify.sh --affected \
       'docs=docs/* LICENSE LICENSE.md LICENSE.txt' \
       'portable=README.md */SKILL.md */agents/openai.yaml' \
-      'instructions=_shared/REVIEW-LOOP.md orchestrate-architecture-program/WORKERS.md orchestrate-architecture-program/FOLLOW-UPS.md' \
+      'instructions=_shared/REVIEW-LOOP.md _shared/MERGE-PATH.md orchestrate-architecture-program/WORKERS.md orchestrate-architecture-program/FOLLOW-UPS.md' \
       'preflight=preflight-code-review/SKILL.md _shared/REVIEW-LOOP.md' \
       'skill=standardize-github-ci/* docs/superpowers/specs/2026-08-18-simplify-ci-standard-design.md' \
       'queue=_shared/scripts/mq _shared/scripts/test-mq.sh _shared/scripts/testdata/mq/*' \

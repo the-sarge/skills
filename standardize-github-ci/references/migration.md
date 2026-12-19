@@ -84,7 +84,7 @@ Record head SHAs, run ids, and check names for each observation in the PR descri
 
 ## 8. Merge
 
-Follow the shared review loop's [Merge path](../../_shared/REVIEW-LOOP.md#merge-path). When `mq mode` reads `direct`: check any declared [post-merge CI health](../../_shared/REVIEW-LOOP.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`. When it reads `queue`, follow [Queue mode](../../_shared/REVIEW-LOOP.md#queue-mode) (see also [ci-policy.md Agent convention](ci-policy.md#agent-convention)); on a `hold:` line or error, merge nothing and report to the owner. Then run the repository's usual post-merge steps (journal, tracking) once you hold a verified [closure receipt](../../_shared/REVIEW-LOOP.md#closure-receipt).
+Follow the shared review loop's [Merge path](../../_shared/MERGE-PATH.md#merge-path). When `mq mode` reads `direct`: check any declared [post-merge CI health](../../_shared/MERGE-PATH.md#post-merge-ci-health-opt-in), then `gh pr merge --squash --match-head-commit <live-head-sha>`. When it reads `queue`, follow [Queue mode](../../_shared/MERGE-PATH.md#queue-mode) (see also [ci-policy.md Agent convention](ci-policy.md#agent-convention)); on a `hold:` line or error, merge nothing and report to the owner. Then run the repository's usual post-merge steps (journal, tracking) once you hold a verified [closure receipt](../../_shared/MERGE-PATH.md#closure-receipt).
 
 ## 9. Enabling or disabling GitHub's native merge queue
 
