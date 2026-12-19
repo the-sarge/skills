@@ -2501,10 +2501,10 @@ require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKI
 require_loop_rule 'A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it.'
 require_loop_rule 'verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review.'
 require_loop_rule 'The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.'
-# Tracked files only, including docs/agents and hidden folders. Dated plans, the old
+# Tracked files only, including docs/agents, docs/adr and hidden folders. Superpowers plans, the old
 # journal and inactive releases may keep the retired name.
 retired_status=0
-retired_refs="$(git -C "$repo_root" grep -nF -e 'ras-review-loop' -- . ':(exclude)docs/superpowers' ':(exclude)docs/adr' \
+retired_refs="$(git -C "$repo_root" grep -nF -e 'ras-review-loop' -- . ':(exclude)docs/superpowers' \
   ':(exclude)docs/DEV-JOURNAL.md' ':(exclude)_releases' ':(exclude)standardize-github-ci/scripts/test-skill.sh')" || retired_status=$?
 case "$retired_status" in
   0) fail "live files still name the retired ras-review-loop skill:
