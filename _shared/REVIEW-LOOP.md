@@ -251,13 +251,13 @@ Hosted CI remains authoritative for clean-runner, operating-system, architecture
 
 ### Merge path
 
-Every caller uses this single mode-dispatch contract; resolve the shared helper relative to the installed skill root as `<skill-base-dir>/../_shared/scripts/mq` (written `mq` below; requires only `gh`, `jq`, and `git`). Run `mq mode --base <target>` (omit `--base` when targeting the repository's default branch) before local certification, before marking the PR ready, and in direct mode again as the final check immediately before `gh pr merge`, always applying the mode read last. If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands and switch to [Queue mode](#queue-mode).
+Every caller uses this single mode-dispatch contract; resolve the shared helper relative to the installed skill root as `<skill-base-dir>/../_shared/scripts/mq` (written `mq` below; requires only `gh`, `jq`, and `git`).
 
-**Outstanding submission first:** If this PR may already be in the queue or have been submitted to it, and you hold no definitive outcome for that submission, follow [Interrupted queue operations](#interrupted-queue-operations) before dispatching on mode, whatever the live mode reads.
+**Target explicitly:** Every `mq`, `gh pr`, and `gh run` command in the merge path, through [Closure receipt](#closure-receipt), must act on the PR's own repository, starting with the first `mq mode`. Name the PR in each PR-specific command, and outside the PR's checkout also pass `--repo <owner>/<repo>`. Examples below may omit both. Without `--repo`, commands read the current checkout's repository, and `gh pr` commands given `--repo` fail without a PR number.
 
-**Repository targeting:** When the working directory is outside the PR's repository, pass `--repo <owner>/<repo>` to every `mq` and `gh pr`/`gh run` command from here through [Closure receipt](#closure-receipt), including those shown without it. Otherwise they read the checkout's own repository.
+**Reconcile an outstanding submission first:** A submission is outstanding when the PR was, or may have been, submitted to the queue and its final outcome has not been observed. Admission is not a final outcome. Before dispatching on mode, and whatever the live mode reads, follow [Outstanding queue submissions](#outstanding-queue-submissions).
 
-Then dispatch on the mode:
+Run `mq mode --base <target>` (omit `--base` when targeting the repository's default branch) before local certification, before marking the PR ready, and in direct mode again as the final check immediately before `gh pr merge`, always applying the mode read last. If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands and switch to [Queue mode](#queue-mode).
 
 - `direct` (exit `0`) → follow [Direct mode](#direct-mode).
 - `queue` (exit `0`) → follow [Queue mode](#queue-mode), strictly when `<target>` is the repository's default branch (`mq mode` reports `hold:` for `merge_queue` on a non-default target).
@@ -270,7 +270,7 @@ When a ready PR waits only on hosted checks or the merge queue, start a backgrou
 
 - Keep at most one active watcher per PR head, across workers and coordinator.
 - Let the watcher's completion wake you, in place of sleep loops, repeated manual `gh` reads, harness monitor tools (such as Monitor), scheduled wakeups (such as ScheduleWakeup), or cron.
-- Where the harness lets you set a background command's lifetime, cover the helper's polling window, or use the longest supported lifetime. `mq enqueue` polls for up to 180 minutes; `mq wait` has no overall limit, so a lifetime that ends first is an [interrupted queue operation](#interrupted-queue-operations). Leave RAS timeouts unchanged.
+- Where the harness lets you set a background command's lifetime, cover the helper's polling window, or use the longest supported lifetime. `mq enqueue` polls for up to 180 minutes; `mq wait` has no overall limit, so a lifetime that ends first leaves an [outstanding queue submission](#outstanding-queue-submissions). Leave RAS timeouts unchanged.
 - Preserve the completion notification, and preserve or print the exit status. `mq` is quiet while polling and reports its result on stdout and stderr, so leave both unredirected.
 
 ### Direct mode
@@ -283,9 +283,9 @@ Applies when `mq mode` reads `direct`. Mark the PR ready (`gh pr ready`) only wh
 gh pr checks <pr> --repo <owner>/<repo> --watch --interval 120 > /dev/null 2>&1; echo "checks watcher finished, exit $?"
 ```
 
-The watcher's exit is a wake-up, not evidence. On each exit, re-read the live head and target, then `mq mode --base <target>`, and redispatch if the mode is no longer `direct`. Still in `direct` mode, read the check state once for the exact live head:
+The watcher's exit is a wake-up, not evidence. On each exit, re-read the PR's live state, draft status, head, and target, then `mq mode --base <target>`, and redispatch if the mode is no longer `direct`. Still in `direct` mode, read the check state once for the exact live head:
 
-- Required checks pending or not yet observed: start a replacement watcher. Draft-phase skipped checks can end a watch before the post-ready run registers.
+- Required checks pending or not yet observed: start a replacement watcher while the PR is still open and ready. Draft-phase skipped checks can end a watch before the post-ready run registers.
 - Required checks failed: diagnose the failure.
 - Required checks succeeded: merge only when every review, verification, and validation obligation in this protocol is complete, including the recorded review decision for any base update, the certified base is still the live target tip, and the pre-merge checks below pass.
 
@@ -318,20 +318,16 @@ Applies when `mq mode` reads `queue` on the repository's default branch. GitHub 
 - `13` (`merged-unverified`): stop immediately, leave child issues, live labels, tracker, journal, OmniFocus, and successor dispatch untouched (any committed frontier prediction that landed remains provisional only), and report the evidence to the owner.
 - `20` (`indeterminate` or active-watcher lock refusal) or `2` (usage/tooling): stop, withhold closure, and report to the owner.
 
-#### Interrupted queue operations
+#### Outstanding queue submissions
 
-This applies in every merge mode, independently of new dispatch:
+This applies in every merge mode and to whichever session now owns the PR, including an explicit replacement session. How the result was lost does not matter: a killed or timed-out command (such as exit `130` or `143`), a session that ended during or between `mq enqueue` and `mq wait`, or a rollback to `direct` mode. An explicit exit `20` is different: follow its stop-and-report rule above.
 
-- `mq enqueue` or `mq wait` was killed (such as exit `130` or `143`), timed out, or otherwise lost its definitive result in a surviving owning session.
-- An owning session terminated during either operation and an explicit replacement session takes over.
-- An already-admitted PR needs reconciling after a rollback to `direct` mode.
-
-An explicit exit `20` is a definitive result: follow its stop-and-report rule above. Confirm the prior operation has stopped, then run `mq status <pr> --head <certified-sha>` once and act on its `state`:
+Reconciling only observes; it never changes the PR or submits it. Preserve a watcher that is still active. Otherwise confirm the prior operation has stopped, then run `mq status <pr> --head <certified-sha>` once and act on its `state`:
 
 - `queued` or `merged` at the exact certified head: run `mq wait <pr> --head <certified-sha>` to resume watching or verify closure.
 - `closed`: stop with no merge closure.
 - `head-changed` with a non-null `landed_sha`: the PR landed at a different head. Handle it as `13` (`merged-unverified`) with the mismatch evidence, and do not convert to draft.
-- `head-changed` with a null `landed_sha`: once the PR is confirmed open, convert it to draft (`gh pr ready --undo`), assess and certify the new head, and re-enter [Merge path](#merge-path) under the live mode.
+- `head-changed` with a null `landed_sha`: once the PR is confirmed open, the old submission is no longer outstanding. Return to [Merge path](#merge-path) with the new head as a changed candidate; its live mode governs any stop, draft conversion, review, and certification.
 - `open-unqueued` (including after an interrupted `enqueue`, removal, or withdrawal), or ambiguous or unreadable state: **do not auto-resubmit** — report live GitHub state and escalate to the owner.
 
 ### Closure receipt
