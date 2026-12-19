@@ -146,8 +146,6 @@ Every full PR review loop starts with the [code-review preparation pass](#code-r
 
 The two initial checks below apply only to loops that ran preparation. Compare the resulting head SHA and target branch name from the preparation receipt. An advance on the same target follows the [base-update rules](MERGE-PATH.md#when-the-default-branch-advances). If either check fails or cannot be confirmed, stop and report the expected and observed head and target through the invoking workflow's decision path. Preserve the branch and review history without automatically repeating preparation or adding a review round.
 
-Verification is scoped to the independently accepted findings from its source review. Independently disposition a new verification observation, but do not silently turn verification into a fresh review or expand the accepted evidence plan. A new observation that creates the second behaviorally distinct counterexample at the same invariant and owner triggers the approach stop immediately.
-
 Decide whether replacement is owed once, for the whole accepted fix set from the initial review, after disposition. Only a nonempty set containing a non-polish fix requires one fully briefed replacement review, regardless of size.
 
 The replacement review is the last ordinary review round. A valid new root outside the accepted contract is `defer` or `stop-for-decision`. Only a directly in-scope critical safety defect may override the review-round budget, and that override must be recorded explicitly. [Base-update](MERGE-PATH.md#when-the-default-branch-advances) and [CI-repair](MERGE-PATH.md#ci-repair) reviews sit outside this budget.
@@ -160,11 +158,17 @@ Dispatch the full configured review panel with its configured timeout. Judge the
 
 For both review and verification, check the final run outcome and synthesis. If the run times out, is terminated, fails, misses quorum, lacks a complete synthesis or has an incomplete or uncertain outcome, stop, preserve the branch and report the failure. Reviewer quorum never substitutes for a complete verification result. The preparation pass and repeat Test Reliability retain their own completeness requirements.
 
+### Verification fixes
+
+Keep `ras-verify` focused on its source review. Independently [disposition](#finding-disposition) every new observation from verification, repeat Test Reliability or your own checks. Fix every in-scope `fix-now` finding regardless of who discovered it or when, including regressions introduced by corrections. Apply the existing [approach stops](#approach-stops) first. Defer safe adjacent work and stop for a decision if a required fix would expand the approved scope or evidence plan.
+
+Record each newly accepted obligation and its evidence alongside the source findings. Require focused evidence at the current head for each additional fix even when RAS reports all source findings resolved. Recheck these obligations yourself after each batch because the source report may omit them. Keep the same source review and verification count.
+
 ### Verification limits
 
 Allow at most three verification rounds per source review, including replacement, base-update and CI-repair reviews. Count each `ras-verify` dispatch against its source, shared across all findings, including reverification after Test Reliability corrections. Record usage, run IDs, pushed heads and unresolved obligations in review history. Restore that history across pushes, mode changes, resumption and authorized redesign. Never reset the count or extend it automatically.
 
-After each completed round, independently compare the remaining accepted source obligations with the previous set, starting with the accepted fixes. Compare behavior, ignoring changes to IDs, wording or commits. A strict subset shows progress. Stop on regression or reopening. Supported rejections and deferrals do not keep verification open. Finish when nothing remains and Test Reliability is satisfied.
+After each completed round, measure progress by behavior, ignoring changes to IDs, wording or commits. Compare only obligations already open at the start of the round. A strict subset remaining shows progress. Stop if a prior obligation regresses or reopens. A distinct newly discovered defect neither erases progress nor counts as progress. Carry unresolved and newly accepted obligations into the next round under the same source and remaining budget. Supported rejections and deferrals do not keep verification open. Finish when nothing remains and Test Reliability is satisfied.
 
 If the first correction leaves a problem unresolved, diagnose it. Before trying one materially different in-scope alternative for that problem, record the cause, how the alternative differs, why it should work and the test that would show it. Stop if the same failure persists after that alternative, no justified correction remains, or the approach, scope or evidence limits must change. Earlier safety stops take precedence. On any stop, preserve the branch and evidence, report a recommendation and use the invoking workflow's decision path before further edits or RAS.
 
@@ -209,7 +213,7 @@ RAS review after preparation:
     if a required observation has no authorized correction path, STOP for a decision
     apply verification limits, including progress and alternative checks
     if required corrections remain after round three, STOP even with progress
-    continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability
+    continue for all outstanding fix-now findings under Verification fixes
 
 finish:
   complete repeat Test Reliability through the current head and resolve its findings in their originating phase
