@@ -63,7 +63,7 @@ When reporting back, include the verified run id, PR or consideration target, he
 
 ## Safety Notes
 
-- Do not verify against an unpushed or stale local commit; use the PR head SHA when verification gates a PR update.
+- Do not verify against an unpushed or stale local commit; when verification gates a PR update, pin `--head` to the commit you pushed, as step 4 describes.
 - Do not assume unrelated uncommitted local files are visible to verifier agents; commit/push them, include them as consideration context refs, or treat true dirty-workspace verification as outside current `ras verify` behavior.
 - In a manual review loop, feed verification output through the shared [finding disposition](../_shared/REVIEW-LOOP.md#finding-disposition), [approach stops](../_shared/REVIEW-LOOP.md#approach-stops), and [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm). A recorded `defer` or `reject` finding may remain open in RAS without holding the loop open.
 - Do not treat consideration verification as applying changes to the caller checkout; it only verifies the current source-aware document state.

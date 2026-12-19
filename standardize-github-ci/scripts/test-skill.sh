@@ -2497,7 +2497,7 @@ reject_retired_wording \
 
 # RAS evidence: wrapper skills in every workflow, no pass on partial output, and a
 # bounded end after the replacement review. `loop-review` is the only review-only loop.
-require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md)'
+require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop.'
 require_loop_rule 'A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it.'
 require_loop_rule 'verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review.'
 require_loop_rule 'The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.'

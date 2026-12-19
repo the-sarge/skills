@@ -95,7 +95,7 @@ After every batch of corrections, [Test Reliability](_shared/REVIEW-LOOP.md#repe
 
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
-`loop-review` runs an existing PR through the review loop and stops before certification and merge; `loop-review-merge` continues through merge.
+`loop-review` runs an existing PR through the review loop and stops before certification and merge. `loop-review-merge` continues through merge.
 `dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `writing-tests` guides test-design craft and upfront reliability against the shared [portfolio testing standard](_shared/TESTING-STANDARD.md) (standalone or paired with `tdd`). `standardize-github-ci`, `audit-tests`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy, test-suite auditing, and local tool access (`audit-tests` is explicitly user-invoked to sweep and challenge one repository's tests against the portfolio testing standard, plan targeted changes, route approved work through the repository's existing workflow, and verify drift).
 
 `orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and the vendored `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
@@ -160,7 +160,7 @@ What a skill can do there depends on the workflow phase:
 | --- | --- | --- |
 | Planning, reading, read-only review | this repository only | most skills, the vendored skills, `planit`'s planning stage |
 | Pull requests, RAS review, merge | authenticated GitHub with REST access, and the `ras` CLI | `planit` after planning, `loop-review`, `loop-review-merge`, the `ras-*` skills, `implement-architecture-slice` |
-| Journal closure | a `dev-journal` writer profile | `dev-journal`, `append-dev-journal`, the journal step of `planit` and `implement-architecture-slice` |
+| Journal closure | a `dev-journal` writer profile | `dev-journal`, `append-dev-journal`, the journal step of `planit`, `implement-architecture-slice` and `loop-review-merge` |
 | Local Mac apps | macOS with the app installed | `omnifocus-cli`, `devonthink-cli`, `omnioutliner-cli` |
 
 Claude's hosted GitHub proxy rejects GraphQL-backed `gh pr` commands. Without a writer profile, a journal account can only be left journal-pending, which is safe only where its retained inputs and named resume owner outlive the environment.
