@@ -13,7 +13,7 @@ Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md), taking repo
 
 When the protocol produces `stop-for-decision`, preserve the branch, record all dispositions and the review and verification history plus the precise invariant-and-owner root, and report the required design decision to the user. A `defer` or `reject` finding does not enter this branch. This review-only skill does not silently widen or redesign the PR.
 
-Apply shared [contract closure](../_shared/CONTRACT-CLOSURE.md) only after the baseline assigns `fix-now`; apply the shared [approach stops](../_shared/REVIEW-LOOP.md#approach-stops) throughout. Use the shared [difficult-failure diagnostic route](../_shared/REVIEW-LOOP.md#difficult-accepted-failures) when its conditions apply, then resume this workflow at the interrupted phase.
+Apply shared [contract closure](../_shared/CONTRACT-CLOSURE.md) only after [finding disposition](../_shared/REVIEW-LOOP.md#finding-disposition) assigns `fix-now`; apply the shared [approach stops](../_shared/REVIEW-LOOP.md#approach-stops) throughout. Use the shared [difficult-failure diagnostic route](../_shared/REVIEW-LOOP.md#difficult-accepted-failures) when its conditions apply, then resume this workflow at the interrupted phase.
 
 Treat uncommitted changes you did not make as user-owned. Force-push only when the user explicitly asks. Run `git diff --check HEAD` on every correction, including docs-only polish, before committing it.
 

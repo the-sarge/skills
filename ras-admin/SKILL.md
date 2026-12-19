@@ -1,7 +1,7 @@
 ---
 name: ras-admin
 description: >-
-  Use when Codex needs to initialize, configure, test agent adapters, clean stale RAS state, or inspect version metadata with administrative RAS commands such as `ras init`, `ras agents test`, `ras agents capabilities`, `ras cleanup stale-runs`, or `ras version`. Do not use for running reviews, verification, fixing, or implementation loops.
+  Use to initialize, configure, test agent adapters, clean stale RAS state, or inspect version metadata with administrative RAS commands such as `ras init`, `ras agents test`, `ras agents capabilities`, `ras cleanup stale-runs`, or `ras version`. Do not use for running reviews, verification, fixing, or implementation loops.
 ---
 
 # RAS Admin

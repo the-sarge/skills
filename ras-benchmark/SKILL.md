@@ -1,11 +1,7 @@
 ---
 name: ras-benchmark
 description: >-
-  Use when Codex needs to plan, run, resume, evaluate, synthesize, report, or
-  interpret a `ras benchmark` manifest. Use for requests such as "run the RAS
-  benchmark", "benchmark these reviewer setups", "resume this benchmark",
-  "generate the benchmark report", or "summarize benchmark results". Do not use
-  for one-PR context strategy experiments; use `ras-experiment` for those.
+  Use to plan, run, resume, evaluate, synthesize, report, or interpret a `ras benchmark` manifest. Use for requests such as "run the RAS benchmark", "benchmark these reviewer setups", "resume this benchmark", "generate the benchmark report", or "summarize benchmark results". Do not use for one-PR context strategy experiments; use `ras-experiment` for those.
 ---
 
 # RAS Benchmark

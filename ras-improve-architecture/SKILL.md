@@ -1,7 +1,7 @@
 ---
 name: ras-improve-architecture
 description: >-
-  Use when Codex needs to run or guide `ras improve-architecture` for multi-agent codebase architecture review at repository HEAD. Use for requests such as "run architecture review", "find codebase deepening opportunities", "use RAS to improve architecture", or "review this subsystem architecture"; do not use for PR review, local document consideration, verification, posting, or implementation handoff.
+  Use to run or guide `ras improve-architecture` for multi-agent codebase architecture review at repository HEAD. Use for requests such as "run architecture review", "find codebase deepening opportunities", "use RAS to improve architecture", or "review this subsystem architecture"; do not use for PR review, local document consideration, verification, posting, or implementation handoff.
 ---
 
 # RAS Improve Architecture

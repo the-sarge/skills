@@ -1,7 +1,7 @@
 ---
 name: ras-review
 description: >-
-  Use when Codex needs to run or guide a one-shot `ras review` of a GitHub pull request, optionally with posting, model profile, reviewer selection, context shape, delivery mode, timeout, or operator guidance. Use for requests such as "run ras review on PR 42", "review this PR with RAS", "post a RAS review", or "run a fresh RAS review". Prefer it as the read-only approach gate before fixes or loops when a finding could invalidate the implementation strategy. Do not use when the user asks for a complete review/fix/verify loop; use `loop-review` for that.
+  Use to run or guide a one-shot `ras review` of a GitHub pull request, optionally with posting, model profile, reviewer selection, context shape, delivery mode, timeout, or operator guidance. Use for requests such as "run ras review on PR 42", "review this PR with RAS", "post a RAS review", or "run a fresh RAS review". Prefer it as the read-only approach gate before fixes or loops when a finding could invalidate the implementation strategy. Do not use when the user asks for a complete review/fix/verify loop; use `loop-review` for that.
 ---
 
 # RAS Review
@@ -40,13 +40,7 @@ When the synthesis contains a critical or high finding that appears to attack th
 
 ## Run Pattern
 
-Basic review:
-
-```bash
-ras review <pr-url-or-number>
-```
-
-Fresh review after fixes:
+Review a PR. Use the same command for a fresh review after fixes:
 
 ```bash
 ras review <pr-url-or-number>
@@ -67,35 +61,20 @@ ras review <pr> --prompt-file ./review-prompt.md
 
 ### Composing operator guidance
 
-When the work under review has a written contract — an issue with acceptance
-criteria, a PRD, an approved plan, a closure matrix — pass that contract through
-`--prompt-file`. Reviewers cannot infer the boundary of the work from the diff,
-so an unbriefed review reports every true defect it can find, including defects
-in behaviour the contract never asked for.
+When the work under review has a written contract — an issue with acceptance criteria, a PRD, an approved plan, a closure matrix — pass that contract through `--prompt-file`. Reviewers cannot infer the boundary of the work from the diff, so an unbriefed review reports every true defect it can find, including defects in behaviour the contract never asked for.
 
-Quote the contract; do not summarize it. A paraphrase silently restates the
-scope, and reviewers hold the work to the paraphrase. Reproducing an obligation
-stated as "two regressions: must fail if X, must fail if Y" as "X and Y hold
-generally" converts a bounded obligation into an open one, and the resulting
-findings are correct against the text supplied.
+Quote the contract; do not summarize it. A paraphrase silently restates the scope, and reviewers hold the work to the paraphrase. Reproducing an obligation stated as "two regressions: must fail if X, must fail if Y" as "X and Y hold generally" converts a bounded obligation into an open one, and the resulting findings are correct against the text supplied.
 
 For each engineering review, include the shared [findings and remedies guidance](../_shared/REVIEW-LOOP.md#findings-and-remedies) in `--prompt-file` and complete the [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) as follows.
 
 - **Validation ownership.** In every initial, replacement and base-update engineering review, include the current evidence and copy the [reviewer instructions](../_shared/REVIEW-LOOP.md#validation-ownership) into `--prompt-file` separately from the contract. These instructions also reach verifiers through the stored prompt.
 - **Criteria, verbatim.** Copy the acceptance criteria from their source.
-- **Ceilings, not only prohibitions.** Where a criterion names the regressions
-  that discharge it, say so: a finding demanding a stronger property than a
-  named regression belongs under follow-ups, not `Fix First`. Prohibitions alone
-  bound the directions you already anticipated; ceilings bound the ones you did
-  not.
-- **What is already settled.** For a later round, list what prior rounds closed,
-  with run ids and head SHAs, so a fresh review does not relitigate it.
+- **Ceilings, not only prohibitions.** Where a criterion names the regressions that discharge it, say so: a finding demanding a stronger property than a named regression belongs under follow-ups, not `Fix First`. Prohibitions alone bound the directions you already anticipated; ceilings bound the ones you did not.
+- **What is already settled.** For a later round, list what prior rounds closed, with run ids and head SHAs, so a fresh review does not relitigate it.
 
 For a replacement review owed under the shared protocol, also state the round number and any declared shape of the change, such as a slice specified as net deletion. A reviewer told that a deletion has grown can weigh findings that reduce surface.
 
-Derive the prompt from the source document mechanically. Composing it freehand
-from memory of the contract reintroduces the paraphrase problem the file exists
-to prevent.
+Derive the prompt from the source document mechanically. Composing it freehand from memory of the contract reintroduces the paraphrase problem the file exists to prevent.
 
 Useful controls:
 
@@ -113,7 +92,7 @@ Use `--no-adjudication` only when the user explicitly wants faster, less process
 
 Wait for the command to finish and read the final synthesis. Do not treat a quiet run or an exit code alone as a clean review.
 
-RAS severities, `Fix First`, `Do Not Act On`, required fixes, and verification commands are proposed classifications, not workflow commands. For a review-only request, report them without mutation. Before any later mutation, the implementing agent must inspect the cited code and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md). Do not perform semantic sibling-family analysis or contract closure until a finding qualifies as `fix-now`, and do not treat representation aliases as semantic siblings.
+RAS severities, `Fix First`, `Do Not Act On`, required fixes, and verification commands are proposed classifications, not workflow commands. For a review-only request, report them without mutation. Before any later mutation, the implementing agent must inspect the cited code and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md#finding-disposition). Do not perform semantic sibling-family analysis or contract closure until a finding qualifies as `fix-now`, and do not treat representation aliases as semantic siblings.
 
 Separate agents may run other plain `ras review` commands against different PRs in the same repository while this review is running. RAS gives each review its own run id, run directory, and disposable worktrees, though very large parallel batches can still contend on shared SQLite and Git worktree locks.
 
@@ -129,7 +108,7 @@ When reporting back, include:
 - any command failures, missing quorum, or no-synthesis condition
 - where to inspect the run, such as `ras status <run-id> --json`, `ras show <run-id> --json`, `ras report <run-id>`, or `ras serve`
 
-Apply the shared review loop's severity-independent low/nit policy when judging cleanliness or deciding whether another RAS cycle is warranted.
+Apply the severity-independent low/nit policy under the shared [finding disposition](../_shared/REVIEW-LOOP.md#finding-disposition) when judging cleanliness or deciding whether another RAS cycle is warranted.
 
 If independent disposition produces `stop-for-decision`, summarize the operator choice: abandon or redesign, patch in place with an expanded contract, or split follow-up work. Do not escalate merely because RAS used critical/high severity, and do not silently fix a valid but adjacent issue.
 

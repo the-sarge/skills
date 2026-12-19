@@ -1,7 +1,7 @@
 ---
 name: ras-verify
 description: >-
-  Use when Codex needs to run or guide a one-shot `ras verify` of a prior RAS review or consideration run, optionally pinned to a PR head SHA or model profile. Use for requests such as "run ras verify", "verify this review run", "check whether the fixes resolved that RAS review", or "verify this consideration run". Do not use for a complete review/fix/fresh-review loop; use `loop-review` for that.
+  Use to run or guide a one-shot `ras verify` of a prior RAS review or consideration run, optionally pinned to a PR head SHA or model profile. Use for requests such as "run ras verify", "verify this review run", "check whether the fixes resolved that RAS review", or "verify this consideration run". Do not use for a complete review/fix/fresh-review loop; use `loop-review` for that.
 ---
 
 # RAS Verify
