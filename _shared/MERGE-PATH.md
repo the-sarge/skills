@@ -20,7 +20,7 @@ A changed candidate always requires a new receipt before readiness, admission or
 
 Hosted CI remains authoritative for clean-runner, operating-system, architecture, secret, and service boundaries that local execution cannot reproduce. A repository may split hosted CI into a fast pre-merge gate (`ci.yml`, such as `ci-required` plus an optional terminal `ci-health` job) and an asynchronous post-merge validation workflow on the default branch (such as `main-ci.yml`); pre-merge integration waits only on the required `ci-*` jobs declared for `ci.yml`, keeping asynchronous post-merge validation separate from pre-merge evidence and [closure receipts](#closure-receipt). Diagnose failed CI before deciding what happens next. Product tests, static analysis, races, nondeterministic repository tests, and reproducible tool failures requiring an in-scope change follow [CI repair](#ci-repair). A same-head rerun (direct mode) is allowed only for a demonstrated external infrastructure failure; in queue mode, diagnose failures and escalate exceptional retries or ambiguous outcomes to the owner.
 
-After certification, follow the [live merge path](#merge-path) through a verified [closure receipt](#closure-receipt), checking any declared [post-merge CI health](#post-merge-ci-health-opt-in) as that path requires. Then perform [post-merge completion](#post-merge-completion).
+After certification, follow the [live merge path](#merge-path) through a verified [closure receipt](#closure-receipt), checking any declared [post-merge CI health](#post-merge-ci-health-opt-in) as that path requires.
 
 ### Go package coverage
 
@@ -130,6 +130,8 @@ Journal accounts, deferred-finding revalidation, explicit child issue closure (w
 
 - **Queue mode:** `mq wait <pr> --head <certified-sha>` exit `0` (`merged`), confirming directly from live GitHub state: exact certified `headRefOid`, expected target branch, landed `mergeCommit.oid` ancestry (`compare/<landed>...<target>` is `identical` or `ahead`, allowing subsequent merges on the target), exactly one matching `.github/workflows/ci.yml` `merge_group` run on the landed commit, attempt 1 `completed`/`success` with every required `ci-*` job (and its required task/health step, never `skipped` or `Placeholder`) completing at or before `mergedAt`, and no pre-merge rerun (`attempt >= 2` started after `mergedAt` is ignored and cannot retroactively rescue a failed or missing attempt 1; any pre-merge rerun escalates as `merged-unverified`). Asynchronous post-merge validation (such as `main-ci.yml`) remains separate and never substitutes for pre-merge evidence.
 - **Direct mode:** exact-head local certification receipt, post-ready `ci.yml` run with `success` on every required `ci-*` job (never `skipped`), pre-merge post-merge-CI health verdict (when declared), and squash-merge landed commit reachable from the target branch.
+
+With a verified receipt, follow [post-merge completion](#post-merge-completion) for work owed and authorized by the invoking workflow. Preserve its ordering and prerequisites. Observation alone grants no authority to make changes.
 
 ## Post-merge CI health (opt-in)
 

@@ -90,7 +90,7 @@ Include this guidance outside the quoted contract in engineering review and cons
 
 ## Automated-fixer safety policy
 
-The implementing agent owns all fixes and judgments. Independent finding disposition must occur before review output becomes builder authority. Until RAS core represents `fix-now`, `defer`, `reject`, and `stop-for-decision` as first-class execution-gate dispositions, do not use `ras review-fix`, `ras review-loop`, PR-backed `ras implement`, or any mode that automatically feeds review findings back to a builder. Use the [review procedure](#review-procedure); when using `ras implement`, use local-only mode with automated review disabled.
+In the manual loop, the implementing agent performs all fixes and judgments. RAS supplies only review and verification evidence. Independent finding disposition must occur before review output becomes builder authority. Until RAS core represents `fix-now`, `defer`, `reject`, and `stop-for-decision` as first-class execution-gate dispositions, do not use `ras review-fix`, `ras review-loop`, PR-backed `ras implement`, or any mode that automatically feeds review findings back to a builder. Follow the [review procedure](#review-procedure). Outside this loop, use separately authorized `ras implement` only in local-only mode with automated review disabled.
 
 ## Finding disposition
 
