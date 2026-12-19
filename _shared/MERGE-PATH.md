@@ -2,7 +2,11 @@
 
 This file is the second half of the shared [review-loop protocol](REVIEW-LOOP.md). It owns exact-head local certification, hosted CI, merge-mode dispatch, direct and queue merges, background watchers, interrupted queue submissions, closure receipts, post-merge CI health, and base updates. The review loop owns finding disposition, review and verification, validation timing, and how repositories supply facts and `Review-loop exception:` entries; those exceptions apply to the rules here too.
 
-Enter at [exact-head local certification](#exact-head-local-certification-and-hosted-ci) once bounded review is complete, at [When the default branch advances](#when-the-default-branch-advances) when the base moves after preparation, or at [Outstanding queue submissions](#outstanding-queue-submissions) when resuming a PR that may already be queued.
+Consult the [issue-closing rule](#issue-closing-rule) at PR creation and [Go package coverage](#go-package-coverage) when planning applicable tests. For a preparation base update, follow [When the default branch advances](#when-the-default-branch-advances). Enter at [exact-head local certification](#exact-head-local-certification-and-hosted-ci) once bounded review is complete, at [When the default branch advances](#when-the-default-branch-advances) when the base moves after preparation, or at [Outstanding queue submissions](#outstanding-queue-submissions) when resuming a PR that may already be queued.
+
+## Issue-closing rule
+
+When opening a PR whose issue closure depends on a verified [closure receipt](#closure-receipt) (such as an architecture slice child or any issue a caller closes only after verification), use `Refs #N` rather than auto-closing keywords in `queue` mode. Before launching `mq enqueue`, read the PR's `closingIssuesReferences`; if any such issue appears, edit the PR body to `Refs #N` and re-read until it no longer appears.
 
 ## Exact-head local certification and hosted CI
 
@@ -10,11 +14,24 @@ Before certifying, confirm a valid [Test Reliability](REVIEW-LOOP.md#repeat-test
 
 After bounded review, push the final candidate and verify the worktree is clean. Discover the target branch's live mode via [Merge path](#merge-path) before certifying; in `queue` mode, perform the pinned base assessment in [Queue mode](#queue-mode) first. Certify the exact pushed head and base under [validation timing](REVIEW-LOOP.md#validation-timing). Run `task preflight` when available or the repository's documented local equivalents and retain the receipt. Only when rule 3 preserves review after resolving [administrative documentation conflicts](#administrative-documentation-conflicts), use the focused certification below instead.
 
-Before signing the receipt, [reconcile Go package coverage](REVIEW-LOOP.md#go-package-coverage) when required pre-merge CI skips Go tests. Apply the existing reuse rules for qualifying administrative documentation conflicts.
+Before signing the receipt, [reconcile Go package coverage](#go-package-coverage) when required pre-merge CI skips Go tests. Apply the existing reuse rules for qualifying administrative documentation conflicts.
 
 A changed candidate always requires a new receipt before readiness, admission or merge. In `direct` mode, a base advance also invalidates the old receipt. In `queue` mode, another PR landing on the target branch does not invalidate a certified receipt unless the PR branch itself is updated. A change to the PR's own content, in any file type, made outside the review loop's fix and verify steps also returns it to review first, except under the [docs-only polish policy](REVIEW-LOOP.md#finding-disposition); a base update follows [When the default branch advances](#when-the-default-branch-advances).
 
 Hosted CI remains authoritative for clean-runner, operating-system, architecture, secret, and service boundaries that local execution cannot reproduce. A repository may split hosted CI into a fast pre-merge gate (`ci.yml`, such as `ci-required` plus an optional terminal `ci-health` job) and an asynchronous post-merge validation workflow on the default branch (such as `main-ci.yml`); pre-merge integration waits only on the required `ci-*` jobs declared for `ci.yml`, keeping asynchronous post-merge validation separate from pre-merge evidence and [closure receipts](#closure-receipt). Diagnose failed CI before deciding what happens next. Product tests, static analysis, races, nondeterministic repository tests, and reproducible tool failures requiring an in-scope change follow [CI repair](#ci-repair). A same-head rerun (direct mode) is allowed only for a demonstrated external infrastructure failure; in queue mode, diagnose failures and escalate exceptional retries or ambiguous outcomes to the owner.
+
+After certification, follow the [live merge path](#merge-path) through a verified [closure receipt](#closure-receipt), checking any declared [post-merge CI health](#post-merge-ci-health-opt-in) as that path requires.
+
+### Go package coverage
+
+When required pre-merge CI skips Go tests, assess impact from the full candidate diff against the assessed base. Include every touched Go package and every affected consumer package, including those with unchanged tests. Trace changes to defaults, zero values and configuration structs through callers that omit the changed setting. Reassess coverage after corrections. Account for every reviewer-reported omission, even in a report with no findings. For each flagged package outside the diff, include it or record why it is unaffected.
+
+At ordinary final certification, follow repository test-selection guidance and apply these minimums per package. Where the repository is silent, use the same rules.
+
+- When you can identify all effects and no full suite is required below, select named tests covering the changed behavior and affected consumers. An isolated read with known callers can be certified with named tests. Run with `-count=1` and verify that each selected test ran. Missing or skipped tests supply no evidence.
+- Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts, including callers that inherit a changed default. Also require complete suites when impact is uncertain or named tests leave gaps, or when the repository or plan requires them. For these packages, run `go test -count=1 <packages...>` without test filters or `-race`.
+
+Count equivalent evidence under [validation timing](REVIEW-LOOP.md#validation-timing). Keep repository requirements for tags, platforms, targeted race tests and stress runs. Record packages, selection rationale, commands and results in the receipt. Resolve coverage gaps and investigate failures before certifying.
 
 ### CI repair
 
@@ -76,7 +93,7 @@ Applies when `mq mode` reads `queue` on the repository's default branch. GitHub 
 
 **Initial base assessment (before queue certification):** Pin the live target tip, compare it with the base the review covered, run `git merge-tree --write-tree <pinned-live-tip> <head>`, and apply the contract decision in [When the default branch advances](#when-the-default-branch-advances) for the commits between the reviewed base and the pinned tip. When the merge tree is clean and no intervening commit changes an interface or contract the PR relies on, keep the head without rebasing, complete local certification against that pinned tip, and pass that pinned tip as `--assessed-base` to `mq enqueue`; otherwise update the branch and follow the base-update review and certification path.
 
-**Ready, PR-body check, and admission with `mq enqueue`:** After local certification passes, re-run `mq mode --base <target>`, confirm `closingIssuesReferences` contains no receipt-dependent issue (rewriting to `Refs #N` and re-reading until absent per [Structure](REVIEW-LOOP.md#structure)), mark the PR ready (`gh pr ready`), and run `mq enqueue <pr> --head <certified-sha> --assessed-base <pinned-sha>` as a [background command](#background-watchers) (adding `--checkout <dir>` if outside the checkout). `mq enqueue` waits for real post-ready `pull_request` required checks on `<certified-sha>`, evaluates any repository-declared trusted-base `scripts/main-ci-health.sh` at `--assessed-base`, reconfirms the live target tip and PR head, and calls `enqueuePullRequest(expectedHeadOid: <certified-sha>)` at most once. Act on `mq enqueue`'s exit code:
+**Ready, PR-body check, and admission with `mq enqueue`:** After local certification passes, re-run `mq mode --base <target>`, confirm `closingIssuesReferences` contains no receipt-dependent issue (rewriting to `Refs #N` and re-reading until absent per [issue-closing rule](#issue-closing-rule)), mark the PR ready (`gh pr ready`), and run `mq enqueue <pr> --head <certified-sha> --assessed-base <pinned-sha>` as a [background command](#background-watchers) (adding `--checkout <dir>` if outside the checkout). `mq enqueue` waits for real post-ready `pull_request` required checks on `<certified-sha>`, evaluates any repository-declared trusted-base `scripts/main-ci-health.sh` at `--assessed-base`, reconfirms the live target tip and PR head, and calls `enqueuePullRequest(expectedHeadOid: <certified-sha>)` at most once. Act on `mq enqueue`'s exit code:
 
 - `0` (`admitted`): immediately start the single background `mq wait <pr> --head <certified-sha>` watcher.
 - `12` (`head-changed`): convert the PR to draft (`gh pr ready --undo`), assess and certify the new head, mark ready (`gh pr ready`), and run `mq enqueue` again.
@@ -114,6 +131,8 @@ Journal accounts, deferred-finding revalidation, explicit child issue closure (w
 - **Queue mode:** `mq wait <pr> --head <certified-sha>` exit `0` (`merged`), confirming directly from live GitHub state: exact certified `headRefOid`, expected target branch, landed `mergeCommit.oid` ancestry (`compare/<landed>...<target>` is `identical` or `ahead`, allowing subsequent merges on the target), exactly one matching `.github/workflows/ci.yml` `merge_group` run on the landed commit, attempt 1 `completed`/`success` with every required `ci-*` job (and its required task/health step, never `skipped` or `Placeholder`) completing at or before `mergedAt`, and no pre-merge rerun (`attempt >= 2` started after `mergedAt` is ignored and cannot retroactively rescue a failed or missing attempt 1; any pre-merge rerun escalates as `merged-unverified`). Asynchronous post-merge validation (such as `main-ci.yml`) remains separate and never substitutes for pre-merge evidence.
 - **Direct mode:** exact-head local certification receipt, post-ready `ci.yml` run with `success` on every required `ci-*` job (never `skipped`), pre-merge post-merge-CI health verdict (when declared), and squash-merge landed commit reachable from the target branch.
 
+With a verified receipt, follow [post-merge completion](#post-merge-completion) for work owed and authorized by the invoking workflow. Preserve its ordering and prerequisites. Observation alone grants no authority to make changes.
+
 ## Post-merge CI health (opt-in)
 
 When a repository declares a **post-merge CI health query** (conventionally executable `scripts/main-ci-health.sh` at the trusted base revision, returning JSON with `state` in `green`, `pending`, `red`, or `unknown`, `main_sha`, `authoritative_run_id`, optional `incident.number`, and optional `authorized_recovery: true`, exiting `0` on `green`/`pending` or authorized recovery, `1` on unauthorized `red`, `2` on unauthorized `unknown`) and optionally a **verified base ref**, this contract applies consistently across direct-mode pre-merge, queue admission, and terminal `ci-health` verification. Repositories without `ci-health` or `scripts/main-ci-health.sh` skip it with no behavior change.
@@ -134,7 +153,7 @@ Update the branch (rebase or merge, as the repository does) only in one of two p
 - **Preparation:** before the [code-review preparation pass](REVIEW-LOOP.md#code-review-preparation-pass) pins the candidate, under the update rules in its first step. No base-update review is owed.
 - **Certification:** when you are about to certify and integrate. In direct mode where a coordinator grants merge turns, finish review, fixes, verification, and any owed replacement review while queued; update the branch and start local certification only once you hold the turn. In `queue` mode, assess intervening commits with `git merge-tree --write-tree` per [Queue mode](#queue-mode) without rebasing unless a conflict, PR-content edit, or contract change requires a branch update; a clean, non-contract advance records the new `--assessed-base` and carries the reviewed head forward without rebasing.
 
-For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward. When required pre-merge CI skips Go tests, reassess [Go package coverage](REVIEW-LOOP.md#go-package-coverage) against the prospective merge tree, including new callers or tests in previously covered packages. If the head cannot exercise the required tests or a receipt being reused no longer covers them, treat that gap as a testing contract change and follow the branch-update and recertification path below. For example, a clean merge can still omit a test from discovery. Treat invalidated assumptions as a change to the testing contract under rule 2 and follow the existing branch-update path. If impact cannot be established, use the existing decision path. Keep coverage for unrelated advances without dispatching a same-head comparison.
+For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward. When required pre-merge CI skips Go tests, reassess [Go package coverage](#go-package-coverage) against the prospective merge tree, including new callers or tests in previously covered packages. If the head cannot exercise the required tests or a receipt being reused no longer covers them, treat that gap as a testing contract change and follow the branch-update and recertification path below. For example, a clean merge can still omit a test from discovery. Treat invalidated assumptions as a change to the testing contract under rule 2 and follow the existing branch-update path. If impact cannot be established, use the existing decision path. Keep coverage for unrelated advances without dispatching a same-head comparison.
 
 After a certification-phase update (or when assessing an intervening base advance in `queue` mode), decide review once, in this order:
 
@@ -155,3 +174,24 @@ Use focused certification only if rule 3 carries review forward for such a resol
 - Run the documentation checks on the new head (at least `git diff --check` against the new base) and confirm the reconciled facts. Record the resolution and why the incoming changes leave the reviewed work valid.
 - Reuse only completed, passing results for the same obligation and configuration whose inputs and coverage are demonstrably unchanged from the actual tested revision. Include incoming code, dependencies, test fixtures and affected consumers in that assessment. Run every affected, missing, failed, interrupted or uncertain check and any check explicitly required on the new head. Honor explicit fresh-run requirements, including mandatory whole-suite commands. Resolve any failures before certifying.
 - Record a new receipt for the exact updated head and base, listing fresh checks and linking each reused result to its original head, base, command, configuration and reason it still applies. Never carry forward hosted checks. Follow the usual ready, CI, health and merge rules.
+
+## Post-merge completion
+
+With a verified [closure receipt](#closure-receipt), complete these steps in order.
+
+1. **Only for a merge to the default branch**, record the completion account with the [`dev-journal`](../dev-journal/SKILL.md) skill without RAS. **NEVER draft or reserve the journal account before the main work has merged.** That skill defines journal completion and journal-pending. Continue after acceptance or a journal-pending report.
+2. [Revalidate every pending `defer`](#deferred-finding-revalidation) against the landed commit. File surviving follow-ups as required by the caller even when mirroring is disabled.
+3. Use [omnifocus-cli](../omnifocus-cli/SKILL.md) to complete the relevant task and add the surviving follow-ups, honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in) and the caller’s mirror policy.
+
+### Deferred-finding revalidation
+
+A `defer` is dispositioned mid-loop but filed after merge. Fixes for other findings land in between, so a deferred finding can be silently resolved by the very PR that deferred it. A squash merge also makes the review head unreachable from the merged history, so a follow-up that cites only that head cannot be checked later.
+
+Before filing any deferred finding as a tracked follow-up:
+
+- Re-check the claim against the **merged** commit, not the head that produced it. Read the code at the cited location.
+- Drop it silently if the merge already resolved it. This is not reclassifying to advance the loop — the loop is over.
+- Record the merged SHA it was validated against and the current `file:line`. Never cite only the review run ID or the review head.
+- If the cited symbol, file, or seam no longer exists, say so in the follow-up instead of restating the original finding text.
+
+This applies to every deferred finding, including ones a verification run still lists as open, and to findings produced by an exact-head verification that later commits superseded.
