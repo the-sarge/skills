@@ -2501,6 +2501,27 @@ require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKI
 require_loop_rule 'A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it.'
 require_loop_rule 'verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review.'
 require_loop_rule 'The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.'
+require_loop_rule 'Allow at most three verification rounds per source review'
+require_loop_rule 'Stop if the same failure persists after that alternative'
+require_loop_rule 'if required corrections remain after round three, STOP even with progress'
+require_merge_rule 'Only one CI-repair review is allowed per PR across pushes and mode changes.'
+require_merge_rule 'If another product failure requires a second CI-repair review, stop'
+require_merge_rule 'stop immediately with zero ready, enqueue, or merge mutations'
+require_merge_rule 'In either mode, convert an already-ready PR to draft before pushing a base update'
+require_merge_rule 'retain the certified head and ready state'
+rg -Fq 'verify the [closure receipt](../_shared/MERGE-PATH.md#closure-receipt)' "$repo_root/architecture-handoff/SKILL.md" \
+  || fail 'architecture-handoff: verify publication before updating dependents'
+rg -Fq 'Use the exact verified plan revision immediately' "$repo_root/implement-architecture-slice/SKILL.md" \
+  || fail 'implement-architecture-slice: separate plan adoption from branch updates'
+require_loop_rule 'Before pushing, check live readiness and apply the [base-update draft rule](MERGE-PATH.md#when-the-default-branch-advances)'
+require_loop_rule 'Count each `ras-verify` dispatch against its source, shared across all findings, including reverification after Test Reliability corrections.'
+require_loop_rule 'Restore that history across pushes, mode changes, resumption and authorized redesign.'
+require_loop_rule 'batch all currently authorized corrections before verification'
+require_loop_rule 'if a required observation has no authorized correction path, STOP for a decision'
+require_loop_rule 'check coverage against the verified revision without repeating dispatch, then finish this pass against the revised contract and proceed to the initial RAS review'
+require_merge_rule 'Before disposition, match the returned RAS context (`head_sha`, `base_ref`) to those pins.'
+rg -Fq 'Verify the docs [closure receipt](../_shared/MERGE-PATH.md#closure-receipt)' "$repo_root/implement-architecture-slice/SKILL.md" || fail 'scoped revision recovery: require verified docs closure'
+require_merge_rule "Before starting a repair and again immediately before pushing it, confirm the live PR head and target still match the failed run's certified head and target."
 # Tracked files only, including docs/agents, docs/adr and hidden folders. Superpowers plans, the old
 # journal and inactive releases may keep the retired name.
 retired_status=0
@@ -2764,7 +2785,7 @@ require_loop_rule '## Merge path'
 require_loop_rule '[MERGE-PATH.md](MERGE-PATH.md#merge-path)'
 # Review-only runs open MERGE-PATH.md on these conditions alone, so the rules for
 # updating the branch before preparation stay in the review file.
-require_loop_rule 'Read that file when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding.'
+require_loop_rule 'Read that file before a preparation base update, when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding.'
 require_loop_rule 'If the candidate lacks the fetched target tip, update the branch'
 require_loop_rule "Record the update in the PR's review history"
 require_loop_rule '**Target GitHub explicitly:** pass `--repo <owner>/<repo>`'
