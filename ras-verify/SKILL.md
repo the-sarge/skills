@@ -53,7 +53,7 @@ ras verify <run-id> --offline
 
 ## Handling Output
 
-Wait for the command to finish and read the final verification synthesis. Do not infer success from silence or from an exit code alone.
+Wait for the command to finish and read the final verification synthesis. Apply the [RAS run outcomes](../_shared/REVIEW-LOOP.md#ras-run-outcomes) rule to this verification’s own outcome, independently of the source review. Do not infer success from silence or from an exit code alone.
 
 If RAS leaves a finding open because a different remedy was used, compare the result and evidence with the original obligation. Report the RAS judgment separately from your conclusion about any remaining violation.
 
