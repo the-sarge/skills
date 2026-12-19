@@ -2749,6 +2749,7 @@ require_loop_rule '[MERGE-PATH.md](MERGE-PATH.md#merge-path)'
 require_loop_rule 'Read that file when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding.'
 require_loop_rule 'If the candidate lacks the fetched target tip, update the branch'
 require_loop_rule "Record the update in the PR's review history"
+require_loop_rule '**Target GitHub explicitly:** pass `--repo <owner>/<repo>`'
 require_merge_rule 'GitHub is the sole authoritative repository-wide merge coordinator and state store'
 require_merge_rule 'never automatically resubmit'
 require_merge_rule 'Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments.'
