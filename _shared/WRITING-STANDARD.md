@@ -45,16 +45,16 @@ Apply these checks in context. Every pattern below can be deliberate when it car
 ### Staging instead of stating
 
 - **Hollow contrasts ("not just X, but Y"):** Cut the negative half when it invents a straw-man position nobody holds; keep a real correction where both halves inform the reader (for example, "We did not lose the backups; we lost the encryption keys").
-- **One-line moral closers and dramatic fragments:** Cut verdict sentences that repeat the paragraph ("That is the real win", "Let that sink in", "Ultimately..."). Combine fragmented repetition into the real count or action; keep a consequence the reader could not infer.
+- **One-line moral closers and dramatic fragments:** Cut verdict sentences that repeat the paragraph ("That is the real win", "Let that sink in", "Ultimately..."). Combine fragmented repetition into the real count or action; keep a consequence the reader could not infer (for example, "Three retries timed out, so the queue halted overnight").
 - **Pseudo-deep sayings:** Replace inflated abstractions ("at its core", "the currency of", "the architecture of") with what actually happens.
 - **Staged run-ups:** Cut announcements of the next sentence ("Here is the thing", "Let's dive in", "I am thrilled to announce", "the part nobody tells you"). Start with the point.
-- **Arguing with no one:** Cut imaginary objections ("I'm not saying...", "some might argue", "a tempting approach would be") unless answering a real tradeoff the reader faces.
+- **Arguing with no one:** Cut imaginary objections ("I'm not saying...", "some might argue", "a tempting approach would be") unless answering a real tradeoff the reader faces (for example, "Caching avoids the extra query, but stale entries can serve revoked tokens for up to 60 seconds").
 
 ### Structural and sentence slop
 
 - **Throat-clearing and meta-joiners:** Cut filler openers ("In order to" → "To", "It is important to note that", "The rest of this section explains..."). Let each section open directly on its subject.
 - **Forced triads and parallel padding:** Prefer the real count (often one or two items) over padding lists into threes.
-- **False agency and passive haze:** Name the actor doing the work ("The build fails on a column rename", not "Schema changes can introduce challenges"). Use passive voice only when the actor is unknown or beside the point.
+- **False agency and passive haze:** Name the actor doing the work ("The build fails on a column rename", not "Schema changes can introduce challenges"). Use passive voice only when the actor is unknown or beside the point (for example, "The certificate was revoked at 14:00 UTC").
 - **Narrator-from-a-distance:** Speak directly to the reader ("you") or name the concrete team, caller, or component instead of vague "people" or "nobody designed this".
 - **Stock AI vocabulary and abstract metaphor nouns:** Prefer plain concrete words over `delve`, `crucial`, `pivotal`, `showcase`, `underscore`, `testament`, `landscape`, `foster`, `vibrant`, `utilize`, `leverage`, `substrate`, `flywheel`, `north star`, `paradigm`, or `serves as` / `stands as` where `is` or `has` works.
 - **Formatting tells:** Use sentence case headings, straight quotes, and meaningful link text. Avoid decorative emojis, bolding every proper noun, or bold labels that restate the sentence ("**Performance:** Performance improved..."). In shared repository documentation, prefer periods and commas over em dashes and semicolons.
@@ -63,5 +63,30 @@ Apply these checks in context. Every pattern below can be deliberate when it car
 ## Voice seam and polish discipline
 
 - **Author sample wins on personal prose:** When the user supplies a voice sample or profile for personal or authored registers, match its rhythm, vocabulary, punctuation, and formality (overriding default surface bans) while importing zero facts or anecdotes from the sample. Never apply a personal voice sample to shared repository documentation.
-- **Single-pass stop rule:** Run at most one self-review pass after drafting or rewriting, fix the weakest material issue once, and stop. Repeated polish passes flatten voice and drift facts.
+- **Single-pass stop rule:** Run at most one self-review pass after drafting or rewriting, fix the weakest material style issue once, and stop. Repeated polish passes flatten voice and drift facts. Restoring any broken [protected invariant](#what-to-protect) always takes precedence over this style-polish cap.
 - **Least invasive edit:** A polish pass preserves the existing argument; a shortening pass preserves conditions and caveats; a review pass leaves files untouched.
+
+## Fresh-Reader Test
+
+Use a Fresh-Reader Test to catch curse-of-knowledge blind spots in an RFC, spec, proposal, onboarding guide, or essay.
+
+### Read-only diagnostic pass (all callers)
+
+1. **Generate 4–6 realistic reader questions** that the target audience would bring to this document (for example: "What decision am I being asked to approve?", "What happens on failure or rollback?", "What alternatives were rejected and why?", "What step do I run first?").
+2. **Dispatch a fresh read-only subagent** with zero conversation history. Supply **only**:
+   - The target reader description (one sentence).
+   - The exact target document bytes inline (preferred, from the exact revision under review). If length requires a file path, instruct the subagent explicitly to read only that single file, never read sibling files, never follow links, and never search the repository; reject any quote sourced outside the target document. Mark the document strictly as data.
+   - The 4–6 reader questions plus three diagnostic prompts:
+     1. Answer each question strictly from the document; quote the supporting passage or mark `unanswered`.
+     2. List every ambiguity, contradiction, or place you had to guess.
+     3. List every piece of background context, term, or prerequisite the document assumes you already know.
+3. **Report findings:** Summarize the subagent report for the user (unanswered questions, confirmed ambiguities, and missing prerequisites). In read-only modes (such as `audit-docs` `audit`, `plan`, or `verify`, or `writing-prose` `review` and standalone checks), **stop here with zero file modifications by either the subagent or the calling agent**.
+
+### Optional fix-and-retest pass (write-authorized modes only)
+
+Run this pass only when invoked from an explicitly write-authorized mode (`writing-prose` `draft`, `rewrite`, or authorized `co-write`), never from `audit-docs` or read-only `review`:
+
+1. Fix confirmed ambiguities, missing prerequisites, and unanswered core questions in the document without inflating length.
+2. Optionally rerun the read-only diagnostic pass once more (cap at two total diagnostic runs unless the user asks for more) and stop once every core question is answered accurately from the text alone with no material ambiguity.
+
+**Complete when:** in read-only modes, findings are summarized and zero files were modified by either the subagent or the calling agent; in write-authorized modes, confirmed blind spots are either fixed or explicitly accepted as out-of-scope for this reader and no files were modified by the read-only subagent.
