@@ -20,7 +20,7 @@ Hosted CI remains authoritative for clean-runner, operating-system, architecture
 
 Every caller uses this single mode-dispatch contract; resolve the shared helper relative to the installed skill root as `<skill-base-dir>/../_shared/scripts/mq` (written `mq` below; requires only `gh`, `jq`, and `git`).
 
-**Target explicitly:** Pass `--repo <owner>/<repo>`, naming the PR's own repository, to every `mq`, `gh pr`, and `gh run` command this file calls for. In commands that act on one PR, also name the PR. Examples may omit either for brevity; the commands you run include them, even inside the PR's checkout, because the tools choose different defaults: `mq` reads the checkout's `origin`, while `gh` honors `GH_REPO`.
+**Target explicitly:** Pass `--repo <owner>/<repo>`, naming the PR's own repository, to every `mq`, `gh pr`, and `gh run` command this file or the [review loop](REVIEW-LOOP.md) calls for. In commands that act on one PR, also name the PR. Examples may omit either for brevity; the commands you run include them, even inside the PR's checkout, because the tools choose different defaults: `mq` reads the checkout's `origin`, while `gh` honors `GH_REPO`.
 
 **Reconcile an outstanding submission first:** A submission is outstanding when the PR was, or may have been, submitted to the queue and its final outcome has not been observed. Admission is not a final outcome. Before dispatching on mode, and whatever the live mode reads, follow [Outstanding queue submissions](#outstanding-queue-submissions).
 

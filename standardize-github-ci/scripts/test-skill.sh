@@ -2426,7 +2426,7 @@ reject_retired_wording \
 # Full loops enter preparation once through the shared algorithm. A slice may
 # point back to the preparation rules when resuming a scoped re-audit.
 preparation_command='Complete one preparation pass with the installed [`preflight-code-review`](../preflight-code-review/SKILL.md) skill'
-preparation_sites="$(rg -F --count-matches --with-filename -- "$preparation_command" "$review_loop" "$repo_root"/*/SKILL.md)" \
+preparation_sites="$(rg -F --count-matches --with-filename -- "$preparation_command" "$review_loop" "$merge_path" "$repo_root"/*/SKILL.md)" \
   || fail 'cannot find the shared preparation command'
 [[ "$preparation_sites" == "$review_loop:1" ]] || fail "expected one preparation command in the shared protocol, found $preparation_sites"
 require_loop_rule 'An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.'
@@ -2744,6 +2744,11 @@ done
 # Instructions outside this repository still link to REVIEW-LOOP.md#merge-path.
 require_loop_rule '## Merge path'
 require_loop_rule '[MERGE-PATH.md](MERGE-PATH.md#merge-path)'
+# Review-only runs open MERGE-PATH.md on these conditions alone, so the rules for
+# updating the branch before preparation stay in the review file.
+require_loop_rule 'Read that file when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding.'
+require_loop_rule 'If the candidate lacks the fetched target tip, update the branch'
+require_loop_rule "Record the update in the PR's review history"
 require_merge_rule 'GitHub is the sole authoritative repository-wide merge coordinator and state store'
 require_merge_rule 'never automatically resubmit'
 require_merge_rule 'Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments.'

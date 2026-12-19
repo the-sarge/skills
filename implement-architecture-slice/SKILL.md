@@ -24,7 +24,7 @@ Read the repository instructions, child and parent state, current default-branch
 
 Use the slice, child and product PR links to recover relevant unresolved history and the settled preparation, review and verification evidence needed for the shared briefing and precise-root comparison. Stay within the context budget. Skip unrelated chronology, full historical plan versions and mirrored contracts.
 
-Read the shared [review-loop baseline](../_shared/REVIEW-LOOP.md) and [contract-closure baseline](../_shared/CONTRACT-CLOSURE.md) here, not when implementation or review begins. Stop if either shared baseline is unavailable.
+Read the shared [review-loop baseline](../_shared/REVIEW-LOOP.md), its [merge half](../_shared/MERGE-PATH.md) and the [contract-closure baseline](../_shared/CONTRACT-CLOSURE.md) here, not when implementation or review begins. Stop if any of these files is unavailable.
 
 Take repository facts and any `Review-loop exception:` entries as the shared review-loop protocol describes.
 
