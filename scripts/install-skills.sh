@@ -20,7 +20,7 @@
 # that holds SKILL.md, plus _shared. Each must be, in every root, a symlink whose
 # target is exactly that folder's absolute path.
 #
-# Roots: ~/.agents/skills (Codex, Gemini CLI, and Antigravity through aliases)
+# Roots: ~/.agents/skills (Codex, and Antigravity through aliases)
 # and ~/.claude/skills. No part of a root's path below $HOME may be a symlink,
 # and a root may not lie inside a git work tree; such a root is reported and
 # never written. ~/.codex/skills is not a root; a managed name there is reported
