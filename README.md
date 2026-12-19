@@ -99,6 +99,8 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
+[PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
+
 ## Scripts
 
 Skills invoke their own helpers as `<skill-base-dir>/scripts/<name>`, resolved at
@@ -106,7 +108,7 @@ run time. Do not hardcode an absolute path — it breaks for every other install
 
 ## Vendored skills
 
-`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd`, `pr` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). They install like any other skill. Each vendored source keeps:
+`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). They install like any other skill. Each vendored source keeps:
 
 | File | Holds |
 | --- | --- |
