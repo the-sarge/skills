@@ -102,7 +102,7 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
-`standardize-publication` applies the portfolio release standard to one repository. `code-smell-audit` audits a repository for code smells and style drift, then files batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. In Claude Code, the last two run only when you invoke them.
+`standardize-publication` applies the portfolio release standard to one repository. `code-smell-audit` audits a repository for code smells and style drift, then files batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. In Claude Code and Codex, the last two run only when you invoke them.
 
 [PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
 

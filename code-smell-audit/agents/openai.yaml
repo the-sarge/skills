@@ -1,0 +1,5 @@
+interface:
+  display_name: "Code Smell Audit"
+  short_description: "Audit this repo for code smells and file batched tickets"
+policy:
+  allow_implicit_invocation: false
