@@ -25,4 +25,5 @@ SOFTWARE.
 
 Joshua Sargent wrote this skill. Matt Pocock's copyright covers the portions
 adapted from his code-review skill in https://github.com/mattpocock/skills,
-including the Standards and Spec briefs and the smell baseline in BRIEFS.md.
+including adapted text in the Standards and Spec briefs and the smell baseline
+in BRIEFS.md.
