@@ -2521,6 +2521,7 @@ require_loop_rule 'if a required observation has no authorized correction path, 
 require_loop_rule 'check coverage against the verified revision without repeating dispatch, then finish this pass against the revised contract and proceed to the initial RAS review'
 require_merge_rule 'Before disposition, match the returned RAS context (`head_sha`, `base_ref`) to those pins.'
 rg -Fq 'Verify the docs [closure receipt](../_shared/MERGE-PATH.md#closure-receipt)' "$repo_root/implement-architecture-slice/SKILL.md" || fail 'scoped revision recovery: require verified docs closure'
+require_merge_rule "Before starting a repair and again immediately before pushing it, confirm the live PR head and target still match the failed run's certified head and target."
 # Tracked files only, including docs/agents, docs/adr and hidden folders. Superpowers plans, the old
 # journal and inactive releases may keep the retired name.
 retired_status=0
