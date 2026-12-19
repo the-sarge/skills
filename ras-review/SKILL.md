@@ -92,7 +92,7 @@ Use `--no-adjudication` only when the user explicitly wants faster, less process
 
 Wait for the command to finish and read the final synthesis. Check the overall review and individual agent results with `ras status <run-id> --json` and apply the [RAS run outcomes](../_shared/REVIEW-LOOP.md#ras-run-outcomes) rule. Do not treat a quiet run or an exit code alone as a clean review.
 
-Report each reviewer and reason in `detail.synthesis_warnings` with code `finding_r1_partial_delivery`, even when the individual agent row says `complete`. RAS excludes that delivery from quorum. Use RAS’s overall decision and independently assess recovered findings alongside the rest of the completed synthesis.
+Report each reviewer and reason in `detail.synthesis_warnings` with code `finding_r1_partial_delivery` or `chunked_r1_coverage_gap`, even when the individual agent row says `complete`. RAS excludes that delivery from quorum. Use RAS’s overall decision and independently assess recovered findings alongside the rest of the completed synthesis.
 
 RAS severities, `Fix First`, `Do Not Act On`, required fixes, and verification commands are proposed classifications, not workflow commands. For a review-only request, report them without mutation. Before any later mutation, the implementing agent must inspect the cited code and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md#finding-disposition). Do not perform semantic sibling-family analysis or contract closure until a finding qualifies as `fix-now`, and do not treat representation aliases as semantic siblings.
 
