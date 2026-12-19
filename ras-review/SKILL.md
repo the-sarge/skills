@@ -112,7 +112,7 @@ Apply the severity-independent low/nit policy under the shared [finding disposit
 
 If independent disposition produces `stop-for-decision`, summarize the operator choice: abandon or redesign, patch in place with an expanded contract, or split follow-up work. Do not escalate merely because RAS used critical/high severity, and do not silently fix a valid but adjacent issue.
 
-If the user asks to fix findings after a review, do not silently start a complete loop. Independently disposition the findings, fix only the `fix-now` set as requested, and use `loop-review` only when they ask for review/fix/verify iteration. Follow the shared automated-fixer safety policy.
+If the user asks to fix findings after a review, do not silently start a complete loop. Independently disposition the findings, fix only the `fix-now` set as requested, and use `loop-review` only when they ask for review/fix/verify iteration. Follow the shared [automated-fixer safety policy](../_shared/REVIEW-LOOP.md#automated-fixer-safety-policy).
 
 When the review is part of a manual loop, apply the shared [approach stops](../_shared/REVIEW-LOOP.md#approach-stops) and [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) to its result.
 

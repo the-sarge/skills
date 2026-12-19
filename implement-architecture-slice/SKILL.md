@@ -24,7 +24,7 @@ Read the repository instructions, child and parent state, current default-branch
 
 Use the slice, child and product PR links to recover relevant unresolved history and the settled preparation, review and verification evidence needed for the shared briefing and precise-root comparison. Stay within the context budget. Skip unrelated chronology, full historical plan versions and mirrored contracts.
 
-Read the shared [review-loop baseline](../_shared/REVIEW-LOOP.md), its [merge half](../_shared/MERGE-PATH.md) and the [contract-closure baseline](../_shared/CONTRACT-CLOSURE.md) here, not when implementation or review begins. Stop if any of these files is unavailable.
+Read the shared [review-loop protocol](../_shared/REVIEW-LOOP.md), its [merge half](../_shared/MERGE-PATH.md) and the [contract-closure reference](../_shared/CONTRACT-CLOSURE.md) here, not when implementation or review begins. Stop if any of these files is unavailable.
 
 Take repository facts and any `Review-loop exception:` entries as the shared review-loop protocol describes.
 
@@ -99,7 +99,7 @@ This step is complete when the intended PR implements every acceptance criterion
 
 ## 4. Review, certify, and merge
 
-Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md) for every loop rule. Judge and fix findings yourself; run RAS only as that protocol permits, through the [skills it requires](../_shared/REVIEW-LOOP.md#bounded-review-algorithm). Apply the scoped re-audit and operator-decision rules to preparation and RAS findings alike. Route a `stop-for-decision` finding to the scoped re-audit branch only when no new user decision is required, and record dispositions and causal roots in linked audit history rather than appending them to the normative plan.
+Follow the shared [review-loop protocol](../_shared/REVIEW-LOOP.md) for every loop rule. Judge and fix findings yourself; run RAS only as that protocol permits, through `ras-review` and `ras-verify` as its [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) requires. Apply the scoped re-audit and operator-decision rules to preparation and RAS findings alike. Route a `stop-for-decision` finding to the scoped re-audit branch only when no new user decision is required, and record dispositions and causal roots in linked audit history rather than appending them to the normative plan.
 
 Use the exact normative plan slice and its referenced invariants as the accepted contract. Build every prompt from that contract and the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing), following `ras-review`'s mechanical quoting guidance. Link round history without copying chronology into the plan. Before the first review, confirm the candidate contains every applicable committed completion/frontier transition from Step 3; adding one after review changes the reviewed head and requires the shared exact-head gates again. Before exact-head certification — and again immediately before `gh pr ready` / `mq enqueue` in `queue` mode (or merge in direct mode) — recheck this slice's eligibility and any required prediction against live blocker and merge state. At those same checks apply any declared [post-merge CI health](../_shared/MERGE-PATH.md#post-merge-ci-health-opt-in). Hold this candidate if it is no longer eligible. If a required prediction changed, convert an already-ready PR to draft (`gh pr ready --undo`), correct the product PR, and repeat the gates required for its new head.
 
