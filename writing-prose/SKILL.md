@@ -13,12 +13,12 @@ Select the narrowest mode that matches the request; ask only when the user could
 
 | Mode | When to use | Reference to load | Writes allowed |
 | --- | --- | --- | --- |
-| **Draft** | Routine README updates, doc edits, PR bodies, commit messages, short memos, or drafts with complete source context | Standard only | Requested output or target file |
-| **Co-write** | High-stakes or under-specified docs (RFCs, specs, proposals, essays) where author substance is missing or user asks to interview/co-write | [references/co-write.md](references/co-write.md) | After intake and author input |
-| **Rewrite** | Tightening, restructuring, or stripping AI tells from an existing draft or file | Standard only | Requested output or explicitly authorized file |
+| **Draft** | Routine README updates, doc edits, PR bodies, commit messages, memos, proposals, or any ordinary writing request without an explicit interview request | Standard only | Requested output or explicitly authorized target file |
+| **Co-write** | Opt-in collaborative drafting only when the user explicitly requests `co-write`/`interview` or accepts an offered interview | [references/co-write.md](references/co-write.md) | Draft in chat after intake; file writes only to explicitly authorized targets |
+| **Rewrite** | Tightening, restructuring, or stripping AI tells from an existing draft or file | Standard only | Requested output or explicitly authorized target file |
 | **Review** | Critiquing prose without rewriting or modifying files | [references/review.md](references/review.md) | None |
 
-An explicit mode word (`draft`, `co-write`/`interview`, `rewrite`/`edit`, `review`/`critique`) always wins. Never force a `co-write` interview on routine documentation or PR edits where source code and context already supply the facts.
+An explicit mode word (`draft`, `co-write`/`interview`, `rewrite`/`edit`, `review`/`critique`) always wins. Route ordinary drafting requests through `Draft` even when notes are incomplete (marking missing author-only facts `[TK: specific question]` and optionally offering `co-write` when major substance is missing). Enter `Co-write` only when the user requests it or accepts an offer. For file writes in `Co-write`, honor target-file authorization already given in the user's original request without requiring an extra approval round; if the user referenced a file only as context or requested a chat draft, keep the draft in chat with zero file edits.
 
 ## Establish the job and voice
 
@@ -54,7 +54,7 @@ Follow [references/review.md](references/review.md) to return a read-only critiq
 
 ### Fresh-Reader Test (opt-in)
 
-When the user requests a fresh-reader check, or before finalizing a high-stakes RFC, spec, proposal, or guide, run [the Fresh-Reader Test](../_shared/WRITING-STANDARD.md#fresh-reader-test). In `review` mode or for any standalone check without write authorization, run only the read-only diagnostic pass and modify zero files; run the optional fix-and-retest pass only in write-authorized `draft`, `rewrite`, or authorized `co-write` modes.
+Dispatch [the Fresh-Reader Test](../_shared/WRITING-STANDARD.md#fresh-reader-test) only when the user explicitly requests it or accepts an offer (for high-stakes RFCs, specs, proposals, or guides, you may offer the test, never dispatch it automatically). In `review` mode or for any standalone check without write authorization, run only the read-only diagnostic pass and modify zero files; run the optional fix-and-retest pass only in write-authorized `draft`, `rewrite`, or authorized `co-write` modes.
 
 ## Completion criterion
 
@@ -62,4 +62,4 @@ Complete when:
 
 - The output matches the requested mode and chosen register, and shared repo docs remain plain and neutral.
 - Every [protected invariant](../_shared/WRITING-STANDARD.md#what-to-protect) is verified intact, and any missing author-only fact is marked `[TK]` rather than invented.
-- At most one style self-review pass was applied, and read-only modes (`review`, standalone fresh-reader checks, or `co-write` before write authorization) modified zero files.
+- At most one style self-review pass was applied, `co-write` and `Fresh-Reader Test` ran only with explicit user opt-in, and read-only modes (`review`, standalone fresh-reader checks, or `co-write` without target-file write authorization) modified zero files.
