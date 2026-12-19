@@ -2511,6 +2511,8 @@ for wrapper in ras-review ras-verify; do
   rg -Fq '../_shared/REVIEW-LOOP.md#ras-run-outcomes' "$repo_root/$wrapper/SKILL.md" || fail "$wrapper: missing shared RAS outcome rule"
 done
 reject_retired_wording -F -e 'Never advance on partial output.'
+rg -Fq 'Report each reviewer and reason in `detail.synthesis_warnings` with code `finding_r1_partial_delivery`' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: disclose excluded partial deliveries'
+rg -Fq 'A recorded `delivery_status=partial` requires a stop even with `outcome_status=complete`' "$repo_root/ras-verify/SKILL.md" || fail 'ras-verify: reject incomplete verifier delivery'
 # End RAS outcome checks
 require_loop_rule 'The replacement review is the last ordinary review round.'
 require_loop_rule 'complete repeat Test Reliability through the current head and resolve its findings'
