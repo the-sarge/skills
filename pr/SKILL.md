@@ -9,13 +9,15 @@ Open and describe pull requests so a reviewer can verify why the change exists, 
 
 Repository PR templates (`.github/pull_request_template.md`, `.github/PULL_REQUEST_TEMPLATE.md`, or `.github/PULL_REQUEST_TEMPLATE/`) and invoking-workflow fields (parent and plan pointers, plan commit, slice heading, `Refs #N` or closing keywords, and visible `#N` issue/PR references) take precedence over the generic layout below. Match the repository's domain language from `GLOSSARY.md` when present. Omit automatic AI provenance footers unless a repository explicitly requires one.
 
+Publish only when asked. Pushing, creating, or editing a PR on GitHub happens only when the user or the invoking workflow asks to open, file, or update the PR. A request to draft a title or body, or to assess a diff or its blast radius, finishes locally at step 3 with the text or assessment returned and no remote writes.
+
 ## 1. Preflight the branch
 
-1. Inspect `git status --short --branch` and check whether an **open** PR already exists for the current branch (`gh pr view --json url,number,title,state,baseRefName,headRefName,body`; if GraphQL-backed `gh pr` commands fail due to rate limits or a GraphQL-blocking proxy, query REST with `gh api "repos/<owner>/<repo>/pulls?head=<owner>:<branch>&state=open"`). Treat only a `state == OPEN` PR as an update target; ignore `CLOSED` or `MERGED` PRs and open a new PR instead. When updating an open PR, read its existing `body` first so workflow-required fields (`Refs #N`, parent/plan/slice pointers, filled template sections) are preserved.
-2. Read `git diff <base>...HEAD --stat` and review the full diff against the target `<base>` branch. Confirm only scoped, committed work is on the branch; surface stray files or mixed unrelated concerns (such as an unrelated refactor bundled with a behavior change) before opening.
+1. Inspect `git status --short --branch` and resolve the destination: repository, head (`<head-owner>:<branch>`, the remote branch that will carry `HEAD`), and target `<base>`. Then look for an existing PR matching all three (`gh pr view --json url,number,title,state,baseRefName,headRefName,headRepositoryOwner,body`; if GraphQL-backed `gh pr` commands fail due to rate limits or a GraphQL-blocking proxy, use `gh api "repos/<owner>/<repo>/pulls?head=<head-owner>:<branch>&base=<base>&state=open"`). Only an open PR (`OPEN` from GraphQL, `open` from REST) whose base and head match is an update target; closed or merged PRs are never edited. When exactly one matches, read its existing `body` so workflow-required fields (`Refs #N`, parent/plan/slice pointers, filled template sections) are preserved. When none matches, the PR will be created. When the matches are ambiguous, or an open PR for this head targets a different base, report it and stop before any write.
+2. Read `git diff <base>...HEAD --stat` and review the full diff against `<base>`. Confirm only scoped, committed work is on the branch; surface stray files or mixed unrelated concerns (such as an unrelated refactor bundled with a behavior change) before opening. Check the outgoing changes for secrets, tokens, credentials, private hostnames, or local-only filesystem paths, and stop before any push if one appears.
 3. Check recent merged PRs or `git log --oneline -n 20` for title conventions, and check for a repository PR template.
 
-**Complete when:** branch cleanliness, target `<base>` branch, open PR state (including existing `body` when updating), diff scope, title convention, and any repository template are known.
+**Complete when:** branch cleanliness, the destination (repository, head, and `<base>`), the matching open PR or its absence (including its existing `body` when updating), diff scope, a clean outgoing-change scan, title convention, and any repository template are known.
 
 ## 2. Write the title
 
@@ -73,16 +75,18 @@ Keep the body proportional to the change and scannable in under a minute, with n
     5. Reproduced in the running app
   - For a non-trivial or `one-way` PR resting on an unproven safety assumption, run real code to prove the fact at level 4 or 5 before opening. Mark it `unproven` (stating why execution is blocked in this environment and naming the cheapest repro) only when running that proof is genuinely unavailable.
 
-**Complete when:** all required template and workflow fields (including preserved fields when updating an open PR) are present, empty sections are dropped, evidence reflects only observed runs, and any non-trivial or `one-way` safety assumption holds level 4–5 execution proof (or a documented execution-blocked `unproven` note with the cheapest repro).
+**Complete when:** all required template and workflow fields (including preserved fields when updating an open PR) are present, empty sections are dropped, evidence reflects only observed runs, and any non-trivial or `one-way` safety assumption holds level 4–5 execution proof (or a documented execution-blocked `unproven` note with the cheapest repro). For a drafting or assessment request, the work ends here: return the title, body, or assessment locally.
 
 ## 4. Scan and submit
 
-1. Confirm the remote branch matches local `HEAD` before creating or updating the PR (pushing with `git push -u origin <branch>` when push is authorized so the GitHub diff matches the preflighted commits, secrets scan, and evidence).
-2. Scan the title, body, quoted output, and attachments for secrets, tokens, credentials, private hostnames, or local-only filesystem paths.
-3. Write the body to a temporary file and open a **draft** PR with `gh pr create --draft --base "<base>" --title "<title>" --body-file <file>` (or update an existing **open** PR with `gh pr edit <number> --title "<title>" --body-file <file>`). Open ready (omitting `--draft`) only when the user or repository workflow explicitly requests it.
-4. If GraphQL-backed `gh pr` commands fail (rate-limit exhaustion or a GraphQL-blocking proxy), fall back to REST while preserving the selected draft/ready mode:
-   - Create: `gh api repos/<owner>/<repo>/pulls -f title="<title>" -f head="<branch>" -f base="<base>" -F body=@<file> -F draft=true` (pass `-F draft=false` when explicitly opening ready).
-   - Update open PR: `gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -f title="<title>" -F body=@<file>`.
-5. Confirm the returned PR URL, number, and draft/ready state. Post no unsolicited follow-up PR comment.
+Run this step only when the user or invoking workflow asks to open, file, or update the PR.
 
-**Complete when:** the remote branch matches `HEAD`, the diff and secrets scan are clean, every visible issue/PR reference includes its `#N` number, required `Merge Danger` execution proof (or an execution-blocked `unproven` exception) is satisfied, the PR is created against `<base>` (as a draft by default) or an open PR is updated via `--body-file`, and the verified PR URL and number are reported.
+1. Confirm the remote head branch matches local `HEAD` (pushing with `git push -u <remote> <branch>` when push is authorized), so the GitHub diff matches the preflighted commits, outgoing-change scan, and evidence. When the head cannot be pushed or verified, stop before creating or editing.
+2. Scan the title, body, quoted output, and attachments for secrets, tokens, credentials, private hostnames, or local-only filesystem paths.
+3. Write the body to a temporary file. Create a **draft** PR with `gh pr create --draft --base "<base>" --head "<head-owner>:<branch>" --title "<title>" --body-file <file>`, or update the matching open PR with `gh pr edit <number> --title "<title>" --body-file <file>`. Open ready (omitting `--draft`) only when the user or repository workflow explicitly requests it.
+4. If GraphQL-backed `gh pr` commands fail (rate-limit exhaustion or a GraphQL-blocking proxy), fall back to REST while preserving the selected draft/ready mode:
+   - Create: `gh api repos/<owner>/<repo>/pulls -f title="<title>" -f head="<head-owner>:<branch>" -f base="<base>" -F body=@<file> -F draft=true` (pass `-F draft=false` when explicitly opening ready).
+   - Update the matching open PR: `gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -f title="<title>" -F body=@<file>`.
+5. Confirm the returned PR URL, number, base, and draft/ready state. Post no unsolicited follow-up PR comment.
+
+**Complete when:** the remote head matches `HEAD`, the outgoing-change and PR-content scans are clean, every visible issue/PR reference includes its `#N` number, required `Merge Danger` execution proof (or an execution-blocked `unproven` exception) is satisfied, the PR is created against `<base>` (as a draft by default) or the matching open PR is updated via `--body-file`, and the verified PR URL, number, and base are reported.
