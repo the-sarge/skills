@@ -100,6 +100,8 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
+[PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
+
 `writing-prose` drafts, co-writes, rewrites, and reviews human-facing prose (READMEs, guides, RFCs, ADRs, specs, PR bodies, memos, emails, and essays) against `_shared/WRITING-STANDARD.md`, with opt-in co-write interviews, fresh-reader testing, and personal voice-sample matching for authored prose. `audit-docs` is explicitly user-invoked to audit one repository's human-facing documentation for factual drift, Diátaxis mode-mixing, AI slop, redundancy, and cold-reader blind spots, plan minimal improvements, route approved changes through the repository's existing workflow, and verify drift.
 
 ## Scripts
@@ -109,7 +111,7 @@ run time. Do not hardcode an absolute path — it breaks for every other install
 
 ## Vendored skills
 
-`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd`, `pr` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). `vendor/trailofbits-skills/` holds the unmodified `property-based-testing` specialist skill from [trailofbits/skills](https://github.com/trailofbits/skills) (quarantined under its upstream CC-BY-SA 4.0 license notice). They install like any other skill. Each vendored source keeps:
+`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). `vendor/trailofbits-skills/` holds the unmodified `property-based-testing` specialist skill from [trailofbits/skills](https://github.com/trailofbits/skills) (quarantined under its upstream CC-BY-SA 4.0 license notice). They install like any other skill. Each vendored source keeps:
 
 | File | Holds |
 | --- | --- |
@@ -129,7 +131,7 @@ scripts/vendor-refresh.sh --record mattpocock-skills vendor/mattpocock-skills/td
 
 To refresh a source to a new tag, run `scripts/vendor-refresh.sh mattpocock-skills --tag vX.Y.Z` in one PR. It refuses to start unless the source is committed and `check-vendor.sh` passes for it, builds the new copy in a temporary folder, and replaces the source only when every step succeeded. If the replacement itself fails, it prints the Git command that restores the committed source. It replaces the payload from a clean export, regenerates `upstream.sha256`, carries each recorded change forward with a three-way merge against the old and new exports, and reports it as reapplied (patch remade), already upstream (row removed) or failed. A failed row is rewritten or retired by hand, and the PR body lists every row's outcome.
 
-A skill rewritten beyond small changes moves to a top-level folder under a new name, keeps the notices covering what it retains in its own `LICENSE` (as `code-simplification/LICENSE` does), and credits its source.
+A skill rewritten beyond small changes moves to a top-level folder, keeps the notices covering what it retains in its own `LICENSE` (as `code-simplification/LICENSE` does), and credits its source. It takes a new name when the vendored original stays in `vendor/<source>/`, or keeps its own name when removed from `source.conf` (as `pr/` does; existing host installs repoint their link with `--adopt`).
 
 ## Running in the cloud
 
