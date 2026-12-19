@@ -1,7 +1,7 @@
 ---
 name: ras-experiment
 description: >-
-  Use when Codex needs to run or guide `ras experiment` for comparing RAS context shapes, delivery modes, agents, prompts, or evaluator settings against a GitHub pull request. Use for requests such as "run a context strategy experiment", "compare full vs tiered context", or "benchmark RAS review context modes". Do not use for manifest-driven benchmark suites; use `ras-benchmark` for those. Do not use for ordinary PR review or merge gating; use `ras-review` or `ras-review-loop` for those.
+  Use when Codex needs to run or guide `ras experiment` for comparing RAS context shapes, delivery modes, agents, prompts, or evaluator settings against a GitHub pull request. Use for requests such as "run a context strategy experiment", "compare full vs tiered context", or "benchmark RAS review context modes". Do not use for manifest-driven benchmark suites; use `ras-benchmark` for those. Do not use for ordinary PR review or merge gating; use `ras-review` or `loop-review` for those.
 ---
 
 # RAS Experiment

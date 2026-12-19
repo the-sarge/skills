@@ -1,7 +1,7 @@
 ---
 name: ras-implement
 description: >-
-  Use when Codex needs to run or guide `ras implement` for an approach-ready work item, PRD, prior ras run synthesis, or inline task. Follow the shared automated-fixer safety policy: use local-only implementation without automated review, then route any requested review/fix cycle to the manual `ras-review-loop`. Do not use when acting as the builder/reviewer subprocess inside an already-running `ras implement`; in that case follow the prompt and manifest contract instead of starting another loop.
+  Use when Codex needs to run or guide `ras implement` for an approach-ready work item, PRD, prior ras run synthesis, or inline task. Follow the shared automated-fixer safety policy: use local-only implementation without automated review, then route any requested review/fix cycle to the manual `loop-review`. Do not use when acting as the builder/reviewer subprocess inside an already-running `ras implement`; in that case follow the prompt and manifest contract instead of starting another loop.
 ---
 
 # RAS Implement
@@ -24,7 +24,7 @@ PR-backed `ras implement` can compound a bad foundation because it creates and t
 
 ## Execution policy
 
-Apply the shared automated-fixer safety policy. Run local implementation with `--local-only --no-review`, inspect and validate the result, and use the manual `ras-review-loop` only when the user requested a complete review/fix/verify cycle.
+Apply the shared automated-fixer safety policy. Run local implementation with `--local-only --no-review`, inspect and validate the result, and use the manual `loop-review` only when the user requested a complete review/fix/verify cycle.
 
 ## Before Running
 
@@ -133,7 +133,7 @@ If the loop fails with `blocked`, `stuck`, or `max_iters`, inspect the implement
 4. Use `ras status <run-id> --json` or `ras show <run-id> --json` for structured agent-readable inspection, and use `ras serve` or `ras report` when the user needs browsable stored history, review findings, or artifacts.
 5. Tell the user where the result lives and whether it needs merge, cherry-pick, push, PR review, or follow-up fixes.
 
-If the user requested a complete review cycle, continue from the inspected local implementation using the manual `ras-review-loop`; otherwise report that review was intentionally not automated under the shared safety policy.
+If the user requested a complete review cycle, continue from the inspected local implementation using the manual `loop-review`; otherwise report that review was intentionally not automated under the shared safety policy.
 
 ## Retry Guidance
 

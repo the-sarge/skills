@@ -2438,7 +2438,7 @@ awk '
   END { exit !(entries == 1 && start && start < review) }
 ' "$review_loop" || fail '_shared/REVIEW-LOOP.md: bounded review must enter preparation once before the initial RAS review'
 reject_retired_wording -F -e 'When the invoking workflow requires this pass' -e 'Workflows that do not request this pass' -e 'Run the shared [code-review preparation pass]'
-for workflow in planit implement-architecture-slice loop-review loop-review-merge ras-review-loop; do
+for workflow in planit implement-architecture-slice loop-review loop-review-merge; do
   rg -Fq '../_shared/REVIEW-LOOP.md#bounded-review-algorithm' "$repo_root/$workflow/SKILL.md" \
     || fail "$workflow: must use the shared bounded review algorithm"
 done
@@ -2494,6 +2494,24 @@ awk '/STOP, preserve the branch, and report the evidence/{stop=NR} /if every fix
 reject_retired_wording \
   -e 'permit at most one fresh replacement' -e 'run at most one fully briefed replacement' \
   -e 'permitted by the baseline'
+
+# RAS evidence: wrapper skills in every workflow, no pass on partial output, and a
+# bounded end after the replacement review. `loop-review` is the only review-only loop.
+require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop.'
+require_loop_rule 'A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it.'
+require_loop_rule 'verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review.'
+require_loop_rule 'The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.'
+# Tracked files only, including docs/agents, docs/adr and hidden folders. Superpowers plans, the old
+# journal and inactive releases may keep the retired name.
+retired_status=0
+retired_refs="$(git -C "$repo_root" grep -nF -e 'ras-review-loop' -- . ':(exclude)docs/superpowers' \
+  ':(exclude)docs/DEV-JOURNAL.md' ':(exclude)_releases' ':(exclude)standardize-github-ci/scripts/test-skill.sh')" || retired_status=$?
+case "$retired_status" in
+  0) fail "live files still name the retired ras-review-loop skill:
+$retired_refs" ;;
+  1) ;;
+  *) fail "retired skill sweep failed (exit $retired_status)" ;;
+esac
 
 # Base updates: one ordered review decision; the updated head is always certified.
 require_merge_rule '## When the default branch advances'
