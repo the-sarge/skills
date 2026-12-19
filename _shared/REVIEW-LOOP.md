@@ -55,7 +55,7 @@ Complete one preparation pass with the installed [`preflight-code-review`](../pr
 3. Fix only accepted in-contract findings. As implementer, compare the corrections with the reviewer-pinned candidate. For each behaviour change, trace newly affected consumers, fixtures and assumptions, including unchanged tests. For example, an extra clock read can exhaust a scripted sequence. Identify which earlier results still apply and run the relevant tests and checks within the existing evidence budget and validation schedule, including the lint the skill ran. Resolve any resulting substantive failure through the same disposition and stop rules. Record the reviewed SHAs, contract revision, the plan review selection, any supplied testing-guidance provenance at the final pinned candidate SHA, each report with its finding count and worst finding, dispositions, fixes, and validation in linked review history. Distinguish findings on the original candidate from failures introduced by corrections. Preserve useful deferred findings for post-merge revalidation. Neither `defer` nor `reject` requires a fix to finish this pass.
 4. Commit accepted preparation fixes and [run Test Reliability on them](#repeat-test-reliability) before publishing the resulting candidate. Push under step 1. With no changes, confirm the head remains live without pushing. Record the resulting local commit SHA in the preparation receipt alongside the original reviewer-pinned SHA. After any preparation base update or corrective commit, confirm that every check due before RAS still covers this candidate and base. Rerun invalidated checks and complete any missing ones before dispatch. Retain valid results and leave later checks pending. Include the preparation receipt and relevant settled findings in the initial RAS briefing. Carry preparation findings into the precise invariant-and-owner history comparison; starting RAS does not reset that history. Use a preparation receipt rather than inventing a RAS run ID for this pass.
 
-The pass is complete when one valid report at the pinned revisions is recorded for every role alongside the plan review selection and any final-SHA testing-guidance provenance, lint and static checks pass on the resulting candidate, every substantive finding has a disposition, accepted fixes have passed their relevant checks, and no unresolved stop remains. Do not rerun this pass after its fixes, after RAS findings, or merely because the base advances; the existing RAS and exact-head rules govern subsequent review. After an authorized preparation-triggered re-audit, finish this pass against the revised contract and proceed to the initial RAS review; there is no source RAS run to verify. If the stop came before the reviewers were dispatched, finishing the pass means running the skill again from its first step. An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.
+The pass is complete when one valid report at the pinned revisions is recorded for every role alongside the plan review selection and any final-SHA testing-guidance provenance, lint and static checks pass on the resulting candidate, every substantive finding has a disposition, accepted fixes have passed their relevant checks, and no unresolved stop remains. Do not rerun this pass after its fixes, after RAS findings, or merely because the base advances; the existing RAS and exact-head rules govern subsequent review. After an authorized preparation-triggered re-audit with valid reports, check coverage against the verified revision without repeating dispatch, then finish this pass against the revised contract and proceed to the initial RAS review; there is no source RAS run to verify. If the stop came before the reviewers were dispatched, finishing the pass means running the skill again from its first step. An already-started RAS loop resumes under its existing rules without inserting this pass retroactively.
 
 ## Repeat Test Reliability
 
@@ -67,7 +67,7 @@ A valid report covers only the base and candidate it names. Once either changes,
 2. **Dispatch.** Use the installed [repeat Test Reliability procedure](../preflight-code-review/SKILL.md#repeat-test-reliability) on those pins. Where verification is due, run both concurrently when possible on the same pushed head. Collect all required results before editing or advancing. If the pins cannot be established, the report is incomplete or the candidate no longer matches the pins, preserve the branch and evidence and stop through the invoking workflow's decision path.
 3. **Resolve and record.** Independently [disposition](#finding-disposition) each specialist finding alongside any RAS results before editing. Apply the same scope, family, [approach stops](#approach-stops) and current phase's fix authority. Record both pins, report and guidance provenance, dispositions and resulting fixes in linked history. On resumption reuse a report that still covers the current pins. Record which findings were accepted, which were unique to the specialist and any added wait beyond concurrent work.
 
-For an accepted correction, run focused checks, commit and run Test Reliability again, including after changes made for its own findings. During verification, push under the existing rules and verify the source review again on the changed head. Keep RAS verification scoped to its own accepted findings. Preparation has no source run. A specialist report never substitutes for RAS verification or authorizes another fresh RAS round.
+For an accepted correction, run focused checks, commit and run Test Reliability again, including after changes made for its own findings. During verification, apply the [verification limits](#verification-limits) before another correction, then push and verify the source review again on the changed head. Keep RAS verification scoped to its own accepted findings. Preparation has no source run. A specialist report never substitutes for RAS verification or authorizes another fresh RAS round.
 
 ## Review loop
 
@@ -100,9 +100,9 @@ Discover repository testing contracts via the repository's own pointer or `docs/
 
 ### Validation ownership
 
-The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial, replacement and base-update review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Use the [validation schedule](#validation-timing) to identify when outstanding checks are due.
+The implementing agent owns routine validation, planned stress gates and final certification. In each preflight, initial, replacement, CI-repair and base-update review brief, give reviewers a concise record of the relevant commands, revisions tested and results. Identify checks still running, outstanding or delegated to CI. Distinguish pre-commit runs from results on the pinned candidate. Use the [validation schedule](#validation-timing) to identify when outstanding checks are due.
 
-Preflight reviewers inspect the pinned diff and supplied evidence read-only. For every initial, replacement and base-update RAS review, put the following instructions in the operator prompt outside the quoted contract. Keep them in the source prompt because `ras verify` reuses it.
+Preflight reviewers inspect the pinned diff and supplied evidence read-only. For every initial, replacement, CI-repair and base-update RAS review, put the following instructions in the operator prompt outside the quoted contract. Keep them in the source prompt because `ras verify` reuses it.
 
 > During review and verification, the implementing agent owns the validation commands in the plan. Assess the evidence against the revision it covers. Leave routine checks to that agent, including checks still running or scheduled for a later stage. Independently trace suspected defects, construct counterexamples and run focused tests as needed. Run a full package suite, stress gate or repository-wide check only when a specific suspected defect requires it and narrower evidence cannot resolve it. Explain why and stay within the approved evidence budget.
 
@@ -184,6 +184,16 @@ Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RA
 
 A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it. Never advance on partial output.
 
+### Verification limits
+
+Allow at most three verification rounds per source review, including replacement, base-update and CI-repair reviews. Count each `ras-verify` dispatch against its source, shared across all findings, including reverification after Test Reliability corrections. Record usage, run IDs, pushed heads and unresolved obligations in review history. Restore that history across pushes, mode changes, resumption and authorized redesign. Never reset the count or extend it automatically.
+
+After each completed round, independently compare the remaining accepted source obligations with the previous set, starting with the accepted fixes. Compare behavior, ignoring changes to IDs, wording or commits. A strict subset shows progress. Stop on regression or reopening. Supported rejections and deferrals do not keep verification open. Finish when nothing remains and Test Reliability is satisfied.
+
+If the first correction leaves a problem unresolved, diagnose it. Before trying one materially different in-scope alternative for that problem, record the cause, why the alternative should work and the test that would show it. Stop if the same failure persists after that alternative, no justified correction remains, or the approach, scope or evidence limits must change. Earlier safety stops take precedence. On any stop, preserve the branch and evidence, report a recommendation and use the invoking workflow's decision path before further edits or RAS.
+
+### Review procedure
+
 ```text
 RAS review after preparation:
   before initial dispatch, require the live PR head and target to match the preparation receipt
@@ -207,6 +217,7 @@ RAS review after preparation:
     finish
 
   inner fix loop:
+    check remaining verification allowance for this source before editing or dispatching
     fix only the accepted in-contract semantic family at its enforcement owner
     run focused regressions for the fixes and any other checks due at this stage
     push the branch update
@@ -216,6 +227,8 @@ RAS review after preparation:
     independently disposition unresolved and new observations from each
     if a stop condition or repeated semantic root appears:
       STOP
+    apply verification limits, including progress and alternative checks
+    if required corrections remain after round three, STOP even with progress
     continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability
 
   if this was the initial review:
