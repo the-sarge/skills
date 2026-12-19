@@ -190,8 +190,8 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 
 | Changed inputs | Selected work |
 |---|---|
-| Files under `docs/` (except the design spec below) and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
-| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional files under `docs/`. Overlapping preflight, vendor, queue or CI skill changes still run there. |
+| Files under `docs/` and root LICENSE, LICENSE.md or LICENSE.txt alone, when no row below names the file | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
+| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional inputs from the first row. Overlapping preflight, vendor, queue or CI skill changes still run there. |
 | `preflight-code-review/SKILL.md` or `_shared/REVIEW-LOOP.md` | Also run prompt assembly tests on both platforms. Preflight references, the assembler and its tests take the complete route. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
