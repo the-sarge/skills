@@ -1,7 +1,7 @@
 ---
 name: ras-verify
 description: >-
-  Use when Codex needs to run or guide a one-shot `ras verify` of a prior RAS review or consideration run, optionally pinned to a PR head SHA or model profile. Use for requests such as "run ras verify", "verify this review run", "check whether the fixes resolved that RAS review", or "verify this consideration run". Do not use for a complete review/fix/fresh-review loop; use `ras-review-loop` for that.
+  Use when Codex needs to run or guide a one-shot `ras verify` of a prior RAS review or consideration run, optionally pinned to a PR head SHA or model profile. Use for requests such as "run ras verify", "verify this review run", "check whether the fixes resolved that RAS review", or "verify this consideration run". Do not use for a complete review/fix/fresh-review loop; use `loop-review` for that.
 ---
 
 # RAS Verify
@@ -17,7 +17,7 @@ Use `ras verify` when the user wants RAS to check whether a changed PR head or l
 1. Confirm the current directory is the intended git repository.
 2. Inspect `git status --short --branch`; `ras verify` warns on dirty checkouts because verifier agents run in detached worktrees and may ignore dirty files that are not committed, pushed, or explicit consideration target/context files.
 3. Confirm the prior run id from the user, the previous RAS output, `ras status <run-id> --json`, or `ras serve`.
-4. For PR review verification, fetch the pushed PR head and use `--head <40-character-sha>` when the user or workflow needs protection against verifying the wrong commit.
+4. For PR review verification, when the user or workflow needs protection against verifying the wrong commit, use `--head <40-character-sha>` with the commit you expect RAS to verify. Take it from the pushed checkout, never from the live PR, because `--head` only fails when the two differ.
 5. For consideration verification, do not pass `--head`; RAS uses stored source metadata and document fingerprints.
 6. Check `.ras/config.yaml`, then `~/.config/ras/config.yaml` if verifier agent, model profile, or source identity behavior matters.
 7. When verification belongs to an engineering review loop, recover the source review's accepted contract and findings required by the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing). Verification is scoped to those accepted findings; it is not a fresh review.
@@ -31,10 +31,11 @@ Verify a prior run:
 ras verify <run-id>
 ```
 
-Pin PR verification to the pushed head:
+Pin PR verification to the commit you pushed, after confirming it is the live PR head:
 
 ```bash
-head="$(gh pr view <pr> --json headRefOid --jq .headRefOid)"
+head="$(git rev-parse HEAD)"
+gh pr view <pr> --repo <owner>/<repo> --json headRefOid --jq .headRefOid # must print $head
 ras verify <run-id> --head "$head"
 ```
 

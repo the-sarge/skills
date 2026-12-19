@@ -20,7 +20,7 @@ Use this skill as the router for broad RAS requests. RAS means review, adjudicat
 
 - Use `ras-inspect` for project status, run history, reports, artifacts, stale-run summaries, or `ras serve`.
 - Use `ras-review` for a one-shot GitHub PR review, posting a stored review, or an approach gate before mutating PR workflows.
-- Use `ras-review-loop` when the user explicitly asks for review, independent finding disposition, agent-performed fixes, verification, and completion against the declared evidence plan and review-round budget.
+- Use `loop-review` when the user explicitly asks for review, independent finding disposition, agent-performed fixes, verification, and completion against the declared evidence plan and review-round budget.
 - Use `ras-verify` for one-shot verification of a prior PR review or consideration run.
 - Use `ras-consider` for critique of a local PRD, design doc, implementation plan, or other repository file, especially when the next decision is whether a proposed approach is viable.
 - Use `ras-consider-resolve` for decision packets, document fixing, apply/resume/abort, or `ras fix <consider-run-id> --decisions <file>` after approach-defining decisions have been made.
@@ -34,9 +34,9 @@ Use this skill as the router for broad RAS requests. RAS means review, adjudicat
 
 Before choosing a mutating workflow, decide whether the implementation strategy is sufficiently specified. If not, route to read-only `ras-review` for PRs or `ras-consider` for plans first. In every case, treat review output as evidence and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md) before any review-driven mutation.
 
-Treat shell/process control, concurrency/lifecycle orchestration, auth/security boundaries, data migrations or destructive writes, parser/protocol rewrites, API or architecture changes, and unfamiliar dependency strategies as approach-risky by default. Apply the shared representation and approach stops before routing to mutation. Use `ras-review-loop`, `ras-implement`, `ras-consider-resolve`, or `ras fix` only when the foundation is still sound and the remaining findings are patches on that foundation.
+Treat shell/process control, concurrency/lifecycle orchestration, auth/security boundaries, data migrations or destructive writes, parser/protocol rewrites, API or architecture changes, and unfamiliar dependency strategies as approach-risky by default. Apply the shared representation and approach stops before routing to mutation. Use `loop-review`, `ras-implement`, `ras-consider-resolve`, or `ras fix` only when the foundation is still sound and the remaining findings are patches on that foundation.
 
-If the user explicitly asks for a complete mutating loop, use the manual `ras-review-loop`, which composes the shared review budget and disposition policy. Severity alone does not establish a foundational stop.
+If the user explicitly asks for a complete mutating loop, use the manual `loop-review`, which composes the shared review budget and disposition policy. Severity alone does not establish a foundational stop.
 
 ## Broad Status Pattern
 

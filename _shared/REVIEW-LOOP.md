@@ -79,6 +79,8 @@ RAS findings, severities, `Fix First` labels, required actions, and verification
 
 RAS `--prompt` and `--prompt-file` replace the effective `review.prompt` for that run. Carry its applicable instructions into the briefing outside the quoted contract unless the operator explicitly supersedes them. Refer unresolved conflicts to the operator before launch.
 
+Use the accepted contract the invoking workflow supplies. When it supplies none, such as when a user asks for a review loop on an existing PR, quote the linked issue's acceptance criteria and the PR body verbatim as the contract, mark any briefing item you infer, and record that source in the review history. Ask the user only if those sources conflict or give no checkable outcome.
+
 Brief every review of an engineering contract with:
 
 - Acceptance criteria quoted verbatim from the normative source.
@@ -173,24 +175,26 @@ Verification is scoped to the independently accepted findings from its source re
 Decide the replacement review once, after disposing of the initial review, for its whole accepted `fix-now` set:
 
 - No accepted `fix-now` findings: no replacement review.
-- Every accepted fix is docs-only polish: apply the docs-only polish rule in the low/nit policy; no RAS verification or replacement review.
+- Every accepted fix is docs-only polish: apply the docs-only polish rule in the low/nit policy; no RAS verification or replacement review. The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.
 - Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review. The size of the fixes does not change this.
 
-The replacement review is the last ordinary review round. If that replacement finds a later new non-critical root, normally use `defer` or `stop-for-decision` rather than beginning another fix/verify/review cycle. Only a directly in-scope critical safety defect may override the review-round budget, and that override must be recorded explicitly. A [base-update review](MERGE-PATH.md#when-the-default-branch-advances) sits outside this budget.
+The replacement review is the last ordinary review round. Disposition its findings as usual. Fix its accepted `fix-now` findings, verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review. A valid new root outside the accepted contract is `defer` or `stop-for-decision`. Only a directly in-scope critical safety defect may override the review-round budget, and that override must be recorded explicitly. A [base-update review](MERGE-PATH.md#when-the-default-branch-advances) sits outside this budget.
 
-When the invoking workflow requires review and verification wrapper skills, those skills are mandatory. The operation names in the pseudocode below are conceptual, not permission to invoke the RAS CLI directly. If a required wrapper skill is unavailable, stop and report the missing dependency rather than falling back to `ras review` or `ras verify`.
+Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop. The operation names in the pseudocode below are conceptual, not permission to bypass those skills. If either is unavailable, stop and report the missing dependency rather than falling back to the RAS CLI.
+
+A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it. Never advance on partial output.
 
 ```text
 RAS review after preparation:
   before initial dispatch, require the live PR head and target to match the preparation receipt
-  obtain a fully briefed fresh review through the invoking workflow's required review skill
+  obtain a fully briefed fresh review through `ras-review`
   before accepting the initial review, require its recorded head_sha and base_ref in the RAS context to match that same receipt
   independently disposition every substantive finding
   if any finding is stop-for-decision:
     STOP, preserve the branch, and return to the invoking skill's decision branch
   if there are no fix-now findings:
     report defer/reject findings and apply the low/nit policy
-    done
+    finish
 
   for each fix-now finding:
     derive the precise invariant, in-contract semantic sibling family, and enforcement owner
@@ -200,13 +204,13 @@ RAS review after preparation:
     STOP, preserve the branch, and report the evidence
   if every fix-now finding is docs-only polish:
     apply the docs-only polish rule
-    done
+    finish
 
   inner fix loop:
     fix only the accepted in-contract semantic family at its enforcement owner
     run focused regressions for the fixes and any other checks due at this stage
     push the branch update
-    verify the source review through the invoking workflow's required verification skill at the exact pushed head
+    verify the source review through `ras-verify` at the exact pushed head
     run repeat Test Reliability alongside source verification at the exact pushed head
     collect all required results before editing or advancing
     independently disposition unresolved and new observations from each
@@ -215,10 +219,13 @@ RAS review after preparation:
     continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability
 
   if this was the initial review:
-    run one fully briefed replacement review
-    disposition later new roots under the review-round budget
+    run one fully briefed replacement review and repeat from its dispositions
   else:
-    done
+    finish
+
+finish:
+  complete repeat Test Reliability through the current head and resolve its findings
+  done
 ```
 
 Before replacement review or review completion, complete [repeat Test Reliability](#repeat-test-reliability) through the current head, including when no verification was due. Resolve uncovered changes in their originating phase. Keep the replacement decision tied to the initial RAS fix set.

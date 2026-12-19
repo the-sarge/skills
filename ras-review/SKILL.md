@@ -1,7 +1,7 @@
 ---
 name: ras-review
 description: >-
-  Use when Codex needs to run or guide a one-shot `ras review` of a GitHub pull request, optionally with posting, model profile, reviewer selection, context shape, delivery mode, timeout, or operator guidance. Use for requests such as "run ras review on PR 42", "review this PR with RAS", "post a RAS review", or "run a fresh RAS review". Prefer it as the read-only approach gate before fixes or loops when a finding could invalidate the implementation strategy. Do not use when the user asks for a complete review/fix/verify loop; use `ras-review-loop` for that.
+  Use when Codex needs to run or guide a one-shot `ras review` of a GitHub pull request, optionally with posting, model profile, reviewer selection, context shape, delivery mode, timeout, or operator guidance. Use for requests such as "run ras review on PR 42", "review this PR with RAS", "post a RAS review", or "run a fresh RAS review". Prefer it as the read-only approach gate before fixes or loops when a finding could invalidate the implementation strategy. Do not use when the user asks for a complete review/fix/verify loop; use `loop-review` for that.
 ---
 
 # RAS Review
@@ -58,7 +58,7 @@ Post during the run only when the user asks:
 ras review <pr-url-or-number> --post
 ```
 
-Add operator guidance:
+Add operator guidance. Either flag replaces the configured `review.prompt` for that run, so carry its applicable instructions into yours as the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) describes:
 
 ```bash
 ras review <pr> --prompt "Review correctness, security, migrations, and tests."
@@ -100,12 +100,12 @@ to prevent.
 Useful controls:
 
 ```bash
-ras review <pr> --agents codex,claude
 ras review <pr> --model-profile deep-review
 ras review <pr> --context-shape tiered --delivery-mode auto
-ras review <pr> --timeout-seconds 900
 ras review <pr> --no-adjudication
 ```
+
+Use the configured reviewer panel and timeout. Pass `--agents` or `--timeout-seconds` only when the user explicitly asks to change them.
 
 Use `--no-adjudication` only when the user explicitly wants faster, less processed output or adjudicator agents are unavailable.
 
@@ -133,7 +133,7 @@ Apply the shared review loop's severity-independent low/nit policy when judging 
 
 If independent disposition produces `stop-for-decision`, summarize the operator choice: abandon or redesign, patch in place with an expanded contract, or split follow-up work. Do not escalate merely because RAS used critical/high severity, and do not silently fix a valid but adjacent issue.
 
-If the user asks to fix findings after a review, do not silently start a complete loop. Independently disposition the findings, fix only the `fix-now` set as requested, and use `ras-review-loop` only when they ask for review/fix/verify iteration. Follow the shared automated-fixer safety policy.
+If the user asks to fix findings after a review, do not silently start a complete loop. Independently disposition the findings, fix only the `fix-now` set as requested, and use `loop-review` only when they ask for review/fix/verify iteration. Follow the shared automated-fixer safety policy.
 
 When the review is part of a manual loop, apply the shared [approach stops](../_shared/REVIEW-LOOP.md#approach-stops) and [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm) to its result.
 

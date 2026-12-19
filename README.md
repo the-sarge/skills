@@ -73,7 +73,6 @@ operation is not yet clear. The rest map to one RAS operation each:
 | --- | --- |
 | `ras-review` | one-shot multi-agent review of a pull request |
 | `ras-verify` | re-check a prior run against an exact head |
-| `ras-review-loop` | agent-judged manual review/fix/verify iteration |
 | `ras-consider` | critique a local document with no PR |
 | `ras-consider-resolve` | apply decisions back to that document |
 | `ras-implement` | drive a work item through an isolated local builder under the shared safety policy |
@@ -96,7 +95,7 @@ After every batch of corrections, [Test Reliability](_shared/REVIEW-LOOP.md#repe
 
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
-`loop-review` and `loop-review-merge` run a PR through the review loop on its own.
+`loop-review` runs an existing PR through the review loop and stops before certification and merge; `loop-review-merge` continues through merge.
 `dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `writing-tests` guides test-design craft and upfront reliability against the shared [portfolio testing standard](_shared/TESTING-STANDARD.md) (standalone or paired with `tdd`). `standardize-github-ci`, `audit-tests`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy, test-suite auditing, and local tool access (`audit-tests` is explicitly user-invoked to sweep and challenge one repository's tests against the portfolio testing standard, plan targeted changes, route approved work through the repository's existing workflow, and verify drift).
 
 `orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and the vendored `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
