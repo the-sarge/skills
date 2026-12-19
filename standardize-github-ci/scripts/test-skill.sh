@@ -2468,7 +2468,16 @@ require_loop_rule 'Use the current committed candidate and its merge base with t
 require_merge_rule 'For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward.'
 require_loop_rule 'Use the installed [repeat Test Reliability procedure](../preflight-code-review/SKILL.md#repeat-test-reliability)'
 require_loop_rule 'run repeat Test Reliability alongside source verification at the exact pushed head'
-require_loop_rule 'continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability'
+# Verification scope checks
+require_loop_rule '### Verification fixes'
+require_loop_rule 'Fix every in-scope `fix-now` finding regardless of who discovered it or when, including regressions introduced by corrections.'
+require_loop_rule 'Compare only obligations already open at the start of the round.'
+require_loop_rule 'Carry unresolved and newly accepted obligations into the next round under the same source and remaining budget.'
+require_loop_rule 'Require focused evidence at the current head for each additional fix'
+require_loop_rule 'continue for all outstanding fix-now findings under Verification fixes'
+rg -Fq '[verification fixes](../_shared/REVIEW-LOOP.md#verification-fixes)' "$repo_root/implement-architecture-slice/SKILL.md" || fail 'slice: use shared verification fix authority'
+reject_retired_wording -F -e 'continue only for unresolved fix-now findings from the source review' -e 'a repair must address an unresolved accepted source finding'
+# End verification scope checks
 require_merge_rule 'Before certifying, confirm a valid [Test Reliability](REVIEW-LOOP.md#repeat-test-reliability) report covers the exact candidate, directly or through a base update that carries review evidence forward.'
 rg -Fq 'Every initial preparation dispatches Standards, Spec, Counterexample, Claims and Test Reliability.' "$repo_root/preflight-code-review/SKILL.md" \
   || fail 'preflight-code-review/SKILL.md: initial preparation must dispatch all five reviewers'
