@@ -1,4 +1,4 @@
 interface:
   display_name: "Preflight Code Review"
-  short_description: "Pinned-diff preflight with conditional Test Reliability"
+  short_description: "Pinned-diff preflight with five read-only reviewers"
   default_prompt: "Use $preflight-code-review for the preparation pass of the active shared PR review loop."

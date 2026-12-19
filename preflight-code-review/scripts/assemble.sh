@@ -10,18 +10,13 @@ if [[ $# == 4 && $4 == reliability-only ]]; then
   roles=("Test Reliability")
   plan=no-plan
   source_kind=branch
-elif [[ $# == 6 ]]; then
+elif [[ $# == 5 ]]; then
   required+=(standards)
-  roles=(Standards Spec Counterexample Claims)
-  case "$4" in
-    tests) roles+=("Test Reliability") ;;
-    no-tests) ;;
-    *) fail 'select tests or no-tests' ;;
-  esac
-  plan=$5
-  source_kind=$6
+  roles=(Standards Spec Counterexample Claims "Test Reliability")
+  plan=$4
+  source_kind=$5
 else
-  echo 'usage: bash assemble.sh BASE CANDIDATE INPUT_DIR tests|no-tests plan|no-plan pr|branch' >&2
+  echo 'usage: bash assemble.sh BASE CANDIDATE INPUT_DIR plan|no-plan pr|branch' >&2
   echo '       bash assemble.sh BASE CANDIDATE INPUT_DIR reliability-only' >&2
   exit 2
 fi
