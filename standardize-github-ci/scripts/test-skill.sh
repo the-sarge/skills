@@ -2444,18 +2444,18 @@ for workflow in planit implement-architecture-slice loop-review loop-review-merg
 done
 
 # A bounded change can use named tests. Broader risks still require unfiltered suites.
-require_loop_rule 'When required pre-merge CI skips Go tests, [plan Go package coverage](#go-package-coverage)'
-require_loop_rule 'Include every touched Go package and every affected consumer package'
-require_loop_rule 'An isolated read with known callers can be certified with named tests'
-require_loop_rule 'Run with `-count=1` and verify that each selected test ran'
-require_loop_rule 'Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts'
-require_loop_rule 'when impact is uncertain or named tests leave gaps'
+require_loop_rule 'When required pre-merge CI skips Go tests, [plan Go package coverage](MERGE-PATH.md#go-package-coverage)'
+require_merge_rule 'Include every touched Go package and every affected consumer package'
+require_merge_rule 'An isolated read with known callers can be certified with named tests'
+require_merge_rule 'Run with `-count=1` and verify that each selected test ran'
+require_merge_rule 'Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts'
+require_merge_rule 'when impact is uncertain or named tests leave gaps'
 require_merge_rule 'Keep coverage for unrelated advances'
 reject_retired_wording -F -e 'plan complete Go package suites' -e 'A passing `-run` selection cannot certify a package'
-require_loop_rule 'run `go test -count=1 <packages...>` without test filters or `-race`'
-require_loop_rule 'Account for every reviewer-reported omission'
-require_merge_rule 'Before signing the receipt, [reconcile Go package coverage](REVIEW-LOOP.md#go-package-coverage)'
-require_merge_rule 'reassess [Go package coverage](REVIEW-LOOP.md#go-package-coverage) against the prospective merge tree'
+require_merge_rule 'run `go test -count=1 <packages...>` without test filters or `-race`'
+require_merge_rule 'Account for every reviewer-reported omission'
+require_merge_rule 'Before signing the receipt, [reconcile Go package coverage](#go-package-coverage)'
+require_merge_rule 'reassess [Go package coverage](#go-package-coverage) against the prospective merge tree'
 require_merge_rule 'including new callers or tests in previously covered packages'
 
 # The specialist can follow corrections while full preparation stays single-pass.
@@ -2485,7 +2485,7 @@ reject_retired_wording -F -e 'a justified omission' -e 'Select the specialist wh
 
 # Replacement review: one decision for the whole accepted fix set; polish by effect.
 require_loop_rule 'once, for the whole accepted fix set from the initial review'
-require_loop_rule 'Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review.'
+require_loop_rule 'Only a nonempty set containing a non-polish fix requires one fully briefed replacement review, regardless of size.'
 require_loop_rule 'if every fix-now finding is docs-only polish:'
 require_loop_rule 'A change to a rule, command or instruction is never polish'
 require_loop_rule 'apply the edits, skip another RAS review/verify cycle, run lightweight local docs checks, and report that the RAS rerun was skipped by policy; certify the final head as usual'
@@ -2499,8 +2499,11 @@ reject_retired_wording \
 # bounded end after the replacement review. `loop-review` is the only review-only loop.
 require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop.'
 require_loop_rule 'A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it.'
-require_loop_rule 'verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review.'
-require_loop_rule 'The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.'
+require_loop_rule 'The replacement review is the last ordinary review round.'
+require_loop_rule 'complete repeat Test Reliability through the current head and resolve its findings'
+require_loop_rule 'verify the source review through `ras-verify` at the exact pushed head'
+require_loop_rule 'if this was the initial review and replacement is owed:'
+require_loop_rule 'run one fully briefed replacement review and repeat from its dispositions'
 require_loop_rule 'Allow at most three verification rounds per source review'
 require_loop_rule 'Stop if the same failure persists after that alternative'
 require_loop_rule 'if required corrections remain after round three, STOP even with progress'
@@ -2722,8 +2725,8 @@ $out"
 
 
 require_loop_rule 'any declared post-merge CI health query, verified base ref, and automated-incident OmniFocus exclusion'
-require_loop_rule 'checking any declared [post-merge CI health](MERGE-PATH.md#post-merge-ci-health-opt-in) as that path requires'
-require_loop_rule 'honoring any declared [automated-incident OmniFocus exclusion](MERGE-PATH.md#post-merge-ci-health-opt-in)'
+require_merge_rule 'checking any declared [post-merge CI health](#post-merge-ci-health-opt-in) as that path requires'
+require_merge_rule 'honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in)'
 require_merge_rule 'Immediately before merging, perform the final dispatch check: re-read live `headRefOid`, `baseRefName`, and `mq mode --base <target>`.'
 require_merge_rule 'only when head, target, and `direct` mode remain unchanged, merge with `gh pr merge --squash --match-head-commit <head>`.'
 require_merge_rule '## Post-merge CI health (opt-in)'
@@ -2783,8 +2786,26 @@ done
 # Instructions outside this repository still link to REVIEW-LOOP.md#merge-path.
 require_loop_rule '## Merge path'
 require_loop_rule '[MERGE-PATH.md](MERGE-PATH.md#merge-path)'
-# Review-only runs open MERGE-PATH.md on these conditions alone, so the rules for
-# updating the branch before preparation stay in the review file.
+# Keep the handoff and the early, conditional reads discoverable.
+require_loop_rule '[issue-closing rule](MERGE-PATH.md#issue-closing-rule)'
+require_merge_rule '## Issue-closing rule'
+require_merge_rule '### Go package coverage'
+require_merge_rule '## Post-merge completion'
+require_merge_rule 'Only for a merge to the default branch'
+for caller in planit implement-architecture-slice loop-review-merge; do
+  rg -Fq '../_shared/MERGE-PATH.md#post-merge-completion' "$repo_root/$caller/SKILL.md" || fail "$caller: missing post-merge handoff"
+done
+require_merge_rule '### Deferred-finding revalidation'
+require_merge_rule 'Re-check the claim against the **merged** commit'
+require_merge_rule 'NEVER draft or reserve the journal account before the main work has merged.'
+require_loop_rule 'do not use `ras review-fix`, `ras review-loop`, PR-backed `ras implement`'
+awk '
+  /^## For each PR$|^## Review loop$|^#+ (Go package coverage|Deferred-finding revalidation|Post-merge completion|Issue-closing rule)$/ { bad=1 }
+  /ras review-fix/ { bans++ }
+  /^### Review procedure$/ { procedures++ }
+  END { exit (bad || bans != 1 || procedures != 1) }
+' "$review_loop" || fail 'review loop: keep one procedure and fixer policy and leave integration rules in MERGE-PATH.md'
+reject_retired_wording -F -e 'REVIEW-LOOP.md#for-each-pr' -e 'REVIEW-LOOP.md#deferred-finding-revalidation' -e 'REVIEW-LOOP.md#go-package-coverage'
 require_loop_rule 'Read that file before a preparation base update, when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding.'
 require_loop_rule 'If the candidate lacks the fetched target tip, update the branch'
 require_loop_rule "Record the update in the PR's review history"
@@ -2793,7 +2814,7 @@ require_merge_rule 'GitHub is the sole authoritative repository-wide merge coord
 require_merge_rule 'never automatically resubmit'
 require_merge_rule 'Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments.'
 require_merge_rule 'If the mode flips to `queue` after valid direct CI completed, issue zero `gh pr merge` commands'
-require_loop_rule 'use `Refs #N` rather than auto-closing keywords in `queue` mode'
+require_merge_rule 'use `Refs #N` rather than auto-closing keywords in `queue` mode'
 require_merge_rule 'Retargeting a PR invalidates prior hosted CI evidence in every mode'
 require_merge_rule 'compare/<landed>...<target>` is `identical` or `ahead`'
 require_merge_rule 'cannot retroactively rescue a failed or missing attempt 1'

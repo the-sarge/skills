@@ -17,6 +17,6 @@ Apply shared [contract closure](../_shared/CONTRACT-CLOSURE.md) only after [find
 
 Treat uncommitted changes you did not make as user-owned. Force-push only when the user explicitly asks. Run `git diff --check HEAD` on every correction, including docs-only polish, before committing it.
 
-The skill is complete when the shared bounded review completion criterion is met. Leave certification, merge, journal, and tracking to the invoking workflow.
+Stop at the finish of the shared [review procedure](../_shared/REVIEW-LOOP.md#review-procedure). Leave certification, merge, journal, and tracking to the invoking workflow.
 
 Report the final status, PR URL and head, review and verification run IDs, every disposition with a concise rationale, the checks that passed, the checks left for later stages, and any retained worktree or blocker. Include deferred, rejected, failed and unresolved findings.

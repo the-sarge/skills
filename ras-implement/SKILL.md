@@ -14,7 +14,7 @@ Use `ras implement` when the user wants RAS to orchestrate implementation in an 
 
 Local mode leaves the final code on the implementation branch/worktree printed by the command. It is not automatically merged into the original checkout and it does not post to GitHub by default.
 
-RAS also exposes a PR-backed mode that pushes the implementation branch, opens a draft PR, and feeds review-gate output back to a builder. The shared [automated-fixer safety policy](../_shared/REVIEW-LOOP.md) currently prohibits that mode.
+RAS also exposes a PR-backed mode that pushes the implementation branch, opens a draft PR, and feeds review-gate output back to a builder. The shared [automated-fixer safety policy](../_shared/REVIEW-LOOP.md#automated-fixer-safety-policy) currently prohibits that mode.
 
 ## Approach Risk Gate
 
@@ -49,7 +49,7 @@ Prefer a markdown file when the work is non-trivial, needs reviewable acceptance
 
 ### Route Structured Dispositions
 
-Before turning a prior run into implementation, inspect it with `ras show <run-id> --json`. Treat synthesis dispositions as review evidence, not workflow commands, and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md):
+Before turning a prior run into implementation, inspect it with `ras show <run-id> --json`. Treat synthesis dispositions as review evidence, not workflow commands, and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md#finding-disposition):
 
 - `fix_first`: include only when the current agent confirms it is `fix-now` against the accepted work contract and the user requested mutation.
 - `follow_up` with `needs_more_evidence`: report it and offer investigation; exclude it from builder work.
@@ -146,7 +146,7 @@ Retry with a revised work item rather than repeating the same command when:
 
 Good retries narrow the scope, add specific failing tests or files, attach a prior review run with `--context run:<run-id>`, and reduce `--max-iters` until the loop is behaving predictably.
 
-When later review is requested, apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md). Do not let severity, category, or a `Fix First` label substitute for technical validity, task relevance, scope, and proportionality.
+When later review is requested, apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md#finding-disposition). Do not let severity, category, or a `Fix First` label substitute for technical validity, task relevance, scope, and proportionality.
 
 ## Safety Notes
 

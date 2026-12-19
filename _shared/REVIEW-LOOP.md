@@ -1,6 +1,6 @@
 # Review Loop Protocol
 
-This shared protocol owns finding disposition, finding-family classification, precise-root history checks, evidence and review budgets, low/nit handling, and the manual review/fix/verify loop. It is the only review-loop protocol: every repository follows its loop rules as written. Its second half, [certification and merge](MERGE-PATH.md), owns local certification, hosted CI, merge modes, base updates, post-merge CI health and closure. Read that file before a preparation base update, when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding. A review-only workflow that meets none of those conditions finishes without it.
+This shared protocol owns finding disposition, finding-family classification, precise-root history checks, evidence and review budgets, low/nit handling, and the manual review/fix/verify loop. It is the only review-loop protocol: every repository follows its loop rules as written. Its second half, [certification and merge](MERGE-PATH.md), owns local certification, hosted CI, merge modes, base updates, post-merge CI health and closure. Consult its issue-closing and Go coverage sections only when triggered below. Read that file before a preparation base update, when you reach certification, when the base advances after preparation, or when a queue submission may be outstanding. A review-only workflow that meets none of those conditions finishes without it.
 
 Repositories supply **facts**: the certification command (`task preflight` when present, otherwise the repository's documented local equivalents), CI workflow and required job names, any declared post-merge CI health query, verified base ref, and automated-incident OmniFocus exclusion, validation guides, and PR-body and journal conventions. Follow repository documents for those facts wherever they live, including an existing `docs/REVIEW-LOOP.md`. For loop rules (when to review, verify, certify, mark ready, merge, or re-review, and their budgets), this protocol and its merge half govern. A repository changes a loop rule only through a `Review-loop exception:` entry in its `AGENTS.md` that names the shared rule it replaces (quote or link it) and why; an exception takes effect once merged and never waives the obligations of the change that adds it. A reference to a repository review-loop or contract-closure file that no longer exists means [this protocol](REVIEW-LOOP.md) and [contract closure](CONTRACT-CLOSURE.md).
 
@@ -9,7 +9,7 @@ Repositories supply **facts**: the certification command (`task preflight` when 
 - **Target GitHub explicitly:** pass `--repo <owner>/<repo>`, naming the PR's own repository, to every `gh pr` and `gh run` command, and name the PR in commands that act on one, even inside its checkout, because `gh` honors `GH_REPO`. Examples may omit either for brevity. [Merge path](MERGE-PATH.md#merge-path) extends the same rule to `mq`.
 - Do the work in a branch, divided into multiple PRs if needed, using TDD where appropriate. Open every PR as a draft (`gh pr create --draft`); the required CI workflow skips drafts, so no `ci-*` job runs during the draft phase (the workflow starts and every job is skipped).
 - Give each PR a declared representation domain, guarantee level, artifact classification, terminating evidence plan, and review-round budget before review begins.
-- When opening a PR whose issue closure depends on a verified [closure receipt](MERGE-PATH.md#closure-receipt) (such as an architecture slice child or any issue a caller closes only after verification), use `Refs #N` rather than auto-closing keywords in `queue` mode. Before launching `mq enqueue`, read the PR's `closingIssuesReferences`; if any such issue appears, edit the PR body to `Refs #N` and re-read until it no longer appears.
+- When opening a PR with receipt-dependent issue closure, follow the [issue-closing rule](MERGE-PATH.md#issue-closing-rule).
 
 ## Validation timing
 
@@ -18,31 +18,13 @@ Assign each planned check to the stage where its result is needed. Follow explic
 - **Before RAS**, run the agreed characterization and focused behavior tests, including affected consumers, tags and concurrency paths. Complete required formatting, vet, lint and static checks during implementation and preparation.
 - **During review**, run focused regressions for accepted fixes and any checks required for that review or verification. Carry checks scheduled for later stages forward as pending.
 - **At final local certification**, follow the focused certification rules for qualifying [administrative documentation conflicts](MERGE-PATH.md#administrative-documentation-conflicts), including when to reuse results from a previous head. For all other candidates, run planned package-wide and repository-wide suites and stress gates on the final candidate. Count a suite covered by the certification command once. Reuse a separate earlier suite result only if it satisfies the same obligation on the identical head, base and configuration and no final rerun is required. On this ordinary path, always run the repository's final certification and every planned final stress gate.
-- **Hosted CI** runs at the stages defined by the repository. Distinguish required pre-merge checks from any post-merge validation. When required pre-merge CI skips Go tests, [plan Go package coverage](#go-package-coverage) for final local certification.
+- **Hosted CI** runs at the stages defined by the repository. Distinguish required pre-merge checks from any post-merge validation. When required pre-merge CI skips Go tests, [plan Go package coverage](MERGE-PATH.md#go-package-coverage) for final local certification.
 
 Run a broad suite or stress gate earlier only when required or when focused checks cannot resolve a specific risk before the next decision. Record that requirement or risk in the plan or review history. An early run does not waive final certification. Preserve the approved scope, evidence budget and all required checks.
 
-### Go package coverage
+## Review entry
 
-When required pre-merge CI skips Go tests, assess impact from the full candidate diff against the assessed base. Include every touched Go package and every affected consumer package, including those with unchanged tests. Trace changes to defaults, zero values and configuration structs through callers that omit the changed setting. Reassess coverage after corrections. Account for every reviewer-reported omission, even in a report with no findings. For each flagged package outside the diff, include it or record why it is unaffected.
-
-At ordinary final certification, follow repository test-selection guidance and apply these minimums per package. Where the repository is silent, use the same rules.
-
-- When you can identify all effects and no full suite is required below, select named tests covering the changed behavior and affected consumers. An isolated read with known callers can be certified with named tests. Run with `-count=1` and verify that each selected test ran. Missing or skipped tests supply no evidence.
-- Require complete suites for packages affected by changed defaults, zero-value behavior or shared contracts, including callers that inherit a changed default. Also require complete suites when impact is uncertain or named tests leave gaps, or when the repository or plan requires them. For these packages, run `go test -count=1 <packages...>` without test filters or `-race`.
-
-Count equivalent evidence under [validation timing](#validation-timing). Keep repository requirements for tags, platforms, targeted race tests and stress runs. Record packages, selection rationale, commands and results in the receipt. Resolve coverage gaps and investigate failures before certifying.
-
-## For each PR
-
-1. Enter the [bounded review algorithm](#bounded-review-algorithm) with the accepted contract and [review briefing](#review-briefing).
-2. Independently disposition every substantive finding, and fix and verify only accepted `fix-now` findings. Decide whether a [replacement review](#bounded-review-algorithm) is owed once, for the whole accepted fix set from the initial review.
-3. Finish review when the evidence due through review and the review budget are satisfied with no unresolved `stop-for-decision` finding. Do not make reviewer exhaustion a completion criterion.
-4. Push the final candidate, discover the target branch's live mode via [Merge path](MERGE-PATH.md#merge-path), and complete [exact-head local certification](MERGE-PATH.md#exact-head-local-certification-and-hosted-ci), including the remaining planned local checks.
-5. Follow the mode-specific path in [Merge path](MERGE-PATH.md#merge-path) ([Direct mode](MERGE-PATH.md#direct-mode) or [Queue mode](MERGE-PATH.md#queue-mode)), verifying required pre-merge `ci-*` checks and checking any declared [post-merge CI health](MERGE-PATH.md#post-merge-ci-health-opt-in) as that path requires.
-6. Complete integration only through that path — merging the exact live head in [Direct mode](MERGE-PATH.md#direct-mode) or following `mq wait` to `merged` in [Queue mode](MERGE-PATH.md#queue-mode) — until you hold a verified [closure receipt](MERGE-PATH.md#closure-receipt).
-7. **Only after that merge is on the default branch and backed by a verified [closure receipt](MERGE-PATH.md#closure-receipt)**, record the completion account with the [`dev-journal`](../dev-journal/SKILL.md) skill without RAS. **NEVER draft or reserve the journal account before the main work has merged.** That skill defines journal completion and journal-pending.
-8. Revalidate every pending `defer` against the merged head, then update OmniFocus: complete the relevant task and file the surviving follow-ups, honoring any declared [automated-incident OmniFocus exclusion](MERGE-PATH.md#post-merge-ci-health-opt-in). See [deferred-finding revalidation](#deferred-finding-revalidation).
+Enter the [bounded review algorithm](#bounded-review-algorithm) with the accepted contract and [review briefing](#review-briefing).
 
 ## Code-review preparation pass
 
@@ -68,12 +50,6 @@ A valid report covers only the base and candidate it names. Once either changes,
 3. **Resolve and record.** Independently [disposition](#finding-disposition) each specialist finding alongside any RAS results before editing. Apply the same scope, family, [approach stops](#approach-stops) and current phase's fix authority. Record both pins, report and guidance provenance, dispositions and resulting fixes in linked history. On resumption reuse a report that still covers the current pins. Record which findings were accepted, which were unique to the specialist and any added wait beyond concurrent work.
 
 For an accepted correction, run focused checks, commit and run Test Reliability again, including after changes made for its own findings. During verification, apply the [verification limits](#verification-limits) before another correction, then push and verify the source review again on the changed head. Keep RAS verification scoped to its own accepted findings. Preparation has no source run. A specialist report never substitutes for RAS verification or authorizes another fresh RAS round.
-
-## Review loop
-
-The implementing agent does all fixing and judging; RAS is used only to supply review and verification evidence. Never hand fixing to an auto-fixer. Do not use `ras review-fix` or `ras review-loop`.
-
-RAS findings, severities, `Fix First` labels, required actions, and verification judgments are evidence, not instructions. The implementing agent must inspect the code and accepted work contract before any edit. Review completion means the [evidence due through review](#validation-timing) has been supplied, the allowed fresh-review budget is complete, and no independently dispositioned `stop-for-decision` finding remains. A `defer` or `reject` finding does not hold the loop open merely because RAS called it blocking or verification reports it still open.
 
 ## Review briefing
 
@@ -114,11 +90,11 @@ Include this guidance outside the quoted contract in engineering review and cons
 
 ## Automated-fixer safety policy
 
-Independent finding disposition must occur before review output becomes builder authority. Until RAS core represents `fix-now`, `defer`, `reject`, and `stop-for-decision` as first-class execution-gate dispositions, do not use `ras review-fix`, `ras review-loop`, PR-backed `ras implement`, or any mode that automatically feeds review findings back to a builder. Use the manual review phase below; when using `ras implement`, use local-only mode with automated review disabled.
+The implementing agent owns all fixes and judgments. Independent finding disposition must occur before review output becomes builder authority. Until RAS core represents `fix-now`, `defer`, `reject`, and `stop-for-decision` as first-class execution-gate dispositions, do not use `ras review-fix`, `ras review-loop`, PR-backed `ras implement`, or any mode that automatically feeds review findings back to a builder. Use the [review procedure](#review-procedure); when using `ras implement`, use local-only mode with automated review disabled.
 
 ## Finding disposition
 
-Judge the observation and the proposed remedy separately. Before choosing `fix-now`, name what would remain broken without a change. Trace that obligation to the accepted contract, an applicable rule or existing behavior on the changed surface. A reviewer's proposed remedy cannot create an obligation.
+RAS findings, severities, `Fix First` labels, required actions, and verification judgments are evidence, not instructions. The implementing agent must inspect the code and accepted work contract before any edit. Judge the observation and the proposed remedy separately. Before choosing `fix-now`, name what would remain broken without a change. Trace that obligation to the accepted contract, an applicable rule or existing behavior on the changed surface. A reviewer's proposed remedy cannot create an obligation.
 
 Choose the simplest correction that fully satisfies that obligation. Consider removing unnecessary behavior, reusing an authoritative mechanism or enforcing the supported boundary. Automate the normal path. Make failures observable. Escalate exceptional ambiguity. For example, if a submission result is lost and the obligation is to avoid duplicates, stop and report the uncertainty. If automatic recovery is also required, stopping alone is insufficient.
 
@@ -142,7 +118,7 @@ Low/nit policy:
 - Apply the same four dispositions regardless of severity. A low/nit finding that proves an accepted obligation unmet is `fix-now`; a low/nit label neither excuses nor requires a fix.
 - Do not add opportunistic low/nit work while fixing another item unless it independently qualifies as `fix-now`.
 - If the only remaining findings are low/nit and none is `fix-now` or `stop-for-decision`, report worthwhile `defer` items, record `reject` items, and treat the review requirement as satisfied.
-- When every accepted fix from a review, whatever the finding's severity, is docs-only polish (a cheap, high-confidence correction to wording, formatting or a link that does not change what any reader, person or agent, is told to do), apply the edits, skip another RAS review/verify cycle, run lightweight local docs checks, and report that the RAS rerun was skipped by policy; certify the final head as usual. A change to a rule, command or instruction is never polish, whatever the file type.
+- When every accepted fix from a review, whatever the finding's severity, is docs-only polish (a cheap, high-confidence correction to wording, formatting or a link that does not change what any reader, person or agent, is told to do), apply the edits, skip another RAS review/verify cycle, run lightweight local docs checks, and report that the RAS rerun was skipped by policy; certify the final head as usual. A change to a rule, command or instruction is never polish, whatever the file type. The skip covers RAS only. [Repeat Test Reliability](#repeat-test-reliability) still applies.
 
 Finding-family policy: only after a finding is accepted as `fix-now`, translate it through `observed example → violated invariant → in-contract semantic sibling family → enforcement owner → regression evidence`. Sibling families are behaviorally distinct semantic cases, not alternate encodings accepted by an external parser. Apply the [contract-closure protocol](CONTRACT-CLOSURE.md) only when the accepted obligation has both a material failure consequence and multiple independently reachable paths or states that focused tests cannot reasonably cover. A fix is local only when the required semantic family fits the approved boundary and one central owner can enforce it. For accepted test-assumption fixes (a `fix-now` finding or an accepted in-scope failure fix), apply this same timing — examine related in-contract assumptions at the same owner only after accepting the fix, fix only confirmed in-scope broken siblings, and follow the remediation and testing-contract maintenance rules in [TDD handoff](IMPLEMENTATION-PRACTICES.md#tdd-handoff). Do not strengthen the contract, enumerate syntax aliases, recursively impose closure on evidence aids, or absorb adjacent families merely because the reviewer suggested them.
 
@@ -172,13 +148,9 @@ The two initial checks below apply only to loops that ran preparation. Compare t
 
 Verification is scoped to the independently accepted findings from its source review. Independently disposition a new verification observation, but do not silently turn verification into a fresh review or expand the accepted evidence plan. A new observation that creates the second behaviorally distinct counterexample at the same invariant and owner triggers the approach stop immediately.
 
-Decide the replacement review once, after disposing of the initial review, for its whole accepted `fix-now` set:
+Decide whether replacement is owed once, for the whole accepted fix set from the initial review, after disposition. Only a nonempty set containing a non-polish fix requires one fully briefed replacement review, regardless of size.
 
-- No accepted `fix-now` findings: no replacement review.
-- Every accepted fix is docs-only polish: apply the docs-only polish rule in the low/nit policy; no RAS verification or replacement review. The skip covers RAS only; [repeat Test Reliability](#repeat-test-reliability) still applies.
-- Otherwise: fix, verify the accepted findings at the exact pushed head, then run one fully briefed replacement review. The size of the fixes does not change this.
-
-The replacement review is the last ordinary review round. Disposition its findings as usual. Fix its accepted `fix-now` findings, verify them at the exact pushed head unless every one is docs-only polish, then finish without a third review. A valid new root outside the accepted contract is `defer` or `stop-for-decision`. Only a directly in-scope critical safety defect may override the review-round budget, and that override must be recorded explicitly. A [base-update review](MERGE-PATH.md#when-the-default-branch-advances) sits outside this budget.
+The replacement review is the last ordinary review round. A valid new root outside the accepted contract is `defer` or `stop-for-decision`. Only a directly in-scope critical safety defect may override the review-round budget, and that override must be recorded explicitly. [Base-update](MERGE-PATH.md#when-the-default-branch-advances) and [CI-repair](MERGE-PATH.md#ci-repair) reviews sit outside this budget.
 
 Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop. The operation names in the pseudocode below are conceptual, not permission to bypass those skills. If either is unavailable, stop and report the missing dependency rather than falling back to the RAS CLI.
 
@@ -194,6 +166,8 @@ If the first correction leaves a problem unresolved, diagnose it. Before trying 
 
 ### Review procedure
 
+Review completion means the [evidence due through review](#validation-timing) has been supplied, the allowed fresh-review budget is complete, and no independently dispositioned `stop-for-decision` finding remains. Do not make reviewer exhaustion a completion criterion.
+
 ```text
 RAS review after preparation:
   before initial dispatch, require the live PR head and target to match the preparation receipt
@@ -202,9 +176,10 @@ RAS review after preparation:
   independently disposition every substantive finding
   if any finding is stop-for-decision:
     STOP, preserve the branch, and return to the invoking skill's decision branch
+  if this is the initial review, record the replacement decision for its whole accepted set
   if there are no fix-now findings:
     report defer/reject findings and apply the low/nit policy
-    finish
+    go to finish
 
   for each fix-now finding:
     derive the precise invariant, in-contract semantic sibling family, and enforcement owner
@@ -214,7 +189,7 @@ RAS review after preparation:
     STOP, preserve the branch, and report the evidence
   if every fix-now finding is docs-only polish:
     apply the docs-only polish rule
-    finish
+    go to finish
 
   inner fix loop:
     check remaining verification allowance for this source before editing or dispatching
@@ -232,35 +207,18 @@ RAS review after preparation:
     if required corrections remain after round three, STOP even with progress
     continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability
 
-  if this was the initial review:
-    run one fully briefed replacement review and repeat from its dispositions
-  else:
-    finish
-
 finish:
-  complete repeat Test Reliability through the current head and resolve its findings
+  complete repeat Test Reliability through the current head and resolve its findings in their originating phase
   push any accepted fix not yet on the PR
   confirm the live PR head and target branch are the ones that report covers, or STOP
-  done
+
+  if this was the initial review and replacement is owed:
+    run one fully briefed replacement review and repeat from its dispositions
+  otherwise, finish review when the completion criteria above hold
 ```
 
-Before replacement review or review completion, complete [repeat Test Reliability](#repeat-test-reliability) through the current head, including when no verification was due. Resolve uncovered changes in their originating phase. Keep the replacement decision tied to the initial RAS fix set.
-
-Verification may continue to list `defer` or `reject` findings as open because no code was changed for them. That is expected. Do not hide those results or reclassify an item merely to advance the loop; carry forward the recorded disposition and rationale, and reconsider it only when new code or contract evidence changes the judgment. Fixes landed later in the same PR are exactly that kind of new code evidence: before a deferred finding becomes a tracked follow-up, revalidate it against the merged head per [deferred-finding revalidation](#deferred-finding-revalidation).
-
-## Deferred-finding revalidation
-
-A `defer` is dispositioned mid-loop but filed after merge. Fixes for other findings land in between, so a deferred finding can be silently resolved by the very PR that deferred it. A squash merge also makes the review head unreachable from the merged history, so a follow-up that cites only that head cannot be checked later.
-
-Before filing any deferred finding as a tracked follow-up:
-
-- Re-check the claim against the **merged** commit, not the head that produced it. Read the code at the cited location.
-- Drop it silently if the merge already resolved it. This is not reclassifying to advance the loop — the loop is over.
-- Record the merged SHA it was validated against and the current `file:line`. Never cite only the review run ID or the review head.
-- If the cited symbol, file, or seam no longer exists, say so in the follow-up instead of restating the original finding text.
-
-This applies to every deferred finding, including ones a verification run still lists as open, and to findings produced by an exact-head verification that later commits superseded.
+An open `defer` or `reject` does not block completion even if RAS calls it blocking. Do not hide those results or reclassify an item merely to advance the loop; carry forward the recorded disposition and rationale, and reconsider it only when new code or contract evidence changes the judgment. Carry pending deferrals to [post-merge revalidation](MERGE-PATH.md#deferred-finding-revalidation).
 
 ## Merge path
 
-Certification, hosted CI, merge, base-update and closure rules live in [MERGE-PATH.md](MERGE-PATH.md#merge-path). Continue there when one of the conditions at the top of this file applies, or when you came to this heading for merge, hosted-check or background-watcher instructions.
+For integration, continue at [exact-head certification](MERGE-PATH.md#exact-head-local-certification-and-hosted-ci) in [MERGE-PATH.md](MERGE-PATH.md#merge-path). For hosted checks, watchers, base updates or queue recovery, use the corresponding section there.

@@ -32,7 +32,7 @@ Use this skill as the router for broad RAS requests. RAS means review, adjudicat
 
 ## Approach Risk Gate
 
-Before choosing a mutating workflow, decide whether the implementation strategy is sufficiently specified. If not, route to read-only `ras-review` for PRs or `ras-consider` for plans first. In every case, treat review output as evidence and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md) before any review-driven mutation.
+Before choosing a mutating workflow, decide whether the implementation strategy is sufficiently specified. If not, route to read-only `ras-review` for PRs or `ras-consider` for plans first. In every case, treat review output as evidence and apply the shared [finding-disposition policy](../_shared/REVIEW-LOOP.md#finding-disposition) before any review-driven mutation.
 
 Treat shell/process control, concurrency/lifecycle orchestration, auth/security boundaries, data migrations or destructive writes, parser/protocol rewrites, API or architecture changes, and unfamiliar dependency strategies as approach-risky by default. Apply the shared representation and approach stops before routing to mutation. Use `loop-review`, `ras-implement`, `ras-consider-resolve`, or `ras fix` only when the foundation is still sound and the remaining findings are patches on that foundation.
 
@@ -51,4 +51,4 @@ For "what is the status of this project?" or "where are we?":
 
 ## Safety
 
-Plain inspection commands such as `ras status`, `ras status --json`, `ras show`, `ras show --json`, `ras report --output -`, and read-only `ras serve` are safe for normal diagnostics. Mutating workflows should be serialized per target and called out clearly before running. Follow the shared [automated-fixer safety policy](../_shared/REVIEW-LOOP.md).
+Plain inspection commands such as `ras status`, `ras status --json`, `ras show`, `ras show --json`, `ras report --output -`, and read-only `ras serve` are safe for normal diagnostics. Mutating workflows should be serialized per target and called out clearly before running. Follow the shared [automated-fixer safety policy](../_shared/REVIEW-LOOP.md#automated-fixer-safety-policy).

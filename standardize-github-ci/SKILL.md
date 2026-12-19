@@ -29,7 +29,7 @@ Never treat an audit or plan request as authorization to edit files, change GitH
 1. Read repository `AGENTS.md` / `CLAUDE.md` files that govern the target paths.
 2. Read [references/ci-policy.md](references/ci-policy.md) completely in every mode.
 3. Read [references/migration.md](references/migration.md) completely in `plan`, `apply`, and `verify` modes.
-4. Read the shared [review-loop](../_shared/REVIEW-LOOP.md) baseline in `apply` and `verify` modes; the migration PR goes through it like any other PR.
+4. Read the shared [review protocol](../_shared/REVIEW-LOOP.md) in `apply` and `verify` modes; the migration PR goes through it like any other PR.
 5. Run `scripts/audit-ci.sh <repository-path>` (add `CI_AUDIT_RULESET=live` when `gh` can read the repository). Treat the deviation list as the work list.
 6. Treat the current GitHub default branch as authoritative when the checkout may be stale; use read-only `gh` queries rather than fetching into or modifying a user worktree.
 
