@@ -2519,6 +2519,8 @@ require_loop_rule 'Restore that history across pushes, mode changes, resumption 
 require_loop_rule 'batch all currently authorized corrections before verification'
 require_loop_rule 'if a required observation has no authorized correction path, STOP for a decision'
 require_loop_rule 'check coverage against the verified revision without repeating dispatch, then finish this pass against the revised contract and proceed to the initial RAS review'
+require_merge_rule 'Before disposition, match the returned RAS context (`head_sha`, `base_ref`) to those pins.'
+rg -Fq 'Verify the docs [closure receipt](../_shared/MERGE-PATH.md#closure-receipt)' "$repo_root/implement-architecture-slice/SKILL.md" || fail 'scoped revision recovery: require verified docs closure'
 # Tracked files only, including docs/agents, docs/adr and hidden folders. Superpowers plans, the old
 # journal and inactive releases may keep the retired name.
 retired_status=0
