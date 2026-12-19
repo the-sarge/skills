@@ -2495,10 +2495,24 @@ reject_retired_wording \
   -e 'permit at most one fresh replacement' -e 'run at most one fully briefed replacement' \
   -e 'permitted by the baseline'
 
-# RAS evidence: wrapper skills in every workflow, no pass on partial output, and a
+# RAS evidence: wrapper skills in every workflow, no pass on incomplete runs, and a
 # bounded end after the replacement review. `loop-review` is the only review-only loop.
 require_loop_rule 'Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop.'
-require_loop_rule 'A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it.'
+# RAS outcome checks
+rg -Fxq '### RAS run outcomes' "$review_loop" || fail 'review loop: missing RAS outcome anchor'
+rg -Fq 'Check the overall review and individual agent results with `ras status <run-id> --json`' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: inspect agent results'
+rg -Fq 'any failed reviewers by name and reported error' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: disclose individual failures'
+require_loop_rule 'Dispatch the full configured review panel with its configured timeout.'
+require_loop_rule 'A completed RAS review with a complete synthesis establishes that RAS met its configured quorum.'
+require_loop_rule 'Disclose any individual reviewer failure and continue to independent finding disposition without retrying solely for that failure.'
+require_loop_rule 'Reviewer quorum never substitutes for a complete verification result.'
+require_loop_rule 'If the run times out, is terminated, fails, misses quorum, lacks a complete synthesis or has an incomplete or uncertain outcome, stop, preserve the branch and report the failure.'
+rg -Fq '../_shared/REVIEW-LOOP.md#ras-run-outcomes' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: missing shared RAS outcome rule'
+rg -q '^For PR verification, .*\.\./_shared/REVIEW-LOOP\.md#ras-run-outcomes' "$repo_root/ras-verify/SKILL.md" || fail 'ras-verify: apply shared outcome rule to PR verification'
+reject_retired_wording -F -e 'Never advance on partial output.'
+rg -Fq 'Report each reviewer and reason in `detail.synthesis_warnings` with code `finding_r1_partial_delivery` or `chunked_r1_coverage_gap`' "$repo_root/ras-review/SKILL.md" || fail 'ras-review: disclose excluded partial deliveries'
+rg -Fq 'A recorded `delivery_status=partial` requires a stop even with `outcome_status=complete`' "$repo_root/ras-verify/SKILL.md" || fail 'ras-verify: reject incomplete verifier delivery'
+# End RAS outcome checks
 require_loop_rule 'The replacement review is the last ordinary review round.'
 require_loop_rule 'complete repeat Test Reliability through the current head and resolve its findings'
 require_loop_rule 'verify the source review through `ras-verify` at the exact pushed head'

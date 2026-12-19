@@ -55,6 +55,8 @@ ras verify <run-id> --offline
 
 Wait for the command to finish and read the final verification synthesis. Do not infer success from silence or from an exit code alone.
 
+For PR verification, apply the [RAS run outcomes](../_shared/REVIEW-LOOP.md#ras-run-outcomes) rule to this verification’s own outcome, independently of the source review. Inspect `detail.verifications[].structured.outcome` in `ras status <source-run-id> --json` for the just-completed attempt at the pinned head. A recorded `delivery_status=partial` requires a stop even with `outcome_status=complete` because coverage of prior findings can omit a rejected new concern. Preserve the branch and report incomplete delivery or an uncertain attempt match. A complete system-derived unchanged-source result legitimately has no agent delivery status. Judge its findings on their merits.
+
 If RAS leaves a finding open because a different remedy was used, compare the result and evidence with the original obligation. Report the RAS judgment separately from your conclusion about any remaining violation.
 
 While `ras verify` is actively running, monitor that command's own output as the primary progress source. Use `ras status`, `ras show`, `ras report`, or `ras serve` for explicit diagnostics or after verification completes rather than as a polling loop, and do not run cleanup/admin mutations while verification may still own local state.

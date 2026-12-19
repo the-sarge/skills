@@ -154,7 +154,11 @@ The replacement review is the last ordinary review round. A valid new root outsi
 
 Run every RAS review through [`ras-review`](../ras-review/SKILL.md) and every RAS verification through [`ras-verify`](../ras-verify/SKILL.md), whichever workflow runs this loop. The operation names in the pseudocode below are conceptual, not permission to bypass those skills. If either is unavailable, stop and report the missing dependency rather than falling back to the RAS CLI.
 
-A timed-out, terminated, failed or no-synthesis RAS review or verification is not clean. Stop, preserve the branch and report it. Never advance on partial output.
+### RAS run outcomes
+
+Dispatch the full configured review panel with its configured timeout. Judge the overall run separately from individual agents. A completed RAS review with a complete synthesis establishes that RAS met its configured quorum. Disclose any individual reviewer failure and continue to independent finding disposition without retrying solely for that failure. For example, if RAS requires two successful reviewers and two of three succeed, report the third reviewer’s error and use the completed review. This counts as one review round.
+
+For both review and verification, check the final run outcome and synthesis. If the run times out, is terminated, fails, misses quorum, lacks a complete synthesis or has an incomplete or uncertain outcome, stop, preserve the branch and report the failure. Reviewer quorum never substitutes for a complete verification result. The preparation pass and repeat Test Reliability retain their own completeness requirements.
 
 ### Verification limits
 
