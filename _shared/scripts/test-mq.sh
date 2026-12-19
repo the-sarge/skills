@@ -967,6 +967,39 @@ sc_call status_pr_open_unqueued "api repos/o/r/actions/runs?event=merge_group&he
 run_mq -d "$(sc_dir status_pr_open_unqueued)" status_pr_open_unqueued 0 '^\{' -- status 7 --head "$SHA_HEAD" --repo o/r
 assert_json status_pr_open_unqueued out ".state == \"open-unqueued\" and .last_removal_reason == \"failed_checks\" and .run_url == \"https://github.com/o/r/actions/runs/$RUN_MG\""
 
+sc_init status_pr_merged
+sc_file status_pr_merged repo.json '{"default_branch":"main"}'
+sc_file status_pr_merged pr.json "$(mk_pr_json MERGED false "$SHA_HEAD" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
+sc_call status_pr_merged 'api repos/o/r' repo.json
+sc_call status_pr_merged 'api graphql *pullRequest*number=7' pr.json
+run_mq -d "$(sc_dir status_pr_merged)" status_pr_merged 0 '^\{' -- status 7 --head "$SHA_HEAD" --repo o/r
+assert_json status_pr_merged out ".state == \"merged\" and .landed_sha == \"$SHA_LANDED\""
+
+sc_init status_pr_closed
+sc_file status_pr_closed repo.json '{"default_branch":"main"}'
+sc_file status_pr_closed pr.json "$(mk_pr_json CLOSED false "$SHA_HEAD" main 0)"
+sc_call status_pr_closed 'api repos/o/r' repo.json
+sc_call status_pr_closed 'api graphql *pullRequest*number=7' pr.json
+run_mq -d "$(sc_dir status_pr_closed)" status_pr_closed 0 '^\{' -- status 7 --head "$SHA_HEAD" --repo o/r
+assert_json status_pr_closed out ".state == \"closed\" and has(\"landed_sha\") and .landed_sha == null"
+
+# landed_sha alone separates a PR that landed at another head from one still open.
+sc_init status_pr_head_changed_merged
+sc_file status_pr_head_changed_merged repo.json '{"default_branch":"main"}'
+sc_file status_pr_head_changed_merged pr.json "$(mk_pr_json MERGED false "$SHA_HEAD2" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
+sc_call status_pr_head_changed_merged 'api repos/o/r' repo.json
+sc_call status_pr_head_changed_merged 'api graphql *pullRequest*number=7' pr.json
+run_mq -d "$(sc_dir status_pr_head_changed_merged)" status_pr_head_changed_merged 0 '^\{' -- status 7 --head "$SHA_HEAD" --repo o/r
+assert_json status_pr_head_changed_merged out ".state == \"head-changed\" and .live_head == \"$SHA_HEAD2\" and .landed_sha == \"$SHA_LANDED\""
+
+sc_init status_pr_head_changed_open
+sc_file status_pr_head_changed_open repo.json '{"default_branch":"main"}'
+sc_file status_pr_head_changed_open pr.json "$(mk_pr_json OPEN false "$SHA_HEAD2" main 0)"
+sc_call status_pr_head_changed_open 'api repos/o/r' repo.json
+sc_call status_pr_head_changed_open 'api graphql *pullRequest*number=7' pr.json
+run_mq -d "$(sc_dir status_pr_head_changed_open)" status_pr_head_changed_open 0 '^\{' -- status 7 --head "$SHA_HEAD" --repo o/r
+assert_json status_pr_head_changed_open out ".state == \"head-changed\" and .live_head == \"$SHA_HEAD2\" and has(\"landed_sha\") and .landed_sha == null"
+
 sc_init status_queue_table
 sc_file status_queue_table repo.json '{"default_branch":"main"}'
 sc_file status_queue_table q.json '{"data":{"repository":{"mergeQueue":{"entries":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"position":1,"state":"AWAITING_CHECKS","headCommit":{"oid":"'"$SHA_LANDED"'"},"pullRequest":{"number":7,"headRefOid":"'"$SHA_HEAD"'"}}]}}}}}'
