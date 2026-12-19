@@ -87,9 +87,9 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 [Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
 
-`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-select-and-dispatch-reviewers) supplies the complete briefs to parallel read-only reviewers. It adds plan guidance for decisions and workflow instructions and includes Test Reliability independently when test evidence could be affected (challenging both test reliability and test design).
+`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-dispatch-reviewers) supplies the complete briefs to five parallel read-only reviewers: Standards, Spec, Counterexample, Claims and Test Reliability. It adds plan guidance for decisions and workflow instructions.
 
-After corrections, [Test Reliability](_shared/REVIEW-LOOP.md#incremental-test-reliability) can run alone on changes since its last review. This includes product changes that could invalidate untouched tests. The specialist runs alongside RAS verification when possible. Certification checks that relevant changes have been covered.
+After every batch of corrections, [Test Reliability](_shared/REVIEW-LOOP.md#repeat-test-reliability) runs again on the whole PR diff, starting with what changed since its last report. It looks for missing tests and for untouched tests the changes invalidate. The specialist runs alongside RAS verification when possible. Certification needs a report covering the final candidate.
 
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
@@ -176,7 +176,7 @@ task ci             # select affected suites for the PR diff
 bash _shared/scripts/test-mq.sh             # Linux
 ```
 
-The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. The full checks also run `bash scripts/test-preflight.sh` to verify role selection, prompt contents and input handling through an installed skill link.
+The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. The full checks also run `bash scripts/test-preflight.sh` to verify the reviewer panel, prompt contents and input handling through an installed skill link.
 
 Tool installation requires Perl for per-version file locking. It uses a writable `skills-ci-tools` directory under the first available location among `RUNNER_TEMP`, `XDG_CACHE_HOME` and `$HOME/.cache`. Keep this cache private to your user. The installer accepts a cached executable by SHA-256 or an external tool on `PATH` by version. Otherwise it downloads the pinned release and verifies both archive and binary checksums before publishing it.
 

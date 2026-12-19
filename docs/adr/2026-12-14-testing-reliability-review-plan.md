@@ -4,6 +4,8 @@
 
 The slice graph names the prerequisites. The current decisions, slice boundaries and acceptance evidence govern. Audit history starts in the plan publication discussion. Keep execution receipts and later review history in the corresponding change discussions.
 
+**Amended 2026-12-18.** The operator made Test Reliability mandatory in the initial pass and after every batch of corrections, and added missing tests to its brief. This replaces R1's conditional selection. The rest of this plan is the record of what was accepted on 2026-12-14.
+
 ## Goal
 
 Keep tests sensitive to regressions while catching false failures before integration. One owner selects reviewers. One shared handoff prompts authors to establish the conditions behind their assertions.

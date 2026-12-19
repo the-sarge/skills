@@ -2455,15 +2455,29 @@ require_loop_rule 'reassess [Go package coverage](#go-package-coverage) against 
 require_loop_rule 'including new callers or tests in previously covered packages'
 
 # The specialist can follow corrections while full preparation stays single-pass.
-require_loop_rule '[check their impact on test reliability](#incremental-test-reliability)'
-require_loop_rule 'select on the direct tree comparison `git diff --no-relative --ignore-submodules=none --no-ext-diff --no-textconv <prior-sha> <candidate-sha> --`'
+require_loop_rule '[run Test Reliability on them](#repeat-test-reliability)'
+require_loop_rule 'run Test Reliability on the whole PR diff after every committed batch of corrections, including preparation fixes, docs-only polish'
+require_loop_rule 'A valid report covers only the base and candidate it names. Once either changes, get a new report.'
+require_loop_rule 'The one exception is a base update whose review evidence carries forward'
+require_loop_rule 'If no report covers the whole current PR diff, one is due even when no corrections are pending.'
+require_loop_rule 'Use the current committed candidate and its merge base with the fetched target branch'
 require_loop_rule 'For both the initial queue assessment and an `mq enqueue` exit 14, check whether intervening changes preserve test assumptions before carrying coverage forward.'
-require_loop_rule 'Trace product behaviour, interface and contract changes into dependent tests even when no test file changed.'
-require_loop_rule 'Use the installed [incremental Test Reliability procedure](../preflight-code-review/SKILL.md#incremental-test-reliability)'
-require_loop_rule 'Advance the last examined SHA only for a valid specialist report.'
-require_loop_rule 'assess incremental Test Reliability alongside source verification at the exact pushed head'
-require_loop_rule 'continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from incremental Test Reliability'
-require_loop_rule 'Before certifying, confirm the review history covers the exact candidate through a valid Test Reliability report or a justified omission'
+require_loop_rule 'Use the installed [repeat Test Reliability procedure](../preflight-code-review/SKILL.md#repeat-test-reliability)'
+require_loop_rule 'run repeat Test Reliability alongside source verification at the exact pushed head'
+require_loop_rule 'continue only for unresolved fix-now findings from the source review or accepted in-scope fix-now findings from repeat Test Reliability'
+require_loop_rule 'Before certifying, confirm a valid [Test Reliability](#repeat-test-reliability) report covers the exact candidate, directly or through a base update that carries review evidence forward.'
+rg -Fq 'Every initial preparation dispatches Standards, Spec, Counterexample, Claims and Test Reliability.' "$repo_root/preflight-code-review/SKILL.md" \
+  || fail 'preflight-code-review/SKILL.md: initial preparation must dispatch all five reviewers'
+for rule in \
+  '**For each changed behaviour the contract owns, which test would fail if that behaviour broke?**' \
+  'If none would, report the gap.' \
+  'The pinned diff is the whole PR.' \
+  'With no earlier report, treat the whole diff as new.'; do
+  rg -Fq -- "$rule" "$repo_root/preflight-code-review/BRIEFS.md" || fail "preflight-code-review/BRIEFS.md: missing rule: $rule"
+done
+reject_retired_wording -F -e 'a justified omission' -e 'Select the specialist when' -e 'Test Reliability (conditional)' \
+  -e 'add **Test Reliability** whenever' -e 'Omit it only when test evidence cannot change' \
+  -e 'last candidate SHA actually examined'
 
 # Replacement review: one decision for the whole accepted fix set; polish by effect.
 require_loop_rule 'once, for the whole accepted fix set from the initial review'
