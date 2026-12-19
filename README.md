@@ -24,6 +24,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | Document | Owns |
 | --- | --- |
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
+| `_shared/MERGE-PATH.md` | the review loop's second half: exact-head certification, hosted CI, direct and queue merges, base updates, post-merge CI health and closure receipts |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 | `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, single-pass polish discipline, and fresh-reader testing |
