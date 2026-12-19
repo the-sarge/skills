@@ -26,6 +26,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
+| `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, single-pass polish discipline, and fresh-reader testing |
 
 These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
@@ -86,20 +87,22 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 [Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
 
-`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-select-and-dispatch-reviewers) supplies the complete briefs to parallel read-only reviewers. It adds plan guidance for decisions and workflow instructions and includes Test Reliability independently when test evidence could be affected.
+`planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-select-and-dispatch-reviewers) supplies the complete briefs to parallel read-only reviewers. It adds plan guidance for decisions and workflow instructions and includes Test Reliability independently when test evidence could be affected (challenging both test reliability and test design).
 
 After corrections, [Test Reliability](_shared/REVIEW-LOOP.md#incremental-test-reliability) can run alone on changes since its last review. This includes product changes that could invalidate untouched tests. The specialist runs alongside RAS verification when possible. Certification checks that relevant changes have been covered.
 
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
 `loop-review` and `loop-review-merge` run a PR through the review loop on its own.
-`dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `standardize-github-ci`, `standardize-testing`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy, testing reliability, and local tool access (`standardize-testing` is explicitly user-invoked to audit one repository against the portfolio testing standard, plan minimal adoption, route approved changes through the repository's existing workflow, and verify drift).
+`dev-journal` writes, reads, and amends hosted development-journal entries; `append-dev-journal` is its compatibility name for older journal steps and writes no Markdown journal. `writing-tests` guides test-design craft and upfront reliability against the shared [portfolio testing standard](_shared/TESTING-STANDARD.md) (standalone or paired with `tdd`). `standardize-github-ci`, `audit-tests`, `omnifocus-cli`, `devonthink-cli`, and `omnioutliner-cli` cover CI policy, test-suite auditing, and local tool access (`audit-tests` is explicitly user-invoked to sweep and challenge one repository's tests against the portfolio testing standard, plan targeted changes, route approved work through the repository's existing workflow, and verify drift).
 
 `orchestrate-architecture-program` coordinates an existing audited program through fresh workers, delegates routine follow-up triage and approval of in-scope `planit` plans, and keeps GitHub issues authoritative. It uses `implement-architecture-slice` for audited children and the vendored `triage` skill for follow-ups. Existing or requested OmniFocus mirrors are conveniences; failed synchronization is recorded for repair without blocking independent GitHub work.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
 [PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
+
+`writing-prose` drafts, co-writes, rewrites, and reviews human-facing prose (READMEs, guides, RFCs, ADRs, specs, PR bodies, memos, emails, and essays) against `_shared/WRITING-STANDARD.md`, with opt-in co-write interviews, fresh-reader testing, and personal voice-sample matching for authored prose. `audit-docs` is explicitly user-invoked to audit one repository's human-facing documentation for factual drift, Diátaxis mode-mixing, AI slop, redundancy, and cold-reader blind spots, plan minimal improvements, route approved changes through the repository's existing workflow, and verify drift.
 
 ## Scripts
 
@@ -108,7 +111,7 @@ run time. Do not hardcode an absolute path — it breaks for every other install
 
 ## Vendored skills
 
-`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). They install like any other skill. Each vendored source keeps:
+`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). `vendor/trailofbits-skills/` holds the unmodified `property-based-testing` specialist skill from [trailofbits/skills](https://github.com/trailofbits/skills) (quarantined under its upstream CC-BY-SA 4.0 license notice). They install like any other skill. Each vendored source keeps:
 
 | File | Holds |
 | --- | --- |

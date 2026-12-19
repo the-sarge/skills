@@ -4,7 +4,7 @@ These skills carry engineering practices across repositories whose products have
 
 ## Language
 
-**Portfolio testing standard** — The common expectations for trustworthy test evidence across repositories. They cover what a test must establish, how it can give a wrong verdict, and what evidence a failure preserves.
+**Portfolio testing standard** — The common expectations for effective, trustworthy test evidence across repositories. They cover test design and value (naming the break, exercising real collaborators, independent expectations, case selection, and avoiding test theater) alongside evidence reliability (what a test must establish, how it can give a wrong verdict, and what evidence a failure preserves).
 
 _Avoid_ universal test suite, shared test framework
 
