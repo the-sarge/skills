@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Tests"
+  short_description: "Audit, challenge, plan, route, or verify one repo's tests"
+policy:
+  allow_implicit_invocation: false

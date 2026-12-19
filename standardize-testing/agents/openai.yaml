@@ -1,5 +1,0 @@
-interface:
-  display_name: "Standardize Testing"
-  short_description: "Audit, plan, route, or verify one repo's testing contracts"
-policy:
-  allow_implicit_invocation: false

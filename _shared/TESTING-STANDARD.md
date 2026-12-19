@@ -1,8 +1,19 @@
 # Portfolio Testing Standard
 
-Shared expectations for trustworthy test evidence across repositories. Each repository owns its testing contracts alongside the product guarantees that justify them. Product guarantees determine legal outcomes; testing contracts state the conditions under which a test can draw a specific conclusion about the product.
+Shared expectations for effective, trustworthy test evidence across repositories. Each repository owns its testing contracts alongside the product guarantees that justify them. Product guarantees determine legal outcomes; testing contracts state the conditions under which a test can draw a specific conclusion about the product.
 
-## The nine audit areas
+## Test design and value
+
+Every test spends ongoing maintenance and review attention. Make each test earn its keep by proving an observable product contract cleanly and surviving behavior-preserving refactors.
+
+1. **Name the break** — State the concrete production defect (wrong branch, missing side effect, bad boundary, or violated contract) that must make the test fail before writing its body. Test observable behavior at public seams rather than framework mechanics, private helpers, or intentional constants and wording that change during redesign; execute scripts and artifacts against controlled inputs instead of grepping source text.
+2. **Exercise the real thing** — Choose test doubles in priority order: real fast local collaborators (temp directories, in-memory stores, ephemeral ports) first, then small contract-faithful fakes, then mocks strictly at system boundaries (external APIs, uncontrolled services, nondeterministic clocks or randomness). Keep internal collaborators real, inspect a dependency's side effects before replacing it, mirror complete real response shapes, assert only on real component behavior rather than a mock's existence or canned return, and keep test-only hooks and cleanup helpers out of production code.
+3. **Independent expectations and diagnostic assertions** — Derive expected values independently (hand-checked literals, worked examples, or specs) rather than computing them with production code or shared builders. Assert the contract-level outcome, state, or error class precisely enough to reject wrong failures while leaving a clear diagnostic when the test fails.
+4. **Case selection and test shape** — Cover the behavior's real equivalence classes and boundaries (empty, zero, one, maximum, malformed, cancellation, partial failure, recovery, and state transitions), not only the happy path. Prefer table-driven tests with literal expectations for multi-case contracts. When code has an algebraic shape — roundtrip, inverse, oracle, idempotence, or a domain invariant — load the `property-based-testing` skill instead of relying solely on hand-picked examples; confirm with the user before adding a new dependency if the repository lacks a property-testing library.
+5. **No test is better than a bad test** — Skip a forced unit test when the available seam requires brittle mocks, heavy unrelated harness churn, or timing or global-state hacks. Fall back to the closest real executable verification (focused integration test, CLI or API check, or scripted reproduction) rather than shipping test theater that adds drag without catching real bugs.
+6. **Pre-finish mutation check** — Before finishing a test file, mentally mutate the production code under test (wrong constant or argument, wrong branch, missing state change or side effect, empty or default return, missing validation on zero, empty, nil, unauthorized, or malformed input) and confirm a test catches each realistic break.
+
+## The nine reliability areas
 
 Evaluate each area against the target repository's real code, guards, and runtime model. Preserve legitimate evidence mechanisms instead of applying blanket bans.
 
@@ -18,18 +29,18 @@ Evaluate each area against the target repository's real code, guards, and runtim
 
 ## Remediation hierarchy
 
-Choose the narrowest intervention that addresses a confirmed mechanism or stale testing-contract entry, in this order:
+Choose the narrowest intervention that addresses a confirmed mechanism, demonstrated test-design flaw or coverage gap, or stale testing-contract entry, in this order:
 
-1. **Eliminate bad assumptions locally** — Fix the test or fixture directly (witness the real event, hold the prerequisite, separate identities, isolate state).
+1. **Eliminate bad assumptions or gaps locally** — Fix, strengthen, decouple, or remove the flawed test or fixture directly (witness the real event, hold the prerequisite, replace an internal mock with the real collaborator, separate identities, isolate state), or add a focused test at an uncovered high-risk seam.
 2. **Share repeated mechanics** — Extract or reuse a focused local helper only when multiple tests share the same fragile seam; confirm existing helpers and rules before adding new ones.
 3. **Use existing precise enforcement** — Prefer an existing static check, race detector, or exact assertion over prose reminders.
 4. **Use prose for judgment** — Document recurring or consequential fixture judgment in a repository-owned testing contract (or a brief comment next to the constraint) only when code and tooling cannot express it cleanly.
 
 ## Portability lessons from the pilots
 
-The nine areas and remediation hierarchy above transfer across repository kinds without assuming one contract layout or forcing changes onto effective suites. Respect genuine architectural differences instead of flattening repositories into one template:
+The areas and remediation hierarchy above transfer across repository kinds without assuming one contract layout or forcing changes onto effective suites. Respect genuine architectural differences instead of flattening repositories into one template:
 
 - **Stateful application repositories** often consolidate recurring fixture premises into one focused testing-contract document (covering patterns such as callback-entry witnessing, deliberate deadline versus liveness backstop separation, pending-retry request identity, content-reuse guards, and witnessed-stage manual expiry with blocking barriers where cancellation must precede the next step).
 - **Protocol and systems libraries** often route focused per-contract documents through an existing conventions guide (for example, `docs/agents/conventions.md`). Audits preserve repository-owned evidence mechanisms — such as controlled virtual-time sleeps (for example, `testing/synctest`), socket-free simulated endpoints, real kernel UDP/TLS socket tests, real wire-packer coverage, and valid randomized checks under Area 3 — whenever product guarantees rely on them, leaving frozen historical captures untouched; where a randomized network loss or corruption schedule caused a demonstrated evidence gap, the protocol pilot split mandatory deterministic schedules, captured-mechanism regressions, and opt-in random stress as one illustrative response rather than a universal CI requirement.
 - **Tooling and script repositories** (such as shell-fixture test suites) depend primarily on isolated temporary homes, stripped inherited environment variables, explicit subprocess exit/output checks, and non-mutating source checks; audits there commonly record concrete coverage limitations or confirm no change without adding a heavyweight contract document.
-- **Workflow noise control:** conditional test-reliability review (`preflight-code-review`) omits diffs that cannot affect test evidence (such as pure prose edits); preserve that boundary instead of forcing testing reviews onto unrelated changes.
+- **Workflow noise control:** conditional test review (`preflight-code-review`) omits diffs that cannot affect test evidence (such as pure prose edits); preserve that boundary instead of forcing testing reviews onto unrelated changes.
