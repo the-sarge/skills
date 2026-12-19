@@ -102,7 +102,7 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
-`standardize-publication` applies the portfolio release standard to one repository. `code-smell-audit` audits a repository for code smells and style drift, then files batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. The last two run only when you invoke them.
+`standardize-publication` applies the portfolio release standard to one repository. `code-smell-audit` audits a repository for code smells and style drift, then files batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. In Claude Code, the last two run only when you invoke them.
 
 [PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
 
@@ -173,7 +173,7 @@ task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH,
 task ci             # select affected suites for the PR diff
 ```
 
-`task check` needs Task 3, `git`, `jq`, Perl and Python 3.9 or later on `PATH`. It downloads the pinned `actionlint`, `rg` and `yq` when needed, but only on Linux x86_64 and macOS arm64. On other platforms, put those versions on `PATH` first; `scripts/ci-tools.sh` lists them.
+`task check` supports only Linux x86_64 and macOS arm64. It needs Task 3, `git`, `jq`, Perl and Python 3.9 or later on `PATH`, and uses `curl` to download the pinned `actionlint`, `rg` and `yq` when needed. On other platforms `scripts/test-ci-tools.sh` fails even with those tools on `PATH`.
 
 `task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `scripts/test-ci-tools.sh`, `scripts/test-preflight.sh`, `_shared/scripts/test-mq.sh` and the CI skill’s `test-skill.sh` and `test-validation.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
 
@@ -190,7 +190,7 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 
 | Changed inputs | Selected work |
 |---|---|
-| Files under `docs/` and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
+| Files under `docs/` (except the design spec below) and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
 | Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional files under `docs/`. Overlapping preflight, vendor, queue or CI skill changes still run there. |
 | `preflight-code-review/SKILL.md` or `_shared/REVIEW-LOOP.md` | Also run prompt assembly tests on both platforms. Preflight references, the assembler and its tests take the complete route. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
