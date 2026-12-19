@@ -28,14 +28,16 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
 | `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 | `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, single-pass polish discipline, and fresh-reader testing |
+| `_shared/TESTING-STANDARD.md` | shared expectations for test evidence: test design and value, the nine reliability areas, and the remediation hierarchy |
+| `_shared/IMPLEMENTATION-PRACTICES.md` | the TDD handoff and PR composition rules that implementation workflows follow |
 
-These are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
+`REVIEW-LOOP.md` and `CONTRACT-CLOSURE.md` are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
 `_shared/` also holds shared helpers, which skills call as `<skill-base-dir>/../_shared/scripts/<name>`, resolved at run time like a skill's own scripts. `_shared/scripts/mq` is executable and standalone (requiring only `gh`, `jq`, and `git`); the installer links `_shared` as a whole into both skill roots. Run `mq --help` for its commands.
 
 ## Installing
 
-This repository is the only source of skills for every agent. `scripts/install-skills.sh` links each skill, the vendored ones and `_shared` into `~/.agents/skills` (read by Codex and Gemini CLI, and by Antigravity through aliases) and `~/.claude/skills`:
+This repository is the only source of skills for every agent. `scripts/install-skills.sh` links each skill, the vendored ones and `_shared` into `~/.agents/skills` (read by Codex, and by Antigravity through aliases) and `~/.claude/skills`:
 
 ```bash
 git clone https://github.com/the-sarge/skills.git ~/code/github.com/the-sarge/skills
@@ -51,7 +53,7 @@ After every `git pull`, run it again: `--apply` adds new skills, and `--check` (
 
 The script does not read Codex's `config.toml`. When that file mentions skills, `--check` prints a note: check by hand that it disables none of the installed skills. The note does not change the exit status.
 
-`--apply` never replaces a real folder or an existing link to somewhere else. To replace links from an older install, or remove a dangling one, list each name and its current target in an adopt file and pass `--adopt FILE`; nothing is removed otherwise. Install from a durable checkout: the script refuses a linked worktree, because the links would break when the worktree is removed. Skills reference `_shared` as `../_shared/…`, so it is linked beside them; never link `_releases/`.
+`--apply` never replaces a real folder or an existing link to somewhere else. To replace links from an older install, or remove a dangling one, list each link in an adopt file and pass `--adopt FILE`; nothing is removed otherwise. The file holds one `NAME<TAB>TARGET` line per link, with the target exactly as `readlink` prints it. For example, `printf 'tdd\t%s\n' "$(readlink ~/.agents/skills/tdd)" >> adopt.tsv` adds the current `tdd` link. Install from a durable checkout: the script refuses a linked worktree, because the links would break when the worktree is removed. Skills reference `_shared` as `../_shared/…`, so it is linked beside them; never link `_releases/`.
 
 ## Releases
 
@@ -63,7 +65,7 @@ The script does not read Codex's `config.toml`. When that file mentions skills, 
 
 ## The RAS family
 
-Most skills here drive [RAS](https://github.com/the-sarge/ras), a multi-agent
+The skills below drive [RAS](https://github.com/the-sarge/ras), a multi-agent
 review and implementation system. `ras` is the router; use it when the right
 operation is not yet clear. The rest map to one RAS operation each:
 
@@ -101,6 +103,8 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
+`standardize-publication` applies the portfolio release standard to one repository. `code-smell-audit` audits a repository for code smells and style drift, then files batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. In Claude Code, the last two run only when you invoke them.
+
 [PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
 
 `writing-prose` drafts, co-writes, rewrites, and reviews human-facing prose (READMEs, guides, RFCs, ADRs, specs, PR bodies, memos, emails, and essays) against `_shared/WRITING-STANDARD.md`, with opt-in co-write interviews, fresh-reader testing, and personal voice-sample matching for authored prose. `audit-docs` is explicitly user-invoked to audit one repository's human-facing documentation for factual drift, Diátaxis mode-mixing, AI slop, redundancy, and cold-reader blind spots, plan minimal improvements, route approved changes through the repository's existing workflow, and verify drift.
@@ -112,7 +116,7 @@ run time. Do not hardcode an absolute path — it breaks for every other install
 
 ## Vendored skills
 
-`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills) that this repository's skills call by name, such as `code-review`, `tdd` and `writing-for-agents`. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). `vendor/trailofbits-skills/` holds the unmodified `property-based-testing` specialist skill from [trailofbits/skills](https://github.com/trailofbits/skills) (quarantined under its upstream CC-BY-SA 4.0 license notice). They install like any other skill. Each vendored source keeps:
+`vendor/mattpocock-skills/` holds skills from [mattpocock/skills](https://github.com/mattpocock/skills), including `code-review`, `tdd` and `writing-for-agents`, which this repository's skills call by name. `vendor/pstack/` holds a selected subset of skills (`blast-radius`, `bro`, `how`, `in-your-own-words`, `ketchup`, `reframe`, `sharpen`, `technical-writing`, `unslop` and `why`) from [backnotprop/pstack](https://github.com/backnotprop/pstack), a harness-neutral mirror of [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack). `vendor/trailofbits-skills/` holds the unmodified `property-based-testing` specialist skill from [trailofbits/skills](https://github.com/trailofbits/skills) (quarantined under its upstream CC-BY-SA 4.0 license notice). They install like any other skill. Each vendored source keeps:
 
 | File | Holds |
 | --- | --- |
@@ -170,14 +174,16 @@ task check-macos    # the same with /bin/bash (bash 3.2 on macOS) first on PATH,
 task ci             # select affected suites for the PR diff
 ```
 
-`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `scripts/test-ci-tools.sh`, `_shared/scripts/test-mq.sh` and the CI skill’s `test-skill.sh` and `test-validation.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
+`task check` supports only Linux x86_64 and macOS arm64. It needs Task 3, `git`, `jq`, Perl and Python 3.9 or later on `PATH`, and uses `curl` to download the pinned `actionlint`, `rg` and `yq` when needed. On other platforms `scripts/test-ci-tools.sh` fails even with those tools on `PATH`.
+
+`task check` runs a whitespace check of the change, `scripts/check-vendor.sh`, `scripts/test-check-vendor.sh`, `scripts/test-install-skills.sh`, `scripts/test-ci-tools.sh`, `scripts/test-preflight.sh`, `_shared/scripts/test-mq.sh` and the CI skill’s `test-skill.sh` and `test-validation.sh`, then audits this repository's CI against the standard it publishes. `_shared/scripts/test-mq.sh` needs only `jq`, `git`, and `sha256sum` or `shasum`, and uses a sequenced fake `gh` and fake clock; `standardize-github-ci` uses `actionlint`, `rg`, and mikefarah `yq` v4 (`scripts/ci-tools.sh` pins them). They run in CI on Linux and on macOS bash 3.2, and by hand on either:
 
 ```bash
 /bin/bash _shared/scripts/test-mq.sh        # macOS bash 3.2
 bash _shared/scripts/test-mq.sh             # Linux
 ```
 
-The tests use temporary homes and fixture repositories and need no network. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. The full checks also run `bash scripts/test-preflight.sh` to verify the reviewer panel, prompt contents and input handling through an installed skill link.
+The tests use temporary homes and fixture repositories and need no network once the pinned tools are installed. Run `bash scripts/test-ci-tools.sh` to exercise concurrent cache repair, offline tool selection and CI routing in isolation. Run `bash scripts/test-preflight.sh` to verify the reviewer panel, prompt contents and input handling through an installed skill link.
 
 Tool installation requires Perl for per-version file locking. It uses a writable `skills-ci-tools` directory under the first available location among `RUNNER_TEMP`, `XDG_CACHE_HOME` and `$HOME/.cache`. Keep this cache private to your user. The installer accepts a cached executable by SHA-256 or an external tool on `PATH` by version. Otherwise it downloads the pinned release and verifies both archive and binary checksums before publishing it.
 
@@ -185,13 +191,13 @@ Pull requests follow the [portfolio CI standard](standardize-github-ci/reference
 
 | Changed inputs | Selected work |
 |---|---|
-| Ordinary docs and root LICENSE, LICENSE.md or LICENSE.txt alone | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
-| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, `_shared/MERGE-PATH.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional ordinary docs. Overlapping preflight, vendor, queue or CI skill changes still run there. |
+| Files under `docs/` and root LICENSE, LICENSE.md or LICENSE.txt alone, when no row below names the file | Whitespace on Linux. The macOS Task reports that the lane is inapplicable. |
+| Root README, `*/SKILL.md`, `*/agents/openai.yaml`, `_shared/REVIEW-LOOP.md`, `_shared/MERGE-PATH.md`, and the orchestrator’s `WORKERS.md` and `FOLLOW-UPS.md` | Installation and skill contract tests. The macOS shortcut covers only the root README, `*/SKILL.md` and `*/agents/openai.yaml` with optional inputs from the first row. Overlapping preflight, vendor, queue or CI skill changes still run there. |
 | `preflight-code-review/SKILL.md` or `_shared/REVIEW-LOOP.md` | Also run prompt assembly tests on both platforms. Preflight references, the assembler and its tests take the complete route. |
 | Queue helper, tests or fixtures | Queue and installation tests on both platforms |
 | Vendor payload or vendor tooling | Vendor integrity, vendor fixtures and installation tests |
 | Installer | Installation tests |
 | CI skill or the design spec its tests read | CI skill fixtures and affected-check regression tests |
-| Taskfile, shared CI tools, workflow, empty or unclassified change (including reference files and templates in other skills outside the listed groups) | Complete checks |
+| Taskfile, shared CI tools, workflow, empty or unclassified change (including `GLOSSARY.md`, `AGENTS.md`, and reference files and templates in other skills outside the listed groups) | Complete checks |
 
 Every applicable non-documentation route also checks whitespace, runs the CI skill’s repository-wide instruction assertions and audits CI. A failed comparison cannot justify a shortcut. An unavailable base stops the mandatory whitespace check. Use the [timing guide](standardize-github-ci/references/affected-checks.md) to distinguish runner wait from execution.
