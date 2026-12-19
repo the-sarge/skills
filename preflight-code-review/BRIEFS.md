@@ -25,6 +25,13 @@ Smell baseline (Fowler, _Refactoring_, ch. 3), each as what it is → how to fix
 - **Middle Man:** a class or function that mostly delegates onward → cut it and call the real target.
 - **Refused Bequest:** a subclass or implementer that ignores or overrides most of what it inherits → drop the inheritance and use composition.
 
+Prose baseline (human-facing documentation only: `README`, `docs/`, guides, runbooks, and ADRs; skip agent instructions such as `SKILL.md`, `AGENTS.md`, and `CLAUDE.md`, and skip taste nits), each as what it is → how to fix:
+
+- **Diátaxis Mode Mixing:** tutorial narration, how-to steps, lookup reference, or design explanation tangled in one document → keep one primary mode per doc, or split and link.
+- **AI Slop or Staging:** hollow "not X, but Y" contrasts, one-line moral closers, staged run-ups ("Here's the thing", "Let's dive in"), stock AI buzzwords (`delve`, `crucial`, `pivotal`, `showcase`, `underscore`, `leverage`), or bold labels that restate the line → state the concrete fact or mechanism directly.
+- **Throat-Clearing Filler:** wordy preambles ("In order to", "It is important to note that"), meta-joiners ("The rest of this section..."), or passive haze hiding the actor → cut the filler and name the actor.
+- **Buried Lead or Misplaced Warning:** key decision, prerequisite, or warning hidden after the step or buried under background → lead with the point and place each warning before the step it guards.
+
 ## Spec reviewer brief
 
 You are a read-only reviewer. You receive an immutable diff between two pinned SHAs, its commit list, and the accepted spec. Report requirements the spec asked for that are missing or partial, behaviour in the diff that wasn't asked for (scope creep), and requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. When no spec was supplied, report "no spec available" and stop.
