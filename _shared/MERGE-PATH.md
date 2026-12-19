@@ -178,7 +178,8 @@ Use focused certification only if rule 3 carries review forward for such a resol
 With a verified [closure receipt](#closure-receipt), complete these steps in order.
 
 1. **Only for a merge to the default branch**, record the completion account with the [`dev-journal`](../dev-journal/SKILL.md) skill without RAS. **NEVER draft or reserve the journal account before the main work has merged.** That skill defines journal completion and journal-pending. Continue after acceptance or a journal-pending report.
-2. Revalidate every pending `defer` against the merged head, then use [omnifocus-cli](../omnifocus-cli/SKILL.md) to update OmniFocus: complete the relevant task and file the surviving follow-ups, honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in). See [deferred-finding revalidation](#deferred-finding-revalidation).
+2. [Revalidate every pending `defer`](#deferred-finding-revalidation) against the landed commit. File surviving follow-ups as required by the caller even when mirroring is disabled.
+3. Use [omnifocus-cli](../omnifocus-cli/SKILL.md) to complete the relevant task and add the surviving follow-ups, honoring any declared [automated-incident OmniFocus exclusion](#post-merge-ci-health-opt-in) and the caller’s mirror policy.
 
 ### Deferred-finding revalidation
 

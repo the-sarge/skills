@@ -2792,6 +2792,9 @@ require_merge_rule '## Issue-closing rule'
 require_merge_rule '### Go package coverage'
 require_merge_rule '## Post-merge completion'
 require_merge_rule 'Only for a merge to the default branch'
+require_merge_rule 'File surviving follow-ups as required by the caller even when mirroring is disabled.'
+rg -Fq 'Create GitHub follow-up issues only for survivors before any OmniFocus update.' "$repo_root/implement-architecture-slice/SKILL.md" || fail 'slice: file surviving issues independently of mirroring'
+rg -Fq 'File only surviving follow-ups before mirroring them.' "$repo_root/planit/SKILL.md" || fail 'planit: preserve filing before mirroring'
 for caller in planit implement-architecture-slice loop-review-merge; do
   rg -Fq '../_shared/MERGE-PATH.md#post-merge-completion' "$repo_root/$caller/SKILL.md" || fail "$caller: missing post-merge handoff"
 done

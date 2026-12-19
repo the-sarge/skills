@@ -33,7 +33,7 @@ Before planning, inspect any supplied issue. When given an OmniFocus task, use `
 2. Complete the focused checks and any other checks due before review. Use this PR's approved plan as the accepted contract for the shared [review briefing](../_shared/REVIEW-LOOP.md#review-briefing) and execute the [bounded review algorithm](../_shared/REVIEW-LOOP.md#bounded-review-algorithm).
 3. Push the final candidate, discover the target branch's live mode via [Merge path](../_shared/MERGE-PATH.md#merge-path), and complete the remaining planned local suites, stress gates, and repository certification under [exact-head local certification](../_shared/MERGE-PATH.md#exact-head-local-certification-and-hosted-ci).
 4. Execute the shared [merge path](../_shared/MERGE-PATH.md#merge-path) for the target branch's live mode ([Direct mode](../_shared/MERGE-PATH.md#direct-mode) or [Queue mode](../_shared/MERGE-PATH.md#queue-mode)) — including [base-advance handling](../_shared/MERGE-PATH.md#when-the-default-branch-advances), declared [post-merge CI health](../_shared/MERGE-PATH.md#post-merge-ci-health-opt-in), and diagnosis before any rerun or retry — until you hold a verified [closure receipt](../_shared/MERGE-PATH.md#closure-receipt).
-5. Follow [post-merge completion](../_shared/MERGE-PATH.md#post-merge-completion). A journal-pending account does not hold the next product PR. Keep this PR’s report journal-pending until the account is accepted.
+5. Follow [post-merge completion](../_shared/MERGE-PATH.md#post-merge-completion). File only surviving follow-ups before mirroring them. A journal-pending account does not hold the next product PR. Keep this PR’s report journal-pending until the account is accepted.
 
 ### Approach stops
 

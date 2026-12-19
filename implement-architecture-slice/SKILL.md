@@ -113,7 +113,7 @@ This step is complete only when the exact locally certified head has landed on t
 
 ## 5. Close the program loop
 
-After the verified default-branch landing, follow [post-merge completion](../_shared/MERGE-PATH.md#post-merge-completion). The product PR already owns any required committed completion/frontier state, so do not create or plan a routine third PR to advance it. After the journal account is accepted or reported journal-pending and before revalidating deferred findings, ensure the child issue is closed (close it explicitly after verifying the receipt when `Refs #N` was used). Complete the exact slice task when updating OmniFocus.
+After the verified default-branch landing, follow [post-merge completion](../_shared/MERGE-PATH.md#post-merge-completion). The product PR already owns any required committed completion/frontier state, so do not create or plan a routine third PR to advance it. After the journal account is accepted or reported journal-pending and before revalidating deferred findings, ensure the child issue is closed (close it explicitly after verifying the receipt when `Refs #N` was used). Create GitHub follow-up issues only for survivors before any OmniFocus update. Complete the exact slice task when updating OmniFocus.
 
 Verify any required committed transition against the landed result. Make the verified [closure receipt](../_shared/MERGE-PATH.md#closure-receipt) discoverable from the child issue or product PR, including the exact-head local certification evidence. Reuse existing links and omit private paths, session IDs and review-tool state.
 
