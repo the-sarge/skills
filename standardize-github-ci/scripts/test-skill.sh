@@ -2504,6 +2504,15 @@ require_loop_rule 'complete repeat Test Reliability through the current head and
 require_loop_rule 'verify the source review through `ras-verify` at the exact pushed head'
 require_loop_rule 'if this was the initial review and replacement is owed:'
 require_loop_rule 'run one fully briefed replacement review and repeat from its dispositions'
+awk '
+  /^finish:$/ { start=NR }
+  /complete repeat Test Reliability through the current head/ { coverage=NR }
+  /push any accepted fix not yet on the PR/ { publish=NR }
+  /run one fully briefed replacement review and repeat from its dispositions/ { replacement=NR }
+  /^  else:$/ { terminal=NR }
+  /^    confirm the live PR head and target branch are the ones that report covers, or STOP$/ { confirm=NR }
+  END { exit !(start && start < coverage && coverage < publish && publish < replacement && replacement < terminal && terminal < confirm) }
+' "$review_loop" || fail 'review loop: require current coverage before replacement and live confirmation at final completion'
 require_loop_rule 'Allow at most three verification rounds per source review'
 require_loop_rule 'Stop if the same failure persists after that alternative'
 require_loop_rule 'if required corrections remain after round three, STOP even with progress'

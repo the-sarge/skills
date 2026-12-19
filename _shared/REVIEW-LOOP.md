@@ -210,11 +210,12 @@ RAS review after preparation:
 finish:
   complete repeat Test Reliability through the current head and resolve its findings in their originating phase
   push any accepted fix not yet on the PR
-  confirm the live PR head and target branch are the ones that report covers, or STOP
 
   if this was the initial review and replacement is owed:
     run one fully briefed replacement review and repeat from its dispositions
-  otherwise, finish review when the completion criteria above hold
+  else:
+    confirm the live PR head and target branch are the ones that report covers, or STOP
+    finish review when the completion criteria above hold
 ```
 
 An open `defer` or `reject` does not block completion even if RAS calls it blocking. Do not hide those results or reclassify an item merely to advance the loop; carry forward the recorded disposition and rationale, and reconsider it only when new code or contract evidence changes the judgment. Carry pending deferrals to [post-merge revalidation](MERGE-PATH.md#deferred-finding-revalidation).
