@@ -226,7 +226,7 @@ RAS review after preparation:
 finish:
   complete repeat Test Reliability through the current head and resolve its findings
   push any accepted fix not yet on the PR
-  confirm the live PR head is the commit that report covers
+  confirm the live PR head and target branch are the ones that report covers, or STOP
   done
 ```
 
