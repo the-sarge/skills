@@ -1,7 +1,7 @@
 ---
 name: ras-inspect
 description: >-
-  Use when Codex needs to inspect, summarize, report, or browse existing local RAS history with `ras status`, `ras show`, `ras report`, or `ras serve`. Use for requests such as "show this RAS run", "what happened in this run", "generate a RAS report", "open the RAS web UI", or "check stale run status". Do not use to start new reviews, verification, fixing, or implementation loops.
+  Use to inspect, summarize, report, or browse existing local RAS history with `ras status`, `ras show`, `ras report`, or `ras serve`. Use for requests such as "show this RAS run", "what happened in this run", "generate a RAS report", "open the RAS web UI", or "check stale run status". Do not use to start new reviews, verification, fixing, or implementation loops.
 ---
 
 # RAS Inspect

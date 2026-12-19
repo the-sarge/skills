@@ -1,7 +1,7 @@
 ---
 name: ras-consider-resolve
 description: >-
-  Use when Codex needs to run or guide `ras consider-resolve`, apply explicit decisions to a consideration run with `ras fix <consider-run-id> --decisions <file>`, resume a waiting document-resolution session, apply a resolved document back to the caller checkout, or abort an active consider-resolve session. Use after approach-defining decisions are made; unresolved foundation choices should remain `needs_human`. Use for requests such as "resolve this RAS consideration", "apply these decisions to the PRD", "resume consider-resolve", or "abort this resolution". Do not use for critique-only local document review; use `ras-consider` for that.
+  Use to run or guide `ras consider-resolve`, apply explicit decisions to a consideration run with `ras fix <consider-run-id> --decisions <file>`, resume a waiting document-resolution session, apply a resolved document back to the caller checkout, or abort an active consider-resolve session. Use after approach-defining decisions are made; unresolved foundation choices should remain `needs_human`. Use for requests such as "resolve this RAS consideration", "apply these decisions to the PRD", "resume consider-resolve", or "abort this resolution". Do not use for critique-only local document review; use `ras-consider` for that.
 ---
 
 # RAS Consider Resolve

@@ -1,7 +1,7 @@
 ---
 name: ras-implement
 description: >-
-  Use when Codex needs to run or guide `ras implement` for an approach-ready work item, PRD, prior ras run synthesis, or inline task. Follow the shared automated-fixer safety policy: use local-only implementation without automated review, then route any requested review/fix cycle to the manual `loop-review`. Do not use when acting as the builder/reviewer subprocess inside an already-running `ras implement`; in that case follow the prompt and manifest contract instead of starting another loop.
+  Use to run or guide `ras implement` for an approach-ready work item, PRD, prior ras run synthesis, or inline task. Follow the shared automated-fixer safety policy: use local-only implementation without automated review, then route any requested review/fix cycle to the manual `loop-review`. Do not use when acting as the builder/reviewer subprocess inside an already-running `ras implement`; in that case follow the prompt and manifest contract instead of starting another loop.
 ---
 
 # RAS Implement

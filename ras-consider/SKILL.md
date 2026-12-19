@@ -1,7 +1,7 @@
 ---
 name: ras-consider
 description: >-
-  Use when Codex needs to run or guide `ras consider` on a local PRD, design doc, implementation plan, spec, or other repository file to get a multi-agent critique without a GitHub PR. Prefer it as a read-only design gate before mutating loops when approach viability is still open. Use for requests such as "consider this PRD", "run RAS consider", "review this design doc with RAS", or "get multi-agent feedback on this plan". Do not use for GitHub PR review; use `ras-review`.
+  Use to run or guide `ras consider` on a local PRD, design doc, implementation plan, spec, or other repository file to get a multi-agent critique without a GitHub PR. Prefer it as a read-only design gate before mutating loops when approach viability is still open. Use for requests such as "consider this PRD", "run RAS consider", "review this design doc with RAS", or "get multi-agent feedback on this plan". Do not use for GitHub PR review; use `ras-review`.
 ---
 
 # RAS Consider
