@@ -258,9 +258,30 @@ Every caller uses this single mode-dispatch contract; resolve the shared helper 
 - `hold: <reason>` (exit `3`) → stop immediately with zero ready, enqueue, or merge mutations and report the exact line.
 - Exit `20` (unreadable), exit `2` (usage/tooling), unreadable output, or missing `mq` → stop immediately and report; never fall back to legacy merge commands.
 
+### Background watchers
+
+When a ready PR waits only on hosted checks or the merge queue, start a background command that wakes the session when it exits, rather than asking the user to nudge the session. [Direct mode](#direct-mode) watches with `gh pr checks`; [Queue mode](#queue-mode) runs `mq enqueue`, then `mq wait`. This section is procedure, not authority: when an app or harness instruction forbids polling CI, the user's own instructions decide whether to start one.
+
+- Keep at most one active watcher per PR head, across workers and coordinator.
+- Let the watcher's completion wake you, in place of sleep loops, repeated manual `gh` reads, scheduled wakeups, or cron.
+- Where the harness lets you set a background command's lifetime, cover the helper's polling window, or use the longest supported lifetime. `mq enqueue` polls for up to 180 minutes; `mq wait` has no overall limit, so a lifetime that ends first is an interrupted operation under [Queue mode](#queue-mode). Leave RAS timeouts unchanged.
+- Preserve the exit status and completion notification. `mq` is quiet while polling and reports its result on stdout and stderr, so leave both unredirected.
+
 ### Direct mode
 
 Applies when `mq mode` reads `direct`. Mark the PR ready (`gh pr ready`) only when local certification passes and its head is still the live PR head. Under the portfolio CI standard the required workflow runs on `pull_request` and skips drafts, so `gh pr ready` is the request for hosted CI: it starts the required `ci-*` jobs on the exact live head. Wait until the latest `ci` run started after marking the PR ready (or by a later push) on the exact live head has completed with conclusion `success` and every required `ci-*` job in it reports `success` rather than `skipped` (`gh run list --workflow ci.yml --commit <head> --json databaseId,createdAt,status,conclusion`, then `gh run view <id> --json jobs`). A draft-phase `skipped` check is never merge evidence.
+
+**Watching hosted checks:** Once the PR is ready and waits only on hosted checks, run this as its [background watcher](#background-watchers):
+
+```bash
+gh pr checks <pr> --repo <owner>/<repo> --watch --interval 120 > /dev/null 2>&1; echo "checks watcher finished, exit $?"
+```
+
+The watcher's exit is a wake-up, not evidence. On each exit, re-read the live head and target, then `mq mode --base <target>`, and redispatch if the mode is no longer `direct`. Still in `direct` mode, read the check state once for the exact live head:
+
+- Required checks pending or not yet observed: start a replacement watcher. Draft-phase skipped checks can end a watch before the post-ready run registers.
+- Required checks failed: diagnose the failure.
+- Required checks succeeded: merge only when every review, verification, and validation obligation in this protocol is complete, including the recorded review decision for any base update, and the pre-merge checks below pass.
 
 Confirm the head has not moved (`gh pr view --json headRefOid,baseRefName,mergeable`), wait for `mergeable: MERGEABLE` if GitHub reports `UNKNOWN` right after a push, and check any declared [post-merge CI health](#post-merge-ci-health-opt-in). Immediately before merging, perform the final dispatch check: re-read live `headRefOid`, `baseRefName`, and `mq mode --base <target>`. If the head, target, or mode changed, redispatch under the mode read last (issuing zero `gh pr merge` commands on `queue`, `hold:`, or error); only when head, target, and `direct` mode remain unchanged, merge with `gh pr merge --squash --match-head-commit <head>`. Retargeting a PR invalidates prior hosted CI evidence in every mode (retargeting starts no new workflow run): convert an already-ready PR to draft (`gh pr ready --undo`), reassess against the new target, complete applicable certification, and run a fresh ready cycle (`gh pr ready`) so full CI succeeds on the new target before merging. If the default branch advances, GitHub blocks the merge until the branch is updated per [When the default branch advances](#when-the-default-branch-advances), which re-certifies and re-runs CI.
 
@@ -272,7 +293,7 @@ Applies when `mq mode` reads `queue` on the repository's default branch. GitHub 
 
 **Initial base assessment (before queue certification):** Pin the live target tip, compare it with the base the review covered, run `git merge-tree --write-tree <pinned-live-tip> <head>`, and apply the contract decision in [When the default branch advances](#when-the-default-branch-advances) for the commits between the reviewed base and the pinned tip. When the merge tree is clean and no intervening commit changes an interface or contract the PR relies on, keep the head without rebasing, complete local certification against that pinned tip, and pass that pinned tip as `--assessed-base` to `mq enqueue`; otherwise update the branch and follow the base-update review and certification path.
 
-**Ready, PR-body check, and admission with `mq enqueue`:** After local certification passes, re-run `mq mode --base <target>`, confirm `closingIssuesReferences` contains no receipt-dependent issue (rewriting to `Refs #N` and re-reading until absent per [Structure](#structure)), mark the PR ready (`gh pr ready`), and run `mq enqueue <pr> --head <certified-sha> --assessed-base <pinned-sha>` (adding `--repo <owner/name>` and `--checkout <dir>` if outside the checkout). `mq enqueue` waits for real post-ready `pull_request` required checks on `<certified-sha>`, evaluates any repository-declared trusted-base `scripts/main-ci-health.sh` at `--assessed-base`, reconfirms the live target tip and PR head, and calls `enqueuePullRequest(expectedHeadOid: <certified-sha>)` at most once. Act on `mq enqueue`'s exit code:
+**Ready, PR-body check, and admission with `mq enqueue`:** After local certification passes, re-run `mq mode --base <target>`, confirm `closingIssuesReferences` contains no receipt-dependent issue (rewriting to `Refs #N` and re-reading until absent per [Structure](#structure)), mark the PR ready (`gh pr ready`), and run `mq enqueue <pr> --head <certified-sha> --assessed-base <pinned-sha>` as a [background command](#background-watchers) (adding `--repo <owner/name>` and `--checkout <dir>` if outside the checkout). `mq enqueue` waits for real post-ready `pull_request` required checks on `<certified-sha>`, evaluates any repository-declared trusted-base `scripts/main-ci-health.sh` at `--assessed-base`, reconfirms the live target tip and PR head, and calls `enqueuePullRequest(expectedHeadOid: <certified-sha>)` at most once. Act on `mq enqueue`'s exit code:
 
 - `0` (`admitted`): immediately start the single background `mq wait <pr> --head <certified-sha>` watcher.
 - `12` (`head-changed`): convert the PR to draft (`gh pr ready --undo`), assess and certify the new head, mark ready (`gh pr ready`), and run `mq enqueue` again.
@@ -281,7 +302,7 @@ Applies when `mq mode` reads `queue` on the repository's default branch. GitHub 
 - `20` (`uncertain` or unreadable): **never automatically resubmit** merely because a later read shows the PR unqueued; stop and report the live GitHub state to the owner.
 - `2` (usage or local tooling failure): stop and report.
 
-**Observing with `mq wait` and explicit replacement sessions:** Allow at most one active watcher per `(repo, pr, head)` (`mq wait` enforces a local atomic PID lock and exits `20` without polling if another local watcher is alive). Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments. If an owning session terminates mid-observation, an explicit replacement session inspects live GitHub state with `mq status <pr> --head <certified-sha>`: if `queued` or `merged` at the exact certified head, run `mq wait <pr> --head <certified-sha>` to resume watching or verify closure; if `open-unqueued` (including after an interrupted `enqueue`, removal, or withdrawal), **do not auto-resubmit** — report live GitHub state and escalate to the owner. Act on `mq wait`'s exit code:
+**Observing with `mq wait`:** Allow at most one active watcher per `(repo, pr, head)` (`mq wait` enforces a local atomic PID lock and exits `20` without polling if another local watcher is alive). Never publish local paths, PIDs, raw session IDs, or review-tool state in GitHub PR comments. Act on `mq wait`'s exit code:
 
 - `0` (`merged`): closure evidence is verified on GitHub (`landed` SHA, `run`, `url`); proceed to post-merge closure per [Closure receipt](#closure-receipt).
 - `10` (`removed`): inspect the printed `reason` (`failed_checks` or `merge_conflict`) and `url`: a product, test, lint, race, or nondeterministic repository test failure returns the PR to draft (`gh pr ready --undo`), then through implementation, review, and recertification; a `merge_conflict` converts to draft for a certification-phase base update; a `ci-health` red-trunk ejection or suspected infrastructure flake stops and reports the run URL to the owner rather than re-enqueueing automatically.
@@ -290,6 +311,14 @@ Applies when `mq mode` reads `queue` on the repository's default branch. GitHub 
 - `12` (`head-changed`): convert to draft (`gh pr ready --undo`), assess and certify the new head, and mark ready.
 - `13` (`merged-unverified`): stop immediately, leave child issues, live labels, tracker, journal, OmniFocus, and successor dispatch untouched (any committed frontier prediction that landed remains provisional only), and report the evidence to the owner.
 - `20` (`indeterminate` or active-watcher lock refusal) or `2` (usage/tooling): stop, withhold closure, and report to the owner.
+
+**Recovering an interrupted operation:** This applies when `mq enqueue` or `mq wait` was killed (such as exit `130` or `143`), timed out, or otherwise lost its definitive result in a surviving owning session, when an owning session terminates mid-observation and an explicit replacement session takes over, and when an already-admitted PR needs reconciling after a rollback to `direct` mode. An explicit exit `20` is a definitive result: follow its stop-and-report rule above. Confirm the prior operation has stopped, then run `mq status <pr> --head <certified-sha>` once and act on its `state`:
+
+- `queued` or `merged` at the exact certified head: run `mq wait <pr> --head <certified-sha>` to resume watching or verify closure.
+- `closed`: stop with no merge closure.
+- `head-changed` with a non-null `landed_sha`: the PR landed at a different head. Handle it as `13` (`merged-unverified`) with the mismatch evidence, and do not convert to draft.
+- `head-changed` with a null `landed_sha`: once the PR is confirmed open, handle it as `12` (`head-changed`).
+- `open-unqueued` (including after an interrupted `enqueue`, removal, or withdrawal), or ambiguous or unreadable state: **do not auto-resubmit** — report live GitHub state and escalate to the owner.
 
 ### Closure receipt
 
