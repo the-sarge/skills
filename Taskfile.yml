@@ -1,6 +1,6 @@
 # Portfolio CI contract (standardize-github-ci). `ci` and `ci-macos` are the only
 # targets .github/workflows/ci.yml calls; `docs-check` and `check` hold this
-# repository's own checks. Plan: docs/superpowers/plans/2026-12-10-skills-ci.md.
+# repository's own checks. Suite selection: scripts/ci-checks.sh.
 version: '3'
 
 vars:

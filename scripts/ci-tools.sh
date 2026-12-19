@@ -2,7 +2,7 @@
 # Pinned tools that `task check` needs and the hosted runner images lack:
 # actionlint (standardize-github-ci/scripts/test-skill.sh lints its fixtures),
 # ripgrep (test-skill.sh calls rg) and mikefarah yq v4 (standardize-github-ci's audit
-# and test-skill.sh read YAML with it). The standard allows one run step per job, so the Taskfile installs them,
+# and test-skill.sh read YAML with it). The standard allows one run step per job, so scripts/ci-checks.sh installs them,
 # not the workflow.
 #
 # Usage:
@@ -17,7 +17,7 @@
 # binary's SHA-256, and renames the binary into place, so concurrent runs sharing ROOT
 # never remove each other's copy. So putting the prefix first on
 # PATH can never select a stale, planted or unverified binary. ROOT should still be a
-# directory only this user can write (the Taskfile uses RUNNER_TEMP, else
+# directory only this user can write (scripts/ci-checks.sh uses RUNNER_TEMP, else
 # ${XDG_CACHE_HOME:-$HOME/.cache}). Platforms: linux x86_64 and darwin arm64, the two
 # hosted runners in .github/workflows/ci.yml.
 set -euo pipefail
