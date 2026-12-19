@@ -11,11 +11,11 @@ Repository PR templates (`.github/pull_request_template.md`, `.github/PULL_REQUE
 
 ## 1. Preflight the branch
 
-1. Inspect `git status --short --branch` and check whether a PR already exists for the current branch (`gh pr view --json url,number,title,state,baseRefName,headRefName`).
-2. Read `git diff <base>...HEAD --stat` and review the full diff against the target base branch. Confirm only scoped, committed work is on the branch; surface stray files or mixed unrelated concerns (such as an unrelated refactor bundled with a behavior change) before opening.
+1. Inspect `git status --short --branch` and check whether an **open** PR already exists for the current branch (`gh pr view --json url,number,title,state,baseRefName,headRefName,body`; if GraphQL-backed `gh pr` commands fail due to rate limits or a GraphQL-blocking proxy, query REST with `gh api "repos/<owner>/<repo>/pulls?head=<owner>:<branch>&state=open"`). Treat only a `state == OPEN` PR as an update target; ignore `CLOSED` or `MERGED` PRs and open a new PR instead. When updating an open PR, read its existing `body` first so workflow-required fields (`Refs #N`, parent/plan/slice pointers, filled template sections) are preserved.
+2. Read `git diff <base>...HEAD --stat` and review the full diff against the target `<base>` branch. Confirm only scoped, committed work is on the branch; surface stray files or mixed unrelated concerns (such as an unrelated refactor bundled with a behavior change) before opening.
 3. Check recent merged PRs or `git log --oneline -n 20` for title conventions, and check for a repository PR template.
 
-**Complete when:** branch cleanliness, existing PR state, diff scope, title convention, and any repository template are known.
+**Complete when:** branch cleanliness, target `<base>` branch, open PR state (including existing `body` when updating), diff scope, title convention, and any repository template are known.
 
 ## 2. Write the title
 
@@ -25,6 +25,8 @@ Squash-merge turns the PR title into the default-branch commit message. Follow t
 BAD:  perf(server): negotiate permessage-deflate on the websocket
 GOOD: perf(server): cut websocket frame size by 70%+ with gzipping
 ```
+
+**Complete when:** the title matches the repository's convention, states the user or system impact, and names the key symbol when one carries the change.
 
 ## 3. Compose the body
 
@@ -69,13 +71,18 @@ Keep the body proportional to the change and scannable in under a minute, with n
     3. Walked the failure path step by step
     4. Ran real code (a focused test or script that fails loud if wrong)
     5. Reproduced in the running app
-  - For a non-trivial or `one-way` PR resting on an unproven safety assumption, prove the fact at level 4 or 5 before opening, or mark it explicitly `unproven` and name the cheapest repro.
+  - For a non-trivial or `one-way` PR resting on an unproven safety assumption, run real code to prove the fact at level 4 or 5 before opening. Mark it `unproven` (stating why execution is blocked in this environment and naming the cheapest repro) only when running that proof is genuinely unavailable.
+
+**Complete when:** all required template and workflow fields (including preserved fields when updating an open PR) are present, empty sections are dropped, evidence reflects only observed runs, and any non-trivial or `one-way` safety assumption holds level 4–5 execution proof (or a documented execution-blocked `unproven` note with the cheapest repro).
 
 ## 4. Scan and submit
 
-1. Scan the title, body, quoted output, and attachments for secrets, tokens, credentials, private hostnames, or local-only filesystem paths.
-2. Write the body to a temporary file and open a **draft** PR with `gh pr create --draft --title "<title>" --body-file <file>` (or update an existing PR with `gh pr edit <number> --title "<title>" --body-file <file>`). Open ready (omitting `--draft`) only when the user or repository workflow explicitly requests it.
-3. If `gh pr create` fails because GitHub's GraphQL rate limit is exhausted, fall back to REST: `gh api repos/<owner>/<repo>/pulls -f title="<title>" -f head="<branch>" -f base="<base>" -F body=@<file> -F draft=true`.
-4. Confirm the returned PR URL and number. Post no unsolicited follow-up PR comment.
+1. Confirm the remote branch matches local `HEAD` before creating or updating the PR (pushing with `git push -u origin <branch>` when push is authorized so the GitHub diff matches the preflighted commits, secrets scan, and evidence).
+2. Scan the title, body, quoted output, and attachments for secrets, tokens, credentials, private hostnames, or local-only filesystem paths.
+3. Write the body to a temporary file and open a **draft** PR with `gh pr create --draft --base "<base>" --title "<title>" --body-file <file>` (or update an existing **open** PR with `gh pr edit <number> --title "<title>" --body-file <file>`). Open ready (omitting `--draft`) only when the user or repository workflow explicitly requests it.
+4. If GraphQL-backed `gh pr` commands fail (rate-limit exhaustion or a GraphQL-blocking proxy), fall back to REST while preserving the selected draft/ready mode:
+   - Create: `gh api repos/<owner>/<repo>/pulls -f title="<title>" -f head="<branch>" -f base="<base>" -F body=@<file> -F draft=true` (pass `-F draft=false` when explicitly opening ready).
+   - Update open PR: `gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -f title="<title>" -F body=@<file>`.
+5. Confirm the returned PR URL, number, and draft/ready state. Post no unsolicited follow-up PR comment.
 
-**Complete when:** the diff and secrets scan are clean, every visible issue/PR reference includes its `#N` number, the PR is created (as a draft by default) or updated via `--body-file`, and the verified PR URL and number are reported.
+**Complete when:** the remote branch matches `HEAD`, the diff and secrets scan are clean, every visible issue/PR reference includes its `#N` number, required `Merge Danger` execution proof (or an execution-blocked `unproven` exception) is satisfied, the PR is created against `<base>` (as a draft by default) or an open PR is updated via `--body-file`, and the verified PR URL and number are reported.

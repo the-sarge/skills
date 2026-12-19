@@ -128,7 +128,7 @@ scripts/vendor-refresh.sh --record mattpocock-skills vendor/mattpocock-skills/td
 
 To refresh a source to a new tag, run `scripts/vendor-refresh.sh mattpocock-skills --tag vX.Y.Z` in one PR. It refuses to start unless the source is committed and `check-vendor.sh` passes for it, builds the new copy in a temporary folder, and replaces the source only when every step succeeded. If the replacement itself fails, it prints the Git command that restores the committed source. It replaces the payload from a clean export, regenerates `upstream.sha256`, carries each recorded change forward with a three-way merge against the old and new exports, and reports it as reapplied (patch remade), already upstream (row removed) or failed. A failed row is rewritten or retired by hand, and the PR body lists every row's outcome.
 
-A skill rewritten beyond small changes moves to a top-level folder under a new name, keeps the notices covering what it retains in its own `LICENSE` (as `code-simplification/LICENSE` does), and credits its source.
+A skill rewritten beyond small changes moves to a top-level folder — under a new name when the vendored original stays in `vendor/<source>/` (as `code-simplification/LICENSE` does), or under its own name when removed from `source.conf` (as `pr/` does; existing host installs repoint their link with `--adopt`). Either way, it keeps the notices covering what it retains in its own `LICENSE` and credits its source.
 
 ## Running in the cloud
 
