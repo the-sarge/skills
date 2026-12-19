@@ -1,6 +1,6 @@
 # Prose Review Reference
 
-Load this reference when running `writing-prose` in read-only `review` mode. Never edit files or emit an unsolicited full rewrite unless the user explicitly asks.
+Load this reference when running `writing-prose` in read-only `review` mode. Never create or edit files in `review` mode, and deliver the critique in chat without an unsolicited full rewrite. Route any explicitly requested file write or rewrite through the appropriate write-authorized mode (`draft`, `rewrite`, or authorized `co-write`).
 
 ## Review procedure
 

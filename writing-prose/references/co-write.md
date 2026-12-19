@@ -4,7 +4,7 @@ Load this reference when running `writing-prose` in `co-write` mode to draft fro
 
 ## 1. Intake and raw dump
 
-Before drafting prose, ask 4–6 compact questions covering only what is still unknown:
+Before drafting prose, ask up to 6 compact questions covering only what is still unknown:
 
 1. Who is the primary reader, and what do they already know?
 2. What should they decide, understand, or do after reading?
@@ -12,7 +12,7 @@ Before drafting prose, ask 4–6 compact questions covering only what is still u
 4. What constraints, rejected alternatives, or non-goals must stay visible?
 5. What raw notes, examples, links, or rough phrases do you want to dump right now?
 
-Tell the user shorthand or messy bullets are fine. Wait for their answers before drafting.
+Tell the user shorthand or messy bullets are fine. If any questions remain, wait for their answers before drafting; if the supplied material already covers every item, proceed directly to section 2.
 
 ## 2. Outline and section-by-section drafting
 
