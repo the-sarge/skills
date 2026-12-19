@@ -89,7 +89,7 @@ Use these lenses for both questions.
 
 Preserve valid product assertions. If the test correctly exposes an actual product defect, report the defect and keep the assertion intact. A hypothetical regression illustrates a gap in the test only when the contract requires that evidence. Trace it from source without running mutations.
 
-Finish when you have covered every affected test surface and traced both questions for each new or changed test and sensitive assertion. Report each finding with its premise or coupling, location, concrete legal ordering, refactor, or plausible regression, and resulting verdict or failure path in the fixture. Drop unsupported concerns. For an unresolved material authority conflict, cite both governing sources and the unresolved premise so the implementer can use the existing decision path.
+Finish when you have covered every affected test surface and traced both questions for each new or changed test and sensitive assertion. For test-verdict findings, report the premise, location, concrete legal ordering or plausible regression, and resulting verdict or failure path in the fixture; for test-design or missing-coverage findings, report the location, concrete coupling, unnecessary test-only production surface, or missing required contract coverage, and its consequence directly. Drop unsupported concerns. For an unresolved material authority conflict, cite both governing sources and the unresolved premise so the implementer can use the existing decision path.
 
 ## Rules for every reviewer
 
