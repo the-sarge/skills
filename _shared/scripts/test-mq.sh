@@ -983,7 +983,6 @@ sc_call status_pr_closed 'api graphql *pullRequest*number=7' pr.json
 run_mq -d "$(sc_dir status_pr_closed)" status_pr_closed 0 '^\{' -- status 7 --head "$SHA_HEAD" --repo o/r
 assert_json status_pr_closed out ".state == \"closed\" and has(\"landed_sha\") and .landed_sha == null"
 
-# landed_sha alone separates a PR that landed at another head from one still open.
 sc_init status_pr_head_changed_merged
 sc_file status_pr_head_changed_merged repo.json '{"default_branch":"main"}'
 sc_file status_pr_head_changed_merged pr.json "$(mk_pr_json MERGED false "$SHA_HEAD2" main 0 "$SHA_LANDED" 2026-12-14T10:05:00Z)"
