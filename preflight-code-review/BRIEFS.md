@@ -69,11 +69,9 @@ Follow each changed guarantee across handoffs. Check what unchanged consumers ac
 
 Work inside the briefing's supported input domain and non-goals. Finish when you have checked every changed sentence against the code, searched for every changed term and followed each affected handoff. Report each false or stale claim with the text quoted and the code that contradicts it.
 
-## Incremental Test Reliability
+## Repeat Test Reliability
 
-Limit findings to missing tests for behaviour the corrections change, and to test assumptions and test-design regressions introduced, changed or invalidated by the corrections described in the briefing (including weakened assertions, tautologies, mock-verifying tests, or test-only production hooks added while fixing a finding). Follow their effects into unchanged tests. For example, stricter identity checks can invalidate an existing fixture even when no test file changed. Use the surrounding implementation and settled decisions as context. Reopen a settled finding or untouched test only with new evidence from the change. State which assumptions and changed tests you examined even when you find no defect.
-
-After a rewrite, assess the supplied changes since the prior candidate alongside the pinned PR diff. Account for inherited or dropped changes that affect the PR's tests.
+The pinned diff is the whole PR. Start with what the briefing says changed since the last report, then check the rest of the diff for tests those changes invalidate and gaps no earlier report covered. With no earlier report, treat the whole diff as new. Follow effects into unchanged tests. For example, stricter identity checks can invalidate an existing fixture even when no test file changed. A base change or conflict resolution can drop an incoming test without appearing as a change to the candidate. Reopen a settled finding only with new evidence. State which changed behaviour, assumptions and tests you examined even when you find no defect.
 
 ## Test Reliability reviewer brief
 

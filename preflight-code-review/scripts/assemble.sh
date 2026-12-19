@@ -76,7 +76,7 @@ prompt() {
   printf '# %s\n\nState your role and both full reviewed SHAs in your report.\n\n' "$role"
   printf 'Base: %s\nCandidate: %s\nDiff: git diff %s\n\n' "$base" "$candidate" "${diff_args[*]}"
   if [[ $mode == reliability-only ]]; then
-    section 'Incremental Test Reliability'
+    section 'Repeat Test Reliability'
   fi
   section "$role reviewer brief"
   section 'Rules for every reviewer'

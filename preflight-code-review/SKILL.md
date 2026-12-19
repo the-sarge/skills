@@ -1,11 +1,11 @@
 ---
 name: preflight-code-review
-description: Prepare the initial candidate and dispatch read-only reviewers, or run an incremental Test Reliability review of corrections in the shared PR review loop. For an ad hoc review of a branch or PR, use code-review.
+description: Prepare the initial candidate and dispatch read-only reviewers, or repeat the Test Reliability review after corrections in the shared PR review loop. For an ad hoc review of a branch or PR, use code-review.
 ---
 
 # Preflight code review
 
-For [incremental Test Reliability](#incremental-test-reliability), go directly to that section. For initial preparation, follow steps 1–4. Five reviewers each read one immutable diff, in parallel and with fresh contexts:
+For [repeat Test Reliability](#repeat-test-reliability), go directly to that section. For initial preparation, follow steps 1–4. Five reviewers each read one immutable diff, in parallel and with fresh contexts:
 
 - **Standards:** documented repository rules and a code-smell baseline.
 - **Spec:** the accepted contract.
@@ -67,15 +67,15 @@ Issue all five subagent calls together and wait for every one. Where the harness
 
 The skill is complete when every role has returned one valid report at the pinned SHAs and been presented with the plan review selection, testing-guidance provenance, and per-reviewer summary lines, or when an incomplete preparation condition has been surfaced to the invoking workflow's decision path.
 
-## Incremental Test Reliability
+## Repeat Test Reliability
 
-Use for every [correction range in the shared loop](../_shared/REVIEW-LOOP.md#incremental-test-reliability). The loop supplies the full comparison SHA as `base` and committed head as `candidate`. Keep these pins. Skip branch updates, preparation lint and the initial panel.
+Use whenever the [shared loop owes a new report](../_shared/REVIEW-LOOP.md#repeat-test-reliability). The loop supplies full SHAs for the whole PR diff: the merge base as `base` and the committed head as `candidate`. Keep these pins. Skip branch updates, preparation lint and the initial panel.
 
-1. Follow [step 3](#3-dispatch-reviewers) for testing guidance and scratch files. Supply only `validation.md` with current evidence and pending checks, `contract.md` with the accepted contract, and `briefing.md` reconciled at this candidate. Include the correction, affected assumptions and dependent tests, prior dispositions, and any base change or limits on the comparison in the briefing. After a rewrite, include the prior candidate SHA and relevant direct comparison hunks in the briefing, including inherited or dropped changes absent from the assembled PR diff.
+1. Follow [step 3](#3-dispatch-reviewers) for testing guidance and scratch files. Supply only `validation.md` with current evidence and pending checks, `contract.md` with the accepted contract, and `briefing.md` reconciled at this candidate. In the briefing, include what changed since the last report, affected assumptions and dependent tests, prior dispositions, and any base change, conflict resolution or dropped edit. Say so when there is no earlier report.
 2. Run the installed assembler from the repository under review with a fresh absolute scratch path.
 
 ```bash
 bash "$skill/scripts/assemble.sh" "$base" "$candidate" "$scratch" reliability-only
 ```
 
-3. Dispatch only the listed Test Reliability prompt verbatim to a fresh read-only subagent at the [step 3 model tier](#3-dispatch-reviewers). Require exactly one report naming Test Reliability and both full pins. Return it with guidance paths at the candidate or `none`, finding count and worst finding. On assembly, delivery or report failure, return incomplete with the reason and revisions to the loop's decision path. An earlier report cannot substitute for this range.
+3. Dispatch only the listed Test Reliability prompt verbatim to a fresh read-only subagent at the [step 3 model tier](#3-dispatch-reviewers). Require exactly one report naming Test Reliability and both full pins. Return it with guidance paths at the candidate or `none`, finding count and worst finding. On assembly, delivery or report failure, return incomplete with the reason and revisions to the loop's decision path. An earlier report cannot substitute for these pins.

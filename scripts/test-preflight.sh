@@ -71,9 +71,9 @@ check_prompt() {
     my @wanted = grep { /^## (?:\Q$role\E reviewer brief|Rules for every reviewer)$/m } @sections;
     die "missing or duplicated section for $role" unless @wanted == 2;
     my $want = join("", @wanted);
-    if ($mode eq "incremental") {
-      my @scope = grep { /^## Incremental Test Reliability$/m } @sections;
-      die "missing or duplicated incremental scope" unless @scope == 1;
+    if ($mode eq "repeat") {
+      my @scope = grep { /^## Repeat Test Reliability$/m } @sections;
+      die "missing or duplicated repeat scope" unless @scope == 1;
       $want = $scope[0].$want;
     }
     $want .= "\n".read_file($guide) if $plan eq "plan" && $role =~ /^(Spec|Counterexample|Claims)$/;
@@ -151,17 +151,17 @@ reject() {
 reject "$base" "$head" "$inputs" plan pr
 [[ -s "$out/Spec.md" ]] || fail 'overwrote previous prompts'
 
-# A behaviour change after the first review can invalidate untouched tests.
+# A repeat review covers the whole PR, including commits an earlier report examined.
 check_corrections() {
-  local base=$workflow inputs="$tmp/corrections" files key
+  local inputs="$tmp/corrections" files key
   local out="$inputs/prompts"
   cp -R "$tmp/inputs" "$inputs"
   rm "$inputs/standards.md" "$inputs/pr.md"
   "$BASH" "$assembler" "$base" "$head" "$inputs" reliability-only >"$tmp/list"
   files=("$out"/*.md)
   [[ ${#files[@]} == 1 && $(cat "$tmp/list") == "$out/Test Reliability.md" ]] || fail 'expected only Test Reliability'
-  check_prompt 'Test Reliability' incremental
-  if grep -qF "$workflow workflow" "$out/Test Reliability.md"; then fail 'included the previously reviewed commit'; fi
+  check_prompt 'Test Reliability' repeat
+  require_line "$workflow workflow" "$out/Test Reliability.md"
   mv "$out" "$tmp/reviewed"
   reject "$base" "$head" "$tmp/inputs" reliability-only plan pr
   reject "$base" "$head" "$inputs" plan
@@ -176,7 +176,7 @@ check_corrections() {
   require_line 'bash "$skill/scripts/assemble.sh" "$base" "$candidate" "$scratch" reliability-only' "$skill/SKILL.md"
 }
 check_corrections
-echo 'ok - specialist-only correction range, inputs and invalid invocations'
+echo 'ok - specialist-only repeat review, inputs and invalid invocations'
 inputs="$tmp/inputs"
 for retired in tests no-tests; do
   reject "$base" "$head" "$inputs" "$retired" plan pr
@@ -212,9 +212,9 @@ mv "$inputs/prompts" "$tmp/blank-pr"
 rm "$inputs/pr.md"
 cp -R "$src" "$tmp/broken"
 assembler="$tmp/broken/scripts/assemble.sh"
-sed '/^## Incremental Test Reliability$/d' "$src/BRIEFS.md" >"$tmp/broken/BRIEFS.md"
+sed '/^## Repeat Test Reliability$/d' "$src/BRIEFS.md" >"$tmp/broken/BRIEFS.md"
 reject "$workflow" "$head" "$inputs" reliability-only
-[[ ! -e "$inputs/prompts" ]] || fail 'published specialist prompt without incremental scope'
+[[ ! -e "$inputs/prompts" ]] || fail 'published specialist prompt without repeat scope'
 cp "$src/BRIEFS.md" "$tmp/broken/"
 printf '\n## Claims reviewer brief\nDuplicate\n' >>"$tmp/broken/BRIEFS.md"
 reject "$base" "$head" "$inputs" no-plan branch

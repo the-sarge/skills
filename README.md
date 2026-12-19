@@ -89,7 +89,7 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 `planit` plans standalone work and drives it to merge. Every full [PR review loop](_shared/REVIEW-LOOP.md#bounded-review-algorithm) completes one preparation pass with `preflight-code-review` before the first RAS review. Its [prompt assembler](preflight-code-review/SKILL.md#3-dispatch-reviewers) supplies the complete briefs to five parallel read-only reviewers: Standards, Spec, Counterexample, Claims and Test Reliability. It adds plan guidance for decisions and workflow instructions.
 
-After every batch of corrections, [Test Reliability](_shared/REVIEW-LOOP.md#incremental-test-reliability) runs alone on the changes since its last review. It looks for missing tests and for untouched tests the changes invalidate. The specialist runs alongside RAS verification when possible. Certification checks that every batch has been covered.
+After every batch of corrections, [Test Reliability](_shared/REVIEW-LOOP.md#repeat-test-reliability) runs again on the whole PR diff, starting with what changed since its last report. It looks for missing tests and for untouched tests the changes invalidate. The specialist runs alongside RAS verification when possible. Certification needs a report covering the final candidate.
 
 `architecture-handoff` packages reviewed architecture candidates into dispatchable
 programs; `implement-architecture-slice` executes one of its child slices.
