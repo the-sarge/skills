@@ -88,7 +88,7 @@ If approval or baseline evidence is missing, incomplete, ambiguous, stale, for a
 
 If the requested subset depends on unrequested changes and cannot be separated cleanly, stop immediately with zero writes and explain the dependency.
 
-Once these checks pass, follow the [shared instructions for creating a draft and selecting any requested review or merge](../_shared/AUDIT-APPLY.md). During implementation, follow the [TDD handoff](../_shared/IMPLEMENTATION-PRACTICES.md#tdd-handoff) and preserve the repository's `writing-tests` and TDD rules.
+Once these checks pass, follow the [shared instructions for creating a draft and selecting any requested review or merge](../_shared/AUDIT-APPLY.md). Use [`writing-tests`](../writing-tests/SKILL.md) for test changes and follow the target workflow's TDD requirements.
 
 **Complete when:** an approval, baseline, or dependency mismatch has been reported with zero writes, or the requested changes have reached the selected endpoint (draft by default, reviewed draft, or completed merge).
 

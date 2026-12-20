@@ -1,6 +1,8 @@
 # Applying approved audit changes
 
-After the audit skill confirms approval, baseline and scope, use the target repository's existing branch and worktree workflow to implement only the requested portion of the approved plan. Run focused checks, commit, push and open a draft PR following [PR composition](IMPLEMENTATION-PRACTICES.md#pr-composition).
+After the audit skill confirms approval, baseline and scope, use the target repository's existing branch and worktree workflow to implement only the requested portion of the approved plan. Run focused checks and commit.
+
+Follow [PR composition](IMPLEMENTATION-PRACTICES.md#pr-composition) and the [issue-closing rule](MERGE-PATH.md#issue-closing-rule) for receipt-dependent issues. Before pushing, confirm the head branch has no open PR or exactly one matching draft for the intended target. If the PR is ready, the destination conflicts or its state is uncertain, stop before pushing and report the blocker. Otherwise push, open or update the draft and confirm its head, target and draft status before continuing.
 
 Choose one path from the operator's explicit request. The same request can approve changes and select a continuation. Repository rules govern how to perform authorized steps and grant no additional authority.
 
