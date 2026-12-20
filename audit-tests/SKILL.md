@@ -52,15 +52,23 @@ Apply these evidence and challenge rules in every report:
 
 ### Audit
 
-Run read-only inspection (plus any bounded non-mutating local verification checks) against both **Test design and value** and all **nine reliability areas** in [../_shared/TESTING-STANDARD.md](../_shared/TESTING-STANDARD.md), noting which areas apply to this repository's shape and which have no gaps or no applicable surface. Report:
+Run read-only inspection (plus any bounded non-mutating local verification checks) against both **Test design and value** and all **nine reliability areas** in [../_shared/TESTING-STANDARD.md](../_shared/TESTING-STANDARD.md), noting which areas apply to this repository's shape and which have no gaps or no applicable surface.
+
+After confirming a failure mechanism, search the requested scope for other instances. Start from the missing prerequisite or observable outcome and follow relevant helpers and callers even when the syntax differs. Enumerate likely candidates when practical, such as waits before cancellation, reset, closure, or a negative assertion.
+
+A match is a lead. For each candidate you inspect, trace the branch that actually runs against the owning contract. Check what establishes the intended phase, especially when an earlier phase can produce the same result. Preserve justified uses such as deliberate timeout tests with held prerequisites and controlled virtual-time advances.
+
+Report:
 
 1. Target repository, scope (full repo or narrowed path/subsystem), inspected revision, discovered testing-contract pointers (or `none`), and any non-mutating local commands run with their results.
-2. Correlated findings grouped by incident or root pattern, each with epistemic status (`confirmed mechanism`, `suspected risk`, or `unknown`), action tag (`Fix`, `Strengthen`, `Decouple`, `Delete`, or `Add`), owning code or fixture seam, concrete evidence (the legal failure path, escaping mental mutation, uncovered contract seam, or — for redundant `Delete` findings — demonstrated redundancy and maintenance cost plus named remaining coverage or explicit absence of a guarantee), and affected standard area.
+2. Correlated findings grouped by incident or root pattern, each with epistemic status (`confirmed mechanism`, `suspected risk`, or `unknown`), action tag (`Fix`, `Strengthen`, `Decouple`, `Delete`, or `Add`), owning code or fixture seam, concrete evidence (the legal failure path, escaping mental mutation, uncovered contract seam, or — for redundant `Delete` findings — demonstrated redundancy and maintenance cost plus named remaining coverage or explicit absence of a guarantee), and affected standard area. Within each confirmed group, identify each affected fixture and its failure path. Keep suspected risks distinct from confirmed instances.
 3. Stale testing-contract entries or authority conflicts found against current product code and ADRs.
 4. Effective existing practices confirmed with no change needed.
-5. Missing evidence, unavailable toolchains or sources, and uninspected areas or coverage limitations.
+5. Missing evidence, unavailable toolchains or sources, and coverage limitations. Separate out-of-scope areas from gaps within scope. For related searches, report discovery and inspection independently, with counts when known:
+   - **Discovery:** Where and how did you search? Distinguish systematic coverage of a stated pattern from sampling. Describe blind spots or explain why no useful search was feasible.
+   - **Inspection:** Which candidates did you trace? State whether you inspected all matches or how you selected a sample. Identify what remains unexamined and leave those verdicts open.
 
-**Complete when:** every applicable design and reliability area in the requested scope is accounted for, duplicate sightings are collapsed by root pattern, every `Delete` carries both net-negative proof and remaining-coverage trace, missing evidence and uninspected areas are stated, and zero files or remote state were modified.
+**Complete when:** every applicable design and reliability area in the requested scope is accounted for, duplicate sightings are collapsed by root pattern, every `Delete` carries both net-negative proof and remaining-coverage trace, related searches and their limits are accounted for, missing evidence and uninspected areas are stated, and zero files or remote state were modified.
 
 ### Plan
 
