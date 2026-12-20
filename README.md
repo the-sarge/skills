@@ -30,6 +30,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, single-pass polish discipline, and fresh-reader testing |
 | `_shared/TESTING-STANDARD.md` | shared expectations for test evidence: test design and value, the nine reliability areas, and the remediation hierarchy |
 | `_shared/IMPLEMENTATION-PRACTICES.md` | the TDD handoff and PR composition rules that implementation workflows follow |
+| `_shared/AUDIT-APPLY.md` | draft PRs for approved `audit-docs` and `audit-tests` changes, with explicit opt-in to review or merge |
 
 `REVIEW-LOOP.md` and `CONTRACT-CLOSURE.md` are the only review-loop and contract-closure protocols. Repositories supply facts and, rarely, a labelled `Review-loop exception:` in `AGENTS.md`; see `_shared/REVIEW-LOOP.md`.
 
