@@ -7,7 +7,7 @@ Repositories supply **facts**: the certification command (`task preflight` when 
 ## Structure
 
 - **Target GitHub explicitly:** pass `--repo <owner>/<repo>`, naming the PR's own repository, to every `gh pr` and `gh run` command, and name the PR in commands that act on one, even inside its checkout, because `gh` honors `GH_REPO`. Examples may omit either for brevity. [Merge path](MERGE-PATH.md#merge-path) extends the same rule to `mq`.
-- Do the work in a branch, divided into multiple PRs if needed, using TDD where appropriate. Open every PR as a draft (`gh pr create --draft`); the required CI workflow skips drafts, so no `ci-*` job runs during the draft phase (the workflow starts and every job is skipped).
+- Do the work in a branch, divided into multiple PRs if needed, using TDD where appropriate. Open every PR as a draft (`gh pr create --draft`). At integration, evaluate draft checks under the [live merge mode](MERGE-PATH.md#merge-path).
 - Give each PR a declared representation domain, guarantee level, artifact classification, terminating evidence plan, and review-round budget before review begins.
 - When opening a PR with receipt-dependent issue closure, follow the [issue-closing rule](MERGE-PATH.md#issue-closing-rule).
 
