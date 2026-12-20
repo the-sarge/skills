@@ -9,9 +9,11 @@ Choose one path from the operator's explicit request. The same request can appro
 | Operator request | Action and stopping point |
 | --- | --- |
 | Apply (default) | Stop at the draft before review. Report the PR number, URL, head and focused check results. |
-| Apply and review | Run [`loop-review`](../loop-review/SKILL.md) with a draft requirement. Before every review push and before reporting success, confirm the same PR is still open in draft on the intended target. Stop if it is ready, conflicting or uncertain. |
-| Apply and merge (with or without mentioning review) | Run [`loop-review-merge`](../loop-review-merge/SKILL.md) directly. It includes review and owns completion through merge and follow-up. |
+| Apply and review | Run [`loop-review`](../loop-review/SKILL.md) and confirm the same PR is still open in draft on the intended target before reporting success. |
+| Apply and merge (with or without mentioning review) | Run [`loop-review-merge`](../loop-review-merge/SKILL.md) directly. It includes review. Carry the target workflow's post-merge duties, ordering and ownership into that handoff. After verified landing, require completion or the workflow's authorized handoff before reporting success. |
 
-Only an explicit merge request authorizes final certification, marking the draft ready, initiating or monitoring hosted CI, and merging. For either continuation, pass the approved subset, its boundaries and the target workflow's prerequisites to the selected skill. Enforce those prerequisites at each phase where the workflow requires them. If a required check cannot be honored or the path is blocked, stop and report the blocker without switching paths.
+For either continuation, pass the approved subset, its boundaries and the target workflow's prerequisites to the selected skill. Enforce those prerequisites at each required phase. Before every review push, confirm the same PR is still open in draft on the intended target. Stop before pushing if it is ready, conflicting or uncertain. Only the explicit merge path authorizes final certification and subsequent readiness, hosted CI and merge.
+
+If any required check cannot be honored or the path is blocked, stop and report the blocker without switching paths.
 
 Preserve the selected skill's reporting and stop conditions. End every report with a recommendation based on the changes and their outcome, including when no further action is needed.
