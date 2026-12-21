@@ -33,14 +33,7 @@ A bare “should we change this?” asks for an `audit` judgment. Use `investiga
 
 1. Identify repository, inspected revision and material working-tree differences. Read the applicable glossary (follow any context map), relevant ADRs and product guarantees. Separate accepted, proposed and superseded decisions. For a prior audit, record, delta or resumed session, follow [Resume](assets/investigation-record.md#resume) before relying on it.
 2. Read the [architecture standard](../_shared/ARCHITECTURE-STANDARD.md) in every mode. Apply only relevant questions. Use [Design Cost](../_shared/DESIGN-COST.md) for structural costs and comparisons. Repository contracts govern.
-
-## RAS architecture evidence
-
-Preserve run and source revision, canonical candidate IDs, order, ranks, evidence, adjudication, corrections, dissent, warnings and coverage. Keep current reassessment separate.
-
-For an explicitly selected candidate use [ras-grill-candidate](../ras-grill-candidate/SKILL.md) for dossier preflight and its one-question cadence. Before questioning or handoff, compare the dossier with the clusters and full synthesis in `ras show <run-id> --json`. Require a unique match between the selected cluster and synthesis entry by canonical ID or, if IDs are absent from the synthesis, by primary module and file together. Check rank, title, recommendation, benefits and evidence against that match. If hydration or the match is missing, ambiguous or inconsistent, explain the discrepancy and pause that branch.
-
-New panels belong to separately authorized `ras-improve-architecture` with configured panel and timeout intact. Architecture runs are terminal. Never use `ras verify`, `ras fix`, `ras post` or `ras implement --from-run` on them. `ras-experiment` compares review configurations.
+3. Work from the repository and any supplied evidence. No external review tool is required. For each prior finding, keep its source, identifier, scope, decision, qualifications and dissent separate from your assessment. If the source is missing or ambiguous, leave attribution open and continue with what you can establish independently.
 
 ## Return the decision
 
