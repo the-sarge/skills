@@ -23,7 +23,7 @@ Where time, effects or resources matter, test these questions independently, inc
 
 From a reachable constrained state, trace a supported path to required completion, inspection, recovery or disposal. Can the client identify the work, gain admission and authority, allocate resources, execute, observe, reconcile and release as applicable? Separate progress on accepted work from admission of new work. Name scheduling, physical capacity and availability assumptions. After any permitted finite sequence of interruptions ends and external prerequisites return, can the client actually proceed?
 
-Under capacity pressure, try an already full installation. Trace acquisition, accounting and retention, including resources needed to free resources. Can repeated interruptions exhaust another prerequisite or one successful release block the next? Before declaring a finite limit incompatible with progress, establish which promises require independently retained information. Check other clients' rights before treating ambiguous history as reclaimable.
+Under capacity pressure, consider an already full installation and resources needed to free other resources. Trace acquisition, accounting and release. Establish which charges survive each interruption and what can reclaim them. Where persistence is unknown, keep any prediction of cumulative exhaustion conditional. Can retries exhaust another prerequisite or one successful release block the next? Before declaring a finite limit incompatible with progress, establish which promises require independently retained information. Check other clients' rights before treating ambiguous history as reclaimable.
 
 ## Check evolution in use
 
