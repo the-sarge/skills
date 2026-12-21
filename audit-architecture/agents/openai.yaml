@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Architecture"
+  short_description: "Investigate, compare and verify architectural choices"
+policy:
+  allow_implicit_invocation: false
