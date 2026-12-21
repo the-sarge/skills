@@ -13,7 +13,7 @@ Return applicable entries in the response. Keep stable labels. For collisions, s
 
 First preserve the independent findings, predictions, evidence, decisions, qualifications and open questions in the response or identify the existing record that does so. Leave gaps visible. Then read the other assessment. Label conclusions reached after comparison separately.
 
-Compare by claim and mechanism. Which incidents, assumptions, fixtures or observations were shared? Distinguish independent reasoning from independent execution. Two readings of one trial still supply one observation. Preserve competing explanations, complementary findings and dissent with their sources and decision status.
+Compare by claim and mechanism. Which incidents, assumptions, fixtures or observations were shared? Distinguish independent reasoning from independent execution. Count a shared trial once and retain each distinct observation with its source. Preserve competing explanations, complementary findings and dissent with their sources and decision status.
 
 Identify what prior work settles, which decisions need coordination and what can proceed separately. Recommend coordination when independent work would duplicate evidence. Name the difference that could change a decision before proposing a repeat trial.
 
