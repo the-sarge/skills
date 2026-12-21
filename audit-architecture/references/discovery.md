@@ -16,6 +16,8 @@ Compare incidents side by side. Which precise invariant, decision owner or missi
 
 ## 3. Challenge independently
 
+Challenge the diagnosis yourself by default. If independent reviewers are authorized and useful, give each a fresh context and a distinct read-only question about the same pinned evidence. One might check which guarantee applies, another seek a reachable counterexample. Collect their reports separately before comparing the evidence.
+
 For each material candidate, construct the strongest competing explanation before judging it. Try a misunderstood contract, local defect, missing product choice, essential complexity, or a mechanism that could simply disappear. Seek a reachable case that would falsify the leading diagnosis. If none surfaces, report the challenge attempted. Even a confirmed mechanism may explain only part of an incident. Keep unexplained observations open. Ask whether a local correction leaves the same reasoning distributed. Check earlier rejections, changed premises and overlapping programs. Preserve substantive disagreement and corrections. Consensus adds no missing evidence.
 
 For each material finding cite the applicable guarantee and say whether the behavior violates it or remains permitted. If the guarantee is unclear, leave that judgment open. Describe any gap to a stronger target separately, identifying whether it is proposed or agreed. Correct behavior may reflect an accepted trade-off or still admit simplification. Keep this assessment independent of evidence strength, priority and disposition.
