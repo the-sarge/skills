@@ -4,7 +4,7 @@
 
 Start with the selected incidents and current counterexamples. Identify the earliest point each fact is known and the last point a decision can be enforced. Apply the [architecture standard](../../_shared/ARCHITECTURE-STANDARD.md) to the disputed behavior. Mark separately a violation of today's guarantee, a gap to a stronger proposed or agreed target, and behavior that remains permitted. Surface ADR conflicts with the assumption that changed and who can revise the commitment.
 
-Use installed `domain-modeling` techniques for disputed terms and concrete edge cases. Keep glossary and ADR proposals in the response. Resolve technical questions from evidence yourself. For interdependent product choices use the installed `grilling` decision tree. Ask only about unresolved intent, incompatible outcomes, authority or trade-offs the operator owns. Work in rounds of ready questions with recommended answers, reasons and user-visible consequences. Wait for answers before deciding dependent branches. Continue independent work.
+Use installed `domain-modeling` techniques for disputed terms and concrete edge cases. Keep glossary and ADR proposals in the response. Resolve technical questions from evidence yourself. For interdependent product choices use the installed `grilling` decision tree. If the operator requests your judgment, recommend answers and reason through dependent choices conditionally. Ask only about unresolved intent, incompatible outcomes, authority or trade-offs requiring operator judgment. Work in rounds of ready questions with recommended answers, reasons and user-visible consequences. Wait for answers before settling dependent branches. Continue independent work.
 
 Capture refinements against stable decision names. Distinguish recommendations from agreement, record the source of settlement and test the consequences together before moving on. A contradiction reopens only affected conclusions. Preserve the original decision and reason for revisiting it.
 
@@ -13,7 +13,7 @@ When transitions interact, consolidate them before choosing storage or interface
 | Event and prior conditions | Established facts and uncertainty | Domain obligations created or discharged | Permissions gained or ended | Required, allowed and forbidden actions | What survives and what a successor can do | Responsible role |
 | --- | --- | --- | --- | --- | --- | --- |
 
-Check sequences across rows, including interruptions between events. Identify impossible combinations of requirements. Finish with invariants, settled terms, open choices and which design decisions depend on them.
+Trace sequences across rows. Can all proposed invariants hold while a product guarantee fails? Challenge the successor's route on both sides of commitment. Vary who acts first, such as startup, maintenance or explicit recovery. Can temporary loss of access become permanent, or repair discard unrelated work? Identify impossible combinations of requirements. Finish with invariants, settled terms, open choices and which design decisions depend on them.
 
 ## 5. Compare alternatives
 
