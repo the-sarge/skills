@@ -19,7 +19,7 @@ Identify what prior work settles, which decisions need coordination and what can
 
 ## Resume
 
-1. Re-establish target, current scope, mode and permissions from the present request. Prior permissions expire. Keep foreign targets separate.
+1. Re-establish target, current scope, mode and permissions from the present request. Prior permissions expire. Restore recorded exclusions before inspecting other sources. They persist until explicitly released. Keep foreign targets separate.
 2. Match the recorded revision and working differences to current sources. Check relevant changes in code, contracts, dependencies, environment and active work. Check access to decisive evidence from the receiving context. A checksum establishes integrity only. Where access is missing or unverified, preserve the reported result and limit claims that require inspection.
 3. Follow changed premises through dependent findings, decisions and experiments. Mark each affected conclusion retained, revised or unresolved with a reason. Check previously rejected directions against their triggers. Preserve unaffected settlements and valid results. Missing context alone neither revokes a decision nor proves a claim.
 4. Recover which observations each mechanism explains. Carry unexplained observations and viable alternatives forward until evidence resolves or rules them out, even when the principal mechanism is confirmed.
