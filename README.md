@@ -87,6 +87,8 @@ operation is not yet clear. The rest map to one RAS operation each:
 
 ## Workflow skills
 
+Use [`$architecture-atlas`](architecture-atlas/SKILL.md) to follow a user action through the code and back to the caller. Ask for a [snapshot](architecture-atlas/references/snapshot.md), compare [two releases](architecture-atlas/references/nettotalizer.md), or see how an [approved design](architecture-atlas/references/gridcast.md) would change who makes a decision. Each atlas links responsibilities to source or design decisions.
+
 Invoke [`$audit-architecture`](audit-architecture/SKILL.md) explicitly to assess one repository or a narrower concern. You can start with the repository alone or supply prior findings as evidence. The default `audit` traces recurring difficulties to current evidence and identifies what to preserve. Use `investigate` for causes and alternatives, `experiment` for isolated trials, `plan` for a recommendation and migration strategy, and `verify` to check adoption and effectiveness. Only `experiment` permits isolated writes. Resume with the [investigation record](audit-architecture/assets/investigation-record.md). Implementation and publication require separate workflows.
 
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
