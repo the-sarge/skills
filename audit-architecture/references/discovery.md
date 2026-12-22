@@ -15,7 +15,7 @@ Where independent producers, competing paths or changing permissions can alter a
 
 Where timing matters, distinguish dispatch from actual initiation, completion from publication and observation from classification. Vary which fact becomes visible first. What can intervene before commitment or the actual effect? What can change between two reads by the same owner in one call? If a later check forbids new work, what does the earlier observation still oblige the owner to do?
 
-Compare the accounts. Which histories does the implementation treat alike despite different required outcomes? Which paths legitimately owe different results? Justify assumed equivalences and identify untraced paths.
+Compare the accounts. When the contract requires the same outcome, can a different path or observation order change it? Which histories does the code treat alike despite different required outcomes? Check for missing effects even when return values agree. Justify deliberate differences and assumed equivalences against the contract. Identify untraced paths.
 
 ## 2. Discover pressure
 
