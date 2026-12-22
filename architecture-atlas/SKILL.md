@@ -11,17 +11,21 @@ Investigate read-only and produce only the requested outputs. Leave design decis
 
 ## 1. Fix the question and endpoints
 
-Identify the repository, reader, system boundary and action. Match the evidence to the intended audience. Keep private details local unless sharing them with that audience is authorized. Prefer a question with an observable consequence, such as “Did the loan go through when the printer jammed?” Use the project's terms. Infer routine defaults and state them. Ask only when the missing choice changes the answer. Record the full ID of each commit used as evidence. Resolve symbolic names with `git rev-parse --verify '<ref>^{commit}'` or equivalent.
+Identify the repository, reader, system boundary and action. Match the evidence to the intended audience. Keep private details local unless sharing them with that audience is authorized. Prefer a question with an observable consequence, such as “Did the loan go through when the printer jammed?” Use the project's terms. Infer routine defaults and state them. Ask only when the missing choice changes the answer. Record the full ID of each commit used as evidence.
+
+For all local Git reads, including history, diffs and citation checks, use `git --no-lazy-fetch` to prevent a partial clone from downloading missing objects. If Git lacks this option, use ordinary reads only on a known-complete local copy. Check diagnostics even when a search returns no matches. Report missing objects as evidence gaps and leave retrieval to separately authorized work.
+
+Resolve symbolic names with `git --no-lazy-fetch rev-parse --verify '<ref>^{commit}'` or equivalent.
 
 - **Snapshot** — For “how does this work today?”, pin the requested tree or the current checkout's HEAD. Identify any local changes included separately. Show one path and its consequence, as in [a missing total on FreeBSD](references/snapshot.md).
 - **History** — For releases, verify publication and the commit behind each tag. Check ancestry before describing one revision as the successor. When order explains the outcome, see [nettotalizer's release comparison](references/nettotalizer.md) for a compact timing table.
 - **Approved design** — Pin the code baseline and the accepted decision's exact version, scope and owner. Read the governing sections, including conditions and open qualification. If approval is missing, identify the gap and keep any requested proposal explicitly hypothetical. See [a library kiosk](references/design.md) for a self-contained fictional example that separates a recorded effect from the message on screen.
 
-For a date, identify the default branch, its tip and the reader's time zone. Use the last first-parent commit by history order through the stated local cutoff. For example, `git log -1 --first-parent --before='2026-12-20T23:59:59-05:00' --format='%H %cI' <tip>`. Check the adjacent newer commit and the offset on that date. Record the cutoff, branch and SHA. Name any limit from shallow history or stale refs.
+For a date, identify the default branch, its tip and the reader's time zone. Use the last first-parent commit by history order through the stated local cutoff. For example, `git --no-lazy-fetch log -1 --first-parent --before='2026-12-20T23:59:59-05:00' --format='%H %cI' <tip>`. Check the adjacent newer commit and the offset on that date. Record the cutoff, branch and SHA. Name any limit from shallow history or stale refs.
 
 ## 2. Trace before drawing
 
-At each code endpoint, read that tree directly with `git show <sha>:<path>` and `git grep -n <pattern> <sha> -- <scope>`. Hold the input, starting state and environment constant across traces. Account for any difference needed to make the scenario possible.
+At each code endpoint, read that tree directly with `git --no-lazy-fetch show <sha>:<path>` and `git --no-lazy-fetch grep -n <pattern> <sha> -- <scope>`. Hold the input, starting state and environment constant across traces. Account for any difference needed to make the scenario possible.
 
 1. Start at the real command, request, UI event or public call. Follow dispatch and the deciding branch through the consequential effect. Identify who may act, what actually changes and what records it.
 2. Follow the result, error or missing reply back through every consumer that can change what the user learns. Compare what the system knows with what this caller can see. Check the healthy path to isolate where a failure diverges.

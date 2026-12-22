@@ -2,7 +2,7 @@
 
 On macOS, `nettotalizer <command>` samples the measured command’s process tree with `nettop`. If the samples show unusually few received bytes, nettotalizer can use an interface delta estimate instead. When does it take the final reading of the default interface’s counters?
 
-Follow normal completion with valid counters. Read down each column. The two readings in bold mark the measurement window for the estimate. Any traffic on that interface during the window can affect it.
+Follow normal completion with usable process samples and valid interface counters. Read down each column. The two readings in bold mark the measurement window for the estimate. Any traffic on that interface during the window can affect it.
 
 | v0.1.0 | v0.2.0 |
 | --- | --- |
@@ -26,7 +26,7 @@ Traffic can still count between command exit and the last reading, but v0.2.0 ta
 
 ## What the caller sees
 
-In controlled runs of both tagged scripts, a fake `nettop` reported 123 bytes received and 45 sent. Fake interface counters rose by 131,072 bytes received and 4,096 sent. Moving that increase across the command's exit changed the summary on stderr.
+In controlled runs of both tagged scripts, a fake `nettop` reported 123 bytes received and 45 sent. Fake interface counters rose by 131,072 bytes received and 4,096 sent. Moving that increase from command execution to sample processing changed the summary on stderr only in v0.2.0.
 
 | When the counters rose | v0.1.0 | v0.2.0 |
 | --- | --- | --- |
