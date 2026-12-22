@@ -1,0 +1,4 @@
+interface:
+  display_name: "Architecture Atlas"
+  short_description: "Trace a user action through code and compare revisions"
+  default_prompt: "Use $architecture-atlas to show how a user action moves through this repository and where the outcome is decided."
