@@ -36,6 +36,7 @@ A bare “should we change this?” asks for an `audit` judgment. Use `investiga
 1. Identify repository, inspected revision and material working-tree differences. Read the applicable glossary (follow any context map), relevant ADRs and product guarantees. Separate accepted, proposed and superseded decisions.
 2. Read the [architecture standard](../_shared/ARCHITECTURE-STANDARD.md) in every mode. Apply only relevant questions. Use [Design Cost](../_shared/DESIGN-COST.md) for structural costs and comparisons. Repository contracts govern.
 3. Work from the repository and any supplied evidence. No external review tool is required. For each prior finding, keep its source, identifier, scope, decision, qualifications and dissent separate from your assessment. If the source is missing or ambiguous, leave attribution open and continue with what you can establish independently.
+4. Before generalizing from supplied cases, [check coverage against both the contract and the implementation](references/discovery.md#trace-a-consequential-decision). Reuse supported traces. Bound conclusions where scope or access limits the check.
 
 ## Return the decision
 

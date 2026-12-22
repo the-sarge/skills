@@ -2,7 +2,11 @@
 
 ## Before running
 
-Apply [Experiment before debating](../../_shared/DESIGN-COST.md#experiment-before-debating). Reuse valid results. If all credible outcomes lead to the same choice, explain why and skip the run. Distinguish reproducing a symptom from testing the explanation or demonstrating a feasible design.
+Apply [Experiment before debating](../../_shared/DESIGN-COST.md#experiment-before-debating). Distinguish reproducing a symptom from testing the explanation or demonstrating a feasible design.
+
+Challenge the choice of cases before designing a run or relying on a previous one. [Derive distinctions separately from the contract and from code paths](discovery.md#trace-a-consequential-decision). Which legal history could satisfy every modeled invariant yet violate a guarantee? Target the smallest missing comparison that could change the decision, or narrow the claim. Reusing one model or fixture provides no independent check on its coverage.
+
+Reuse valid results. If all credible outcomes lead to the same choice, explain why and skip the run.
 
 Write the first two entries of this short record before changing anything. Complete it in the response even for failed or inconclusive runs.
 
