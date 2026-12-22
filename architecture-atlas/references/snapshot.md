@@ -1,6 +1,6 @@
 # nettotalizer · Why did I get a warning but no total?
 
-You wrap a command on FreeBSD. The command prints `ok` and exits with status 19. The interface received more bytes, but its sent counter went backwards. Can the wrapper still give a total?
+On FreeBSD, the measured command prints `ok` and exits with status 19. The interface received more bytes, but its sent counter went backwards. Can the wrapper still give a total?
 
 Snapshot of `the-sarge/nettotalizer` at [v0.2.0](https://github.com/the-sarge/nettotalizer/releases/tag/v0.2.0), commit `5ce5ff4e98d7d62568cec16f9ff9fc0c65743dec`. Arrows show the order of decisions.
 
