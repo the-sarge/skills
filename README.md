@@ -100,10 +100,15 @@ Two opt-in previews sit alongside the originals. Invoke [`$audit-architecture-vi
 
 Invoke [`$audit-correctness`](audit-correctness/SKILL.md) explicitly to find inputs or histories that break a product guarantee. The default `audit` works without a reported bug or recent change. Use `verify` to recheck a prior counterexample, its control and related paths. Both modes are read-only.
 
+For **compatibility**, ask `$audit-correctness` to check each supported combination of releases and consumers. For example, can an older editor read, edit and save a newer file without losing data? Include changed defaults, existing automation and promised rollback. Check supported reads and edits on partially migrated data both during rollout and after an interruption. For each supported direction ask what works, what protects it, what fails, what remains untested and when to reassess. Restricting or dropping a promised use requires a product decision and leaves the original compatibility failure unresolved. Use `$audit-architecture investigate` to compare alternatives and `$audit-architecture plan` to recommend a migration.
+
 Invoke these read-only audits explicitly for one repository or a narrower scope. Each defaults to `audit` and accepts `verify` to recheck a prior finding.
 
+- [`$audit-code-smells`](audit-code-smells/SKILL.md) finds avoidable maintenance work and inconsistent conventions. It reports inline and needs no DEVONthink or OmniFocus links.
 - [`$audit-design-patterns`](audit-design-patterns/SKILL.md) compares how recurring design choices handle different changes. Decide where to reuse an idea, share code or keep solutions separate.
 - [`$audit-usability`](audit-usability/SKILL.md) traces whether a person or program can discover and complete a task through supported interfaces and recover when it fails.
+- [`$audit-operability`](audit-operability/SKILL.md) checks whether an operator who missed an event can detect trouble, intervene and confirm recovery.
+- [`$audit-performance`](audit-performance/SKILL.md) weighs time and resource costs against completed work using existing evidence.
 - [`$audit-agent-instructions`](audit-agent-instructions/SKILL.md) traces which rules an agent receives, how it resolves them and whether it stops at the authorized point.
 
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
@@ -123,7 +128,7 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 `redesign-pipeline` drives whole-pipeline diagnosis and iterative redesign against end-to-end targets, with a reusable experiment template and explicit qualification and delivery criteria.
 
-`standardize-publication` applies the portfolio release standard to one repository. `code-smell-audit` audits a repository for code smells and style drift, then files batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. In Claude Code and Codex, the last two run only when you invoke them.
+`standardize-publication` applies the portfolio release standard to one repository. For a published code-smell report and archival, invoke [`$code-smell-audit`](code-smell-audit/SKILL.md) with DEVONthink and OmniFocus links. It asks for approval before filing batched tickets. `explainer` builds a fact-checked interactive HTML page that teaches a topic or maps a disagreement. In Claude Code and Codex, the last two run only when you invoke them.
 
 [PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
 
