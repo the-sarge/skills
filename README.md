@@ -112,7 +112,9 @@ programs; `implement-architecture-slice` executes one of its child slices.
 
 [PR](pr/SKILL.md) opens and describes GitHub pull requests with branch-diff and secrets preflight, impact-first titles, proportional summaries, observed evidence, and proof-backed blast-radius analysis.
 
-`writing-prose` drafts, co-writes, rewrites, and reviews human-facing prose (READMEs, guides, RFCs, ADRs, specs, PR bodies, memos, emails, and essays) against `_shared/WRITING-STANDARD.md`, with opt-in co-write interviews, fresh-reader testing, and personal voice-sample matching for authored prose. `audit-docs` is explicitly user-invoked to audit one repository's human-facing documentation for factual drift, Diátaxis mode-mixing, AI slop, redundancy, and cold-reader blind spots, plan minimal improvements, route approved changes through the repository's existing workflow, and verify drift.
+`writing-prose` drafts, co-writes, rewrites, and reviews human-facing prose (READMEs, guides, RFCs, ADRs, specs, PR bodies, memos, emails, and essays) against `_shared/WRITING-STANDARD.md`, with opt-in co-write interviews, fresh-reader testing, and personal voice-sample matching for authored prose.
+
+Invoke [`$audit-docs`](audit-docs/SKILL.md) explicitly to check one repository's human-facing docs for accuracy, structure, clarity and redundancy. It traces what readers need to know and do across guides, examples and references, including guidance missing from every page. Use `plan` for minimal improvements, `apply` to route approved changes through the repository's workflow, and `verify` to check whether edits landed, solved the reader's problem or introduced drift.
 
 ## Scripts
 
