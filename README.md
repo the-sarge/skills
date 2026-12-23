@@ -91,6 +91,8 @@ Use [`$architecture-atlas`](architecture-atlas/SKILL.md) to follow a user action
 
 Invoke [`$audit-architecture`](audit-architecture/SKILL.md) explicitly to assess one repository or a narrower concern. You can start with the repository alone or supply prior findings as evidence. The default `audit` traces recurring difficulties to current evidence and identifies what to preserve. Use `investigate` for causes and alternatives, `experiment` for isolated trials, `plan` for a recommendation and migration strategy, and `verify` to check adoption and effectiveness. Only `experiment` permits isolated writes. Resume with the [investigation record](audit-architecture/assets/investigation-record.md). Implementation and publication require separate workflows.
 
+Invoke [`$audit-correctness`](audit-correctness/SKILL.md) to look for supported inputs or sequences that break a product guarantee, even without a bug report or recent change. For example, does a batch produce the same result as processing its rows individually when the product promises that equivalence? Use `verify` to recheck a prior finding and related paths. Both modes are read-only.
+
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
 
 [Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
