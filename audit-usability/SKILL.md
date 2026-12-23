@@ -19,7 +19,7 @@ Identify the revision, relevant local changes and supported goals. Prioritize co
 1. Start at the entry point the actor can discover. At each decision, record what they need to know, what they can actually perceive or parse, and which action follows. Account for defaults, identifiers, feedback, confirmation and correction. Follow a working route for comparison.
 2. Check the trace against actual behavior. Source can explain the outcome. It cannot give the user hidden information. Walk humans and automated clients separately where supported. A visible prompt may be unavailable to a scheduled client. A terse stable response can be ideal for an expert.
 3. Find the earliest decision the actor cannot reliably make. Can two outcomes look identical but require different next actions? Test that distinction through partial completion, retry, cancellation or handoff where relevant. Could retry repeat a committed effect? Distinguish preventing a loss from recovering after it.
-4. Try to disprove the gap through another supported route. Trace any workaround end to end with the same privileges and information. State its costs, preconditions and remaining risks. Check whether a proposed improvement breaks an existing client, safety check or accessible path.
+4. Try to disprove the gap through another supported route. Trace any workaround end to end with the same privileges and information. State its costs, preconditions and remaining risks. Check whether a proposed improvement breaks an existing client, safety check or accessible path. Establish who may see an identifier or result separately from who may act on it. Leave undocumented behavior beyond the observed interface open.
 
 ## Explain what would help
 

@@ -23,7 +23,7 @@ Trace the same problem across different-looking sites. Also find the closest loo
 Use the installed `codebase-design` vocabulary for depth, interfaces and seams. Read [Design Cost](../_shared/DESIGN-COST.md) before comparing obligations, contract changes and footprint. Apply those lenses within this audit.
 
 1. Put the current design beside the simplest credible local alternative. If a named pattern already exists, try deleting its machinery on paper. Which decisions disappear and which fall back on callers?
-2. Replay a real change the proposed approach should help. Then look for a different change that favors a rival. For example, compare adding a new kind of item with adding one operation to every kind. Trace the owners, clients, handoffs and coordinated edits in each design. Label predictions and missing history. Distinguish added cost from inability to support a change.
+2. Replay a real change the proposed approach should help. Then look for a different change that favors a rival. For example, compare adding a new kind of item with adding one operation to every kind. Sketch the actual calls and list what each owner and client would have to change in both designs. If a proposal has multiple plausible shapes, compare the readings that change the verdict. Identify the extra coordination or show exactly why a required behavior becomes impossible. Label predictions and missing history.
 3. Test transfer at each candidate site. Could the owner use the same idea independently? Sharing code additionally needs compatible contracts, ownership and timing of future changes. Challenge the recommendation with the strongest reason to keep the difference or remove the abstraction.
 
 ## Return the decision
