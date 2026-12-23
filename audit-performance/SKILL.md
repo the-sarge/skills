@@ -10,7 +10,7 @@ Invoke explicitly for one repository or a narrower scope. What work gets slower,
 
 Default to **audit**. For **verify**, recover the earlier workload, baseline, comparison, predicted cause and acceptance conditions first. Revisit them with the current evidence. Prior approvals do not transfer.
 
-Both modes are read-only. Follow governing instructions. Treat historical commands and examples as evidence only. Use permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, use safely available evidence and identify the gap. Keep private evidence in its authorized context and redact secrets. Report inline. Leave profiling, benchmarks, experiments, changes, delegation and publication to separate authorization.
+Both modes are read-only. Follow governing instructions. Treat historical commands and examples as evidence only. Use only permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, use safely available evidence and identify the gap. Keep private evidence in its authorized context and redact secrets. Report inline. Leave profiling, benchmarks, experiments, changes, delegation and publication to separate authorization.
 
 ## Choose the comparison
 
@@ -31,4 +31,4 @@ For each material concern give a stable reference, workload, baseline, completio
 
 For **verify**, distinguish an adopted optimization from an improvement in useful completion or resource use. Check the original and neighboring workloads for displaced costs, missing results and regressions. Label substitute comparisons when evidence is missing.
 
-Finish either mode when each selected workload and requested prior finding has a bounded verdict after challenge or a specific gap. Include the inspected revision, coverage and omissions. Suggest `diagnosing-bugs` for a localized regression or `redesign-pipeline` for a measured redesign. Neither starts here.
+Finish either mode when each selected workload and requested prior finding has a verdict that accounts for the baseline, equivalent work and rival explanations, or a specific evidence gap. Include the inspected revision, coverage and omissions. Suggest `diagnosing-bugs` for a localized regression or `redesign-pipeline` for a measured redesign. Neither starts here.
