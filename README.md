@@ -99,7 +99,7 @@ Invoke [`$audit-correctness`](audit-correctness/SKILL.md) explicitly to find inp
 Invoke these read-only audits explicitly for one repository or a narrower scope. Each defaults to `audit` and accepts `verify` to recheck a prior finding.
 
 - [`$audit-design-patterns`](audit-design-patterns/SKILL.md) compares how recurring design choices handle different changes. Decide where to reuse an idea, share code or keep solutions separate.
-- [`$audit-usability`](audit-usability/SKILL.md) traces whether a person or program can discover, complete and recover a task through supported interfaces.
+- [`$audit-usability`](audit-usability/SKILL.md) traces whether a person or program can discover and complete a task through supported interfaces and recover when it fails.
 - [`$audit-agent-instructions`](audit-agent-instructions/SKILL.md) traces which rules an agent receives, how it resolves them and whether it stops at the authorized point.
 
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
