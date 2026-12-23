@@ -16,14 +16,14 @@ Both modes are read-only. Follow governing instructions. Treat historical comman
 
 Identify the revision, relevant local changes and supported workloads. Use product commitments and available usage evidence to select consequential cases. What needs to finish, with what result, under which conditions? Include infrequent large jobs, competing work or idle periods where they matter. State what the sample represents and which users or installations it misses.
 
-Choose a meaningful baseline for each case, such as a prior release, an accepted target or a neighboring workload. Keep relative cost and failure to meet a commitment separate. Without a target, show the observed consequence or leave its importance open. Never invent a budget.
+Choose a meaningful baseline for each case, such as a prior release, an accepted target or a neighboring workload. Keep relative cost and failure to meet a commitment separate. Without a target, show the observed consequence or leave its importance open. Distinguish a measured baseline or a desirable gain to preserve from a required acceptance condition, including in your recommendation.
 
 ## Follow useful work
 
 1. Trace a representative request through waiting, execution and usable completion. Follow work deferred past the timer, including cleanup that delays the next request. Identify what can overlap and what must finish in sequence. A busy function can be irrelevant to the delay.
 2. Check that both sides do equivalent work. Compare required outputs, failed and unfinished requests, input mix, concurrency, equipment, version, warm-up and measurement boundaries. Identify omitted or shifted costs. Keep any conclusions that survive a mismatch and say what cannot be compared.
 3. Examine existing measurements by workload. Retain the units, denominator, variability and source of each material result. Check slow cases and useful throughput alongside typical latency. Who loses when the average improves? Include memory peaks, contention, storage or idle cost when they limit supported use. With source alone, relate growth to reachable sizes and label the risk as a prediction.
-4. Challenge attribution. What would change if the suspected cost vanished? Look for a matched control, an independent observation of useful output and a case favoring a rival explanation. Distinguish a measured delay from evidence of its cause. An isolated comparison may explain a particular trace without establishing why it occurs or how often users encounter it.
+4. Challenge attribution. What would change if the suspected cost vanished? Look for a matched control, an independent observation of useful output and a case favoring a rival explanation. Distinguish a measured delay from evidence of its cause. An isolated comparison can explain a trace while leaving the upstream cause and real-world frequency unknown.
 
 ## Decide where to spend effort
 
