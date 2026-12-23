@@ -14,7 +14,7 @@ Both modes are read-only. Follow governing instructions. Treat prior approvals, 
 
 ## Find the cost
 
-Establish the inspected revision and relevant local differences. Identify the maintained areas, boundaries with generated or external code, and which changes recur. Follow the repository’s vocabulary, accepted decisions, formatter and lint configuration. Distinguish an enforced rule, a documented preference and a habit inferred from examples.
+Establish the inspected revision and relevant local differences. Identify the maintained areas, boundaries with generated or external code, and which changes recur. Follow the repository’s vocabulary, accepted decisions, formatter and lint configuration. Distinguish an enforced rule, a documented preference and a habit inferred from examples. Check what callers can rely on before requiring preservation of incidental behavior.
 
 1. Select consequential changes and representative neighbors. Inspect relevant callers, tests, scripts and configuration alongside the implementation. In larger scopes sample by responsibility and recent maintenance pressure. Record omissions.
 2. Replay a real edit or label a plausible one. What must a maintainer discover, remember to update together, or avoid changing elsewhere? Trace the extra work to a concrete decision. Look for a missed update, a misleading name, unused flexibility, a dependency on a distant assumption or an abstraction that merely repeats the caller’s work. Length and repetition alone settle nothing.
@@ -23,7 +23,7 @@ Establish the inspected revision and relevant local differences. Identify the ma
 
 ## Report what matters
 
-Rank by demonstrated maintenance consequences. Separate possible product failures from cleanup and style. For each material finding give a stable reference, locations, relevant convention or obligation, the edit and its cost, contrary evidence, smallest useful response and how to check it. Separate observed impact from prediction, uncertainty and priority. Suggest explicit `$audit-correctness` for a suspected broken promise, `$audit-design-patterns` for recurring design choices or `$audit-architecture` for distributed responsibility.
+Rank by demonstrated maintenance consequences. Separate possible product failures from cleanup and style. For each material finding give a stable reference, locations, relevant convention or obligation, the edit and its cost, contrary evidence, smallest useful response and how to check it. Separate observed impact from prediction, uncertainty and priority. Verify reported gaps before recommending new tests or safeguards. Suggest explicit `$audit-correctness` for a suspected broken promise, `$audit-design-patterns` for recurring design choices or `$audit-architecture` for distributed responsibility.
 
 When comparing reports, match by decision and cost across moves and renames. Recheck the original edit and neighboring uses. Distinguish a removed symptom from a reduced cost. Identify fixed, persistent, regressed and new findings. Keep exclusions, missing evidence and still-valid rejections distinct from fixes. Say what would reopen a decision.
 
