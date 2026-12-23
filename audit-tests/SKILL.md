@@ -36,13 +36,14 @@ Gather target repository evidence in this order:
 
 Apply these evidence and challenge rules in every report:
 
-- **Correlate by incident or pattern:** Group duplicate sightings under one incident or shared root mechanism rather than inflating counts with repeated symptoms.
+- **Correlate by incident or pattern:** Collapse duplicate sightings of the same mechanism. Keep distinct mechanisms visible even when they threaten the same guarantee or appear in one incident.
 - **Classify epistemic status:** Label every item as a **confirmed mechanism** (traced to current code and a legal execution path or observed failure), a **suspected risk** (plausible from code structure, not yet verified against product guarantees or runtime), or an **unknown** (missing evidence, inaccessible source, or uninspected runtime path).
-- **Tag every recommendation by action:** Assign each suggested change one primary tag:
+- **Preserve valid assertions:** When a check correctly exposes a product defect, report the defect separately. Keep its repair outside the test plan, action tags and approval scope.
+- **Tag test recommendations by action:** Assign each suggested change one primary tag:
   - **Fix** — repair a flaky, racy, isolated-state, cleanup, or false-verdict reliability premise.
   - **Strengthen** — tighten a weak, vacuous, or tautological assertion, add missing boundary/failure/recovery coverage, or upgrade scattered examples to table-driven or `property-based-testing` coverage where an algebraic shape fits.
   - **Decouple** — replace internal mocks, private-helper coupling, test-only production hooks, or change-detector assertions with public-seam behavior tests or real/fake collaborators.
-  - **Delete** — remove a net-negative test ("no test is better than a bad test"). Every `Delete` recommendation **must** state both why the test is net-negative (tautological, mock-only, pure change-detector, or duplicate of a stronger named test) and what remaining test or check still covers the underlying contract (or explicitly note the behavior is not a guarantee).
+  - **Delete** — remove a net-negative test ("no test is better than a bad test"). Every `Delete` recommendation **must** state both why the test is net-negative (tautological, mock-only, pure change-detector, or duplicate of a stronger named test) and what remaining test or check still covers the underlying contract (or explicitly note the behavior is not a guarantee). For a claimed duplicate, show how the remaining checks catch the same regressions, including lost effects.
   - **Add** — cover an untested high-risk contract seam, failure path, or invariant where realistic bugs currently slip through.
 - **Report missing evidence:** State unavailable sources, uninspected packages or paths, skipped empirical checks, and coverage limitations explicitly rather than guessing.
 - **Reassess stale entries:** Under the shared [testing-contract authority rule](../_shared/REVIEW-LOOP.md#testing-contracts), flag contradicted normative conditions for update or retirement alongside the owning behavior change, and surface unresolved material authority conflicts instead of enforcing stale guidance.
@@ -53,6 +54,16 @@ Apply these evidence and challenge rules in every report:
 ### Audit
 
 Run read-only inspection (plus any bounded non-mutating local verification checks) against both **Test design and value** and all **nine reliability areas** in [../_shared/TESTING-STANDARD.md](../_shared/TESTING-STANDARD.md), noting which areas apply to this repository's shape and which have no gaps or no applicable surface.
+
+For consequential behavior selected for inspection, ask **what could break while the suite stays green?** Start even without a reported failure.
+
+1. **Guarantee.** Derive cases independently of existing tests. Which legal inputs, sequences or orderings must agree or differ in outcome and effects? Where is variation permitted?
+2. **Implementation.** Locate where the product decides, acts or skips an effect. Check alternate entries, guards and intervening events that could change the answer. Before treating paths as equivalent, ask whether a plausible regression could affect just one.
+3. **Suite.** Trace a realistic regression through the relevant tests and other accepted checks together. What forces the intended condition past earlier guards to the deciding code? Which independent observation distinguishes the wrong result or effect? How does that failure reach the runner? Look for shared fixtures, generators, doubles or expectations that hide the same break across checks.
+
+During this audit, follow materially different in-scope paths that could change the verdict, including other ways the same guarantee could go unprotected. Credit checks that already catch the break.
+
+For a coverage gap, cite the guarantee and show how a concrete regression could violate it while passing the inspected checks. A branch alone establishes only current behavior. Where the requirement is unclear or evidence unexamined, qualify the verdict. Recommend the smallest change that distinguishes the missed behavior, even when several paths share it.
 
 After confirming a failure mechanism, search the requested scope for other instances. Start from the missing prerequisite or observable outcome and follow relevant helpers and callers even when the syntax differs. Enumerate likely candidates when practical, such as waits before cancellation, reset, closure, or a negative assertion.
 
@@ -68,7 +79,7 @@ Report:
    - **Discovery:** Where and how did you search? Distinguish systematic coverage of a stated pattern from sampling. Describe blind spots or explain why no useful search was feasible.
    - **Inspection:** Which candidates did you trace? State whether you inspected all matches or how you selected a sample. Identify what remains unexamined and leave those verdicts open.
 
-**Complete when:** every applicable design and reliability area in the requested scope is accounted for, duplicate sightings are collapsed by root pattern, every `Delete` carries both net-negative proof and remaining-coverage trace, related searches and their limits are accounted for, missing evidence and uninspected areas are stated, and zero files or remote state were modified.
+**Complete when:** every applicable design and reliability area in the requested scope is accounted for, each consequential guarantee examined has supporting evidence, a demonstrated gap or a specific limit on the verdict, duplicate sightings are collapsed by root pattern, every `Delete` carries both net-negative proof and remaining-coverage trace, related searches and their limits are accounted for, missing evidence and uninspected areas are stated, and zero files or remote state were modified.
 
 ### Plan
 
@@ -78,6 +89,7 @@ State explicitly:
 
 - Target repository, scope, inspected revision, and any material working-tree differences that informed the plan (supplying the baseline `apply` must verify).
 - Every proposed file, test, or contract change with its action tag (`Fix`, `Strengthen`, `Decouple`, `Delete`, or `Add`), single owner, remediation-hierarchy step, and the confirmed mechanism, demonstrated design flaw or coverage gap, or stale contract entry it addresses (including the mandatory net-negative justification and named remaining coverage — or explicit absence of a guarantee — for any `Delete`, and explicit user confirmation before introducing a new PBT dependency).
+- For each material repair, the regression that must be caught, legal behavior that must be allowed or missing observation that must be established, and how to verify it.
 - What is explicitly left unchanged (including preserved legitimate evidence mechanisms and effective practices) — or a reasoned **no-change recommendation** when no change is justified.
 - Any unresolved unknowns, unavailable sources, or uninspected areas that bound the plan, rather than guessing across them.
 - The target repository's existing development workflow that an approved `apply` will route into.
@@ -106,10 +118,11 @@ Inspect a repository read-only without making repairs (optionally running bounde
 
 1. Target repository, scope, inspected revision, discovered testing-contract pointers (or `none`), and any non-mutating local commands run with their results.
 2. Adoption status (`present`, `missing`, `partial`, or `unknown` when baseline evidence is unavailable) across every known planned or existing remediation — direct test and fixture fixes, strengthened or decoupled tests, approved deletions, new seam coverage, helper seams, mechanical checks, and testing contracts.
+   - Assess effectiveness separately. Trace the original failure or missing observation through the current checks as in [Audit](#audit). Which check would now catch the regression or prevent the false verdict? A planned edit can land and leave the gap open. Credit equivalent evidence elsewhere without recommending duplicate work. Report any unmet explicit requirement for a particular check and state what remains unknown.
 3. Drift and staleness: reverted inline repairs, newly introduced test-design regressions or reliability flaws in the inspected scope, product behavior, ADRs, helper names, or fixtures that no longer match documented normative conditions (distinguishing illustrative-only examples from normative drift), plus any workflow noise, validation commands, or incident chronology present in testing contracts.
 4. Effective practices still holding with no repair needed, plus any coverage limitations or missing baseline evidence.
 
-**Complete when:** adoption status across all known remediation types, drift, staleness, and missing baseline evidence are reported accurately and zero files or remote state were modified.
+**Complete when:** adoption and effectiveness across all known remediation types, drift, staleness, and missing baseline evidence are reported accurately and zero files or remote state were modified.
 
 ## Scope boundaries
 
