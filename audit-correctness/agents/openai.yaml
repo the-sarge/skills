@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Correctness"
+  short_description: "Find violations of product guarantees or recheck prior findings"
+policy:
+  allow_implicit_invocation: false
