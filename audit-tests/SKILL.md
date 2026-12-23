@@ -89,12 +89,12 @@ State explicitly:
 
 - Target repository, scope, inspected revision, and any material working-tree differences that informed the plan (supplying the baseline `apply` must verify).
 - Every proposed file, test, or contract change with its action tag (`Fix`, `Strengthen`, `Decouple`, `Delete`, or `Add`), single owner, remediation-hierarchy step, and the confirmed mechanism, demonstrated design flaw or coverage gap, or stale contract entry it addresses (including the mandatory net-negative justification and named remaining coverage — or explicit absence of a guarantee — for any `Delete`, and explicit user confirmation before introducing a new PBT dependency).
-- For each material repair, the regression that must be caught, legal behavior that must be allowed or missing observation that must be established, and how to verify it.
+- For each material change, use the findings to identify every regression it must catch, legal behavior it must allow or missing observation it must establish. Explain how to verify each. Several can share a check.
 - What is explicitly left unchanged (including preserved legitimate evidence mechanisms and effective practices) — or a reasoned **no-change recommendation** when no change is justified.
 - Any unresolved unknowns, unavailable sources, or uninspected areas that bound the plan, rather than guessing across them.
 - The target repository's existing development workflow that an approved `apply` will route into.
 
-**Complete when:** the target repository, scope, inspected revision, and any material working-tree differences are recorded, each proposed change carries its action tag and maps to confirmed or demonstrated evidence and the remediation hierarchy (or no-change is justified), every `Delete` meets its safety bar, non-goals and unknowns are explicit, and zero files or remote state were modified.
+**Complete when:** the target repository, scope, inspected revision, and any material working-tree differences are recorded, each proposed change carries its action tag and maps to confirmed or demonstrated evidence and the remediation hierarchy (or no-change is justified), the plan explains how to verify every behavior each material change addresses, every `Delete` meets its safety bar, non-goals and unknowns are explicit, and zero files or remote state were modified.
 
 ### Apply
 
@@ -118,7 +118,7 @@ Inspect a repository read-only without making repairs (optionally running bounde
 
 1. Target repository, scope, inspected revision, discovered testing-contract pointers (or `none`), and any non-mutating local commands run with their results.
 2. Adoption status (`present`, `missing`, `partial`, or `unknown` when baseline evidence is unavailable) across every known planned or existing remediation — direct test and fixture fixes, strengthened or decoupled tests, approved deletions, new seam coverage, helper seams, mechanical checks, and testing contracts.
-   - Assess effectiveness separately. Trace the original failure or missing observation through the current checks as in [Audit](#audit). Which check would now catch the regression or prevent the false verdict? A planned edit can land and leave the gap open. Credit equivalent evidence elsewhere without recommending duplicate work. Report any unmet explicit requirement for a particular check and state what remains unknown.
+   - Assess effectiveness separately from adoption. Trace each regression, permitted behavior or missing observation from the findings or plan through the current checks as in [Audit](#audit). Report which checks distinguish each, even when one edit addresses several and leaves some gaps open. Credit equivalent evidence elsewhere without recommending duplicate work. Report any unmet explicit requirement for a particular check and state what remains unknown.
 3. Drift and staleness: reverted inline repairs, newly introduced test-design regressions or reliability flaws in the inspected scope, product behavior, ADRs, helper names, or fixtures that no longer match documented normative conditions (distinguishing illustrative-only examples from normative drift), plus any workflow noise, validation commands, or incident chronology present in testing contracts.
 4. Effective practices still holding with no repair needed, plus any coverage limitations or missing baseline evidence.
 
