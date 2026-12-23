@@ -1,0 +1,6 @@
+interface:
+  display_name: "Architecture Atlas Preview"
+  short_description: "Visualize behavior, competing designs and outcomes"
+  default_prompt: "Use $architecture-atlas-preview to show how one action works and where its result is decided."
+policy:
+  allow_implicit_invocation: false
