@@ -20,7 +20,11 @@ Choose the narrowest mode the operator requests by name or in plain language. De
 | `plan` | [7 Select and migrate](references/assessment.md#7-selection) → justify a target and viable transition, no change or a specific unresolved decision | None |
 | `verify` | [8 Verify](references/assessment.md#8-verification) → assess adoption and effectiveness separately against prior objectives | None |
 
-A bare “should we change this?” asks for an `audit` judgment. Use `investigate` for a requested causal analysis or comparison, and `plan` for a requested target design or migration strategy. A request to **design** an experiment stays read-only. Only a current request to **run** it permits experimental changes. If a narrower explanation settles the question, give the evidence and stop there. No change is a successful outcome.
+A bare “should we change this?” asks for an `audit` judgment. Use `investigate` for a requested causal analysis or comparison, and `plan` for a requested target design or migration strategy. A request to **design** an experiment stays read-only. Only a current request to **run** it permits experimental changes.
+
+In `audit`, [follow consequential leads through Phase 3](references/discovery.md#3-challenge-independently) in this invocation before recommending further work.
+
+In any mode, stop at a narrower explanation once it answers the question, you have supplied all requested deliverables and no material in-scope lead remains to check. No change is a successful outcome.
 
 ## Establish the boundary
 
@@ -36,6 +40,7 @@ A bare “should we change this?” asks for an `audit` judgment. Use `investiga
 1. Identify repository, inspected revision and material working-tree differences. Read the applicable glossary (follow any context map), relevant ADRs and product guarantees. Separate accepted, proposed and superseded decisions.
 2. Read the [architecture standard](../_shared/ARCHITECTURE-STANDARD.md) in every mode. Apply only relevant questions. Use [Design Cost](../_shared/DESIGN-COST.md) for structural costs and comparisons. Repository contracts govern.
 3. Work from the repository and any supplied evidence. No external review tool is required. For each prior finding, keep its source, identifier, scope, decision, qualifications and dissent separate from your assessment. If the source is missing or ambiguous, leave attribution open and continue with what you can establish independently.
+4. Before generalizing from supplied cases, [check coverage against both the contract and the implementation](references/discovery.md#trace-a-consequential-decision). Reuse supported traces. Bound conclusions where scope or access limits the check.
 
 ## Return the decision
 
@@ -45,6 +50,6 @@ Lead with the answer or the specific limit on it. Include baseline, scope, phase
 - **Suspected risk** has a plausible mechanism. Name the missing link.
 - **Unknown** lacks enough evidence to judge. Say what would settle it.
 
-For multi-session work, unresolved dependencies or transfer, include a compact [investigation record](assets/investigation-record.md). Let it serve as the report where useful. Follow new leads only while they could change the answer within scope. Route other findings to a local correction, separate inquiry or existing program as appropriate. Finish when the question is answered or bounded by explicit gaps, every material finding has a disposition and the next decision or action is clear.
+For multi-session work, unresolved dependencies or transfer, include a compact [investigation record](assets/investigation-record.md). Let it serve as the report where useful. Pursue in-scope leads while they could change the conclusion, consequences or priority. Route other findings to a local correction, separate inquiry or existing program as appropriate. Finish when the question is answered or bounded by explicit gaps, every material finding has a disposition and the next decision or action is clear.
 
 Recommend the narrowest follow-up without starting it. Use `diagnosing-bugs` for isolated defects, `durability-bugs` for cross-layer recovery, `redesign-pipeline` for measured end-to-end redesign, `standardize-github-ci` for CI, and explicit `$audit-tests`, `$audit-docs` or `$code-smell-audit` for suite, prose or cleanup work. For a justified structural change use the [selection handoff](references/assessment.md#next-workflow).
