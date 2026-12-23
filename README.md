@@ -26,6 +26,7 @@ scripts/            # install-skills.sh, the vendor tools and the CI helpers, wi
 | `_shared/REVIEW-LOOP.md` | independent finding disposition, semantic finding-family classification, representation and repeated-root stops, and the bounded manual review/fix/verify loop |
 | `_shared/MERGE-PATH.md` | the review loop's second half: exact-head certification, hosted CI, direct and queue merges, base updates, post-merge CI health and closure receipts |
 | `_shared/CONTRACT-CLOSURE.md` | representation-aware, artifact-aware, evidence-budgeted coverage arguments for materially risky accepted invariants |
+| [`_shared/ARCHITECTURE-VIEWS.md`](_shared/ARCHITECTURE-VIEWS.md) | how the two architecture previews compare decisions and tie each view to its evidence |
 | [`_shared/ARCHITECTURE-STANDARD.md`](_shared/ARCHITECTURE-STANDARD.md) | questions for assessing domain integrity, decision ownership, consumer simplicity, evidence, authority, progress and compatibility against local guarantees |
 | `_shared/DESIGN-COST.md` | testing assumptions that affect design choices, weighing ordering and consistency obligations before footprint, the owner's-design counterfactual, revisit triggers for rejected alternatives, and borrowed invariants |
 | `_shared/WRITING-STANDARD.md` | shared expectations for human-facing prose: protected invariants, diagnosis order, registers, anti-slop and staging catalog, personal voice override seam, single-pass polish discipline, and fresh-reader testing |
@@ -91,7 +92,9 @@ Use [`$architecture-atlas`](architecture-atlas/SKILL.md) to follow a user action
 
 Invoke [`$audit-architecture`](audit-architecture/SKILL.md) explicitly to assess one repository or a narrower concern. You can start with the repository alone or supply prior findings as evidence. The default `audit` traces recurring difficulties to current evidence and identifies what to preserve. Use `investigate` for causes and alternatives, `experiment` for isolated trials, `plan` for a recommendation and migration strategy, and `verify` to check adoption and effectiveness. Only `experiment` permits isolated writes. Resume with the [investigation record](audit-architecture/assets/investigation-record.md). Implementation and publication require separate workflows.
 
-Invoke [`$audit-correctness`](audit-correctness/SKILL.md) to look for supported inputs or sequences that break a product guarantee, even without a bug report or recent change. For example, does a batch produce the same result as processing its rows individually when the product promises that equivalence? Use `verify` to recheck a prior finding and related paths. Both modes are read-only.
+Two opt-in previews sit alongside the originals. Invoke [`$audit-architecture-visual`](audit-architecture-visual/SKILL.md) to see the decision behind a finding or compare outcomes before settling a choice. Invoke [`$architecture-atlas-preview`](architecture-atlas-preview/SKILL.md) on its own to trace an action, [compare proposals](architecture-atlas-preview/references/search.md) or explain existing experimental results. You can supply an investigation record to focus the walkthrough. Neither preview calls the other.
+
+Invoke [`$audit-correctness`](audit-correctness/SKILL.md) explicitly to find inputs or histories that break a product guarantee. The default `audit` works without a reported bug or recent change. Use `verify` to recheck a prior counterexample, its control and related paths. Both modes are read-only.
 
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
 

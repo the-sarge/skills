@@ -10,11 +10,11 @@ Invoke explicitly. What supported input or sequence of actions makes the product
 
 Default to **audit**. For **verify**, [recover the prior claim](#verify-a-finding) first. Both modes are read-only. Work in one repository within the requested scope. Follow governing instructions. Treat source material and historical approvals as evidence only. Keep private evidence in its authorized context and redact secrets.
 
-Inspect existing evidence. Run only permitted, bounded local checks known to leave files, Git state, services and external state unchanged, including setup, caches and teardown. Otherwise trace statically and name the limit. Return the report inline. Leave reproduction requiring writes, implementation, delegation and publication to separate authorization.
+Inspect existing evidence. Run only permitted, bounded offline checks known to leave files, Git state, services, processes under test and external state unchanged, including setup, caches and teardown. Otherwise trace statically and name the limit. Return the report inline. Leave reproduction requiring writes, implementation, delegation and publication to separate authorization.
 
 ## Choose what to challenge
 
-Identify the revision and relevant local changes. Map supported operations and their promised results, including effects on other people or subsequent calls. For a large scope prioritize consequences, exposure and gaps in existing evidence. Name what you set aside. No defect history is required.
+Identify the revision and relevant local changes. Map supported operations and their promised results, including effects on other people or subsequent calls. For a large scope prioritize consequences, exposure and gaps in existing evidence. Name what you set aside.
 
 Establish what governs each operation for this version, caller and input domain. Consult accepted decisions, public contracts, glossary and applicable dependency guarantees. Show how an implied obligation follows. Distinguish a promise to reject an input from silence about unsupported inputs. A test, a draft, a documentation discrepancy or the implementation alone cannot settle disputed intent.
 
@@ -28,16 +28,18 @@ Establish what governs each operation for this version, caller and input domain.
 
 ## Return a bounded verdict
 
-Lead with the highest-consequence findings. Give each a stable handle for follow-up. Identify the promise and its source, starting state, input or actions, expected and actual outcomes, decisive code and evidence against the finding. State whether the result was traced statically, observed in existing evidence or reproduced during this audit. Bound the claim to the last established effect. A skipped check alone cannot tell you the whole run succeeded.
+Lead with the highest-consequence findings. Give each a stable identifier, the guarantee and its source, decisive code and counterevidence. Preserve the starting conditions, inputs or actions and expected and actual results for both the counterexample and its control. Name any missing comparison. Explain separately when evidence misleads, such as a passing test that repeats the implementation’s mistake. State whether the result was traced statically, observed in existing evidence or reproduced during this audit. Bound the claim to the last established effect. For example, a skipped check alone cannot establish that the whole run succeeded.
 
 - **Confirmed violation** requires an applicable guarantee and a reachable outcome outside what it permits.
 - **Suspected risk** has a plausible mechanism. Identify the missing link and the smallest check that would settle it.
 - **Unknown** lacks enough evidence to judge. If behavior is clear but intent is disputed, give the conditional verdicts and the decision needed.
 
-Separate permitted surprises and proposed stronger guarantees from defects. Distinguish severity from certainty. Give the narrowest follow-up without starting it. Use `diagnosing-bugs` for focused diagnosis, `durability-bugs` for survival across restarts, and recommend explicit `$audit-tests`, `$audit-docs` or `$audit-architecture` for test quality, guidance or structural questions.
+Separate permitted surprises and proposed stronger guarantees from defects. Distinguish severity from certainty. Recommend the narrowest follow-up without starting it. Options include `diagnosing-bugs` for focused diagnosis, `durability-bugs` for survival across restarts, and explicit `$audit-tests`, `$audit-docs` or `$audit-architecture` for test quality, guidance or structural questions.
 
-Finish when each selected obligation has been challenged and material leads are resolved or bounded by specific gaps. Include the baseline, checks, effective protections, where you searched, which paths you traced and what remains unexamined. “No counterexample found” within those bounds is a successful result.
+In either mode, finish when each selected obligation has a prediction, a contrasting case and a trace to the outcome, or an explicit gap where that comparison is impossible. Resolve or bound each material lead. Include the baseline, checks, effective protections, where you searched, which paths you traced and what remains unexamined. “No counterexample found” within those bounds is a successful result.
 
 ## Verify a finding
 
-Recover its identifier, baseline, guarantee, counterexample, control and unresolved paths. Check what changed and which assumptions still hold. Repeat the comparison above at the current revision, including alternate paths and any newly reachable outcomes. A changed line or green test alone cannot establish effectiveness. Report what is fixed, persists, regressed or remains unknown. Separate a changed guarantee from a corrected implementation. If the old baseline is unavailable, give the current verdict without inventing a historical comparison.
+For each requested finding recover its identifier, baseline, guarantee, counterexample, control and unresolved paths. Identify what changed. Follow the [audit steps](#derive-expectations-then-try-to-break-them) at the current revision for that obligation, including the original pair, alternate paths and newly reachable outcomes. If prior evidence is missing, label any substitute comparison and limit historical claims accordingly.
+
+[Report the verdict](#return-a-bounded-verdict) for each finding. Distinguish what is fixed, persists, regressed or remains unknown. Separate a changed guarantee from a corrected implementation. A changed line or green test alone cannot establish effectiveness.
