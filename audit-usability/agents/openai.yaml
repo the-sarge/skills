@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Usability"
+  short_description: "Find where a user or client loses the next safe action"
+policy:
+  allow_implicit_invocation: false

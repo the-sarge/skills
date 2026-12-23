@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Agent Instructions"
+  short_description: "Trace instruction discovery, precedence and stopping points"
+policy:
+  allow_implicit_invocation: false

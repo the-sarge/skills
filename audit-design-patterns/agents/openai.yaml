@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Design Patterns"
+  short_description: "Compare recurring design choices against actual changes"
+policy:
+  allow_implicit_invocation: false
