@@ -41,7 +41,7 @@ Compare reader needs with what the documentation actually supplies. A timely lin
 
 Follow consequential leads beyond the first example during this audit. Search for the same assumption in other procedures and worked examples, even under different names. Check whether audience, version or starting state explains apparent contradictions. Continue while available evidence could change the finding, priority or correction. If one route is inaccessible, state the gap and check the others.
 
-Check disagreements against the applicable contract. If the implementation violates an accepted guarantee, preserve the guarantee and report the defect separately for product diagnosis. State when authority is unclear. Recommend a workaround only if evidence shows how the intended reader can use it safely.
+Check disagreements against the applicable contract. If the implementation violates an accepted guarantee, preserve the guarantee and report the defect separately for product diagnosis. If authority is unclear, report the discrepancy and observed behavior, but withhold any recommendation or plan that would settle the disputed promise. Continue with independently justified corrections. Recommend a workaround only if evidence shows how the intended reader can use it safely.
 
 ### Evidence and reporting
 
