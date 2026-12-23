@@ -96,11 +96,11 @@ Two opt-in previews sit alongside the originals. Invoke [`$audit-architecture-vi
 
 Invoke [`$audit-correctness`](audit-correctness/SKILL.md) explicitly to find inputs or histories that break a product guarantee. The default `audit` works without a reported bug or recent change. Use `verify` to recheck a prior counterexample, its control and related paths. Both modes are read-only.
 
-For **compatibility**, give `$audit-correctness` the releases and consumers you support. Ask which versions can read, edit and write each other’s data. Include changed defaults, existing automation, interrupted upgrades and promised rollback. Request a verdict for each supported direction, including what works and what remains untested. Dropping a promised direction requires a product decision. Use `$audit-architecture investigate` to compare alternatives and `$audit-architecture plan` to recommend a migration.
+For **compatibility**, ask `$audit-correctness` to check each supported combination of releases and consumers. For example, can an older editor read, edit and save a newer file without losing data? Include changed defaults, existing automation, interrupted upgrades and promised rollback. For each supported direction ask what works, what protects it, what fails, what remains untested and when to reassess. Dropping support requires a product decision. Use `$audit-architecture investigate` to compare alternatives and `$audit-architecture plan` to recommend a migration.
 
 Invoke these read-only audits explicitly for one repository or a narrower scope. Each defaults to `audit` and accepts `verify` to recheck a prior finding.
 
-- [`$audit-code-smells`](audit-code-smells/SKILL.md) finds avoidable maintenance work and inconsistent conventions. It reports inline without destination links.
+- [`$audit-code-smells`](audit-code-smells/SKILL.md) finds avoidable maintenance work and inconsistent conventions. It reports inline and needs no DEVONthink or OmniFocus links.
 - [`$audit-design-patterns`](audit-design-patterns/SKILL.md) compares how recurring design choices handle different changes. Decide where to reuse an idea, share code or keep solutions separate.
 - [`$audit-usability`](audit-usability/SKILL.md) traces whether a person or program can discover and complete a task through supported interfaces and recover when it fails.
 - [`$audit-operability`](audit-operability/SKILL.md) checks whether an operator who missed an event can detect trouble, intervene and confirm recovery.
