@@ -94,6 +94,8 @@ Invoke [`$audit-architecture`](audit-architecture/SKILL.md) explicitly to assess
 
 Two opt-in previews sit alongside the originals. Invoke [`$audit-architecture-visual`](audit-architecture-visual/SKILL.md) to see the decision behind a finding or compare outcomes before settling a choice. Invoke [`$architecture-atlas-preview`](architecture-atlas-preview/SKILL.md) on its own to trace an action, [compare proposals](architecture-atlas-preview/references/search.md) or explain existing experimental results. You can supply an investigation record to focus the walkthrough. Neither preview calls the other.
 
+Invoke [`$audit-correctness`](audit-correctness/SKILL.md) explicitly to find inputs or histories that break a product guarantee. The default `audit` works without a reported bug or recent change. Use `verify` to recheck a prior counterexample, its control and related paths. Both modes are read-only.
+
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
 
 [Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
