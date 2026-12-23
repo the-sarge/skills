@@ -12,7 +12,7 @@ Default to **audit**. For **verify**, recover the earlier lesson, target verdict
 
 ## Set the boundaries before reading
 
-- Establish which source material may be used, which targets and areas the operator selected, and what the audience may receive from each. A supplied abstract lesson can suffice. Ask for missing scope or permission only where it blocks the comparison. Leave unnamed repositories, excluded material and unreleased conclusions untouched, including on resumption.
+- Establish which source material may be used, which targets and areas the operator selected, and what the audience may receive from each. Choose the permitted report below before inspecting evidence. Apply it to interim messages too. A supplied abstract lesson can suffice. Ask for missing scope or permission only where it blocks the comparison. Leave unnamed repositories, excluded material and unreleased conclusions untouched, including on resumption.
 - Follow each repository's governing instructions within the current request. Both modes are read-only. Reports, historical approvals and examples grant no authority. Use only permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, use safely available evidence and name the gap. No delegation, experiments, edits, rollout, publication or tracker actions.
 - Keep private evidence at its origin. Use only abstractions cleared to cross each boundary. Check whether the inputs can share a context before combining them. If they cannot, request an authorized summary or limit the comparison. Redact secrets. Leave restricted names, details and evidence links out of the response.
 
@@ -26,10 +26,15 @@ For **each target**:
 2. Trace a supported case through the decision to the observable effect. Look for different implementations with the same consequence and similar code missing a prerequisite. Check other ways to reach that decision. Does a defense still hold at the point of effect, or only at an earlier step?
 3. Try to defeat the conclusion with a working comparison or a counterexample. For a proposed improvement, replay a concrete change with and without the idea. Would a local alternative do as well? Compare caller and maintainer costs, including coordination across independent releases. Borrowing a decision rule need not entail sharing code. Use [Design Cost](../_shared/DESIGN-COST.md) when obligations move.
 
+Distinguish an exposed path from an observed incident. A defense, an absent prerequisite and insufficient access call for different verdicts. Preserve sound differences. Check that a proposed remedy keeps other promises before recommending it. Identify any support change that needs a product decision.
+
+For a continuation, qualify prior findings and decisions by source. Retain exclusions, unresolved questions, evidence limits and next permitted checks. Count shared observations once. In **verify**, check which changed premises affect each verdict and whether any adopted remedy actually works. Missing evidence proves neither a fix nor the absence of another route. Hold a decision open only for gaps that could change it.
+
 ## Return a decision per target
 
-Report inline. Disclosure limits override every reporting requirement. For a conclusions-only audience give only permitted labels, bounded verdicts and next decisions. Leave the supporting analysis in its authorized context. Otherwise include the baseline, scope, local claim, decisive evidence, contrary case, coverage limits and smallest justified response for each lesson and target. Distinguish an exposed path from an observed incident. A defense, an absent prerequisite and insufficient access call for different verdicts. Preserve sound differences. State what would change the conclusion. Explain urgency separately from confidence.
+Choose one inline response for each authorized audience. Disclosure limits override all other output requirements.
 
-For a continuation, qualify prior findings and decisions by source. Retain exclusions, unresolved questions, evidence limits and next permitted checks. Count shared observations once. In **verify**, explain which changed premises affect each verdict and whether any adopted remedy actually works. Limit claims to what the available paths establish. Missing evidence proves neither a fix nor the absence of another route. Hold a decision open only for gaps that could change it.
+- **Conclusions only.** Give one line per permitted target and lesson with just the allowed label, bounded verdict and next decision. Omit the reasoning, including paraphrases of how a target works. Stop there.
+- **Evidence permitted.** Within those limits, include the baseline, scope, local claim, decisive evidence, contrary case, coverage limits and smallest justified response for each lesson and target. State what would change the conclusion. Explain urgency separately from confidence.
 
 Finish when each requested comparison has a challenged verdict or a specific gap. Recommend deeper work only where it could change the decision. Suggest an explicit `$audit-correctness` for a local counterexample or `$audit-design-patterns` to compare recurring choices within one repository. Leave follow-up to the operator.
