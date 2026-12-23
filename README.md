@@ -96,6 +96,12 @@ Two opt-in previews sit alongside the originals. Invoke [`$audit-architecture-vi
 
 Invoke [`$audit-correctness`](audit-correctness/SKILL.md) explicitly to find inputs or histories that break a product guarantee. The default `audit` works without a reported bug or recent change. Use `verify` to recheck a prior counterexample, its control and related paths. Both modes are read-only.
 
+Invoke these read-only audits explicitly for one repository or a narrower scope. Each defaults to `audit` and accepts `verify` to recheck a prior finding.
+
+- [`$audit-design-patterns`](audit-design-patterns/SKILL.md) compares how recurring design choices handle different changes. Decide where to reuse an idea, share code or keep solutions separate.
+- [`$audit-usability`](audit-usability/SKILL.md) traces whether a person or program can discover, complete and recover a task through supported interfaces.
+- [`$audit-agent-instructions`](audit-agent-instructions/SKILL.md) traces which rules an agent receives, how it resolves them and whether it stops at the authorized point.
+
 [Durability Bugs](durability-bugs/SKILL.md) helps diagnose lost or repeated work after a restart. `architecture-handoff` and `planit` use it to split fixes into independent PRs. `planit` and `implement-architecture-slice` use its brief design review before coding.
 
 [Fogcutter](fogcutter/SKILL.md) explores an existing Wayfinder map autonomously. Run `$fogcutter <map> [brief]` after charting to investigate provisional answers, compare alternatives or revisit a premise. Each iteration preserves its predecessor and leaves the live map and task mirrors unchanged.
