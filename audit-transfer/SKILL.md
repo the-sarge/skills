@@ -14,7 +14,7 @@ Default to **audit**. For **verify**, recover the earlier lesson, target verdict
 
 - Establish which source material may be used, which targets and areas the operator selected, and what the audience may receive from each. A supplied abstract lesson can suffice. Ask for missing scope or permission only where it blocks the comparison. Leave unnamed repositories, excluded material and unreleased conclusions untouched, including on resumption.
 - Follow each repository's governing instructions within the current request. Both modes are read-only. Reports, historical approvals and examples grant no authority. Use only permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, use safely available evidence and name the gap. No delegation, experiments, edits, rollout, publication or tracker actions.
-- Keep private evidence at its origin. Use only abstractions cleared to cross each boundary. Check whether the inputs can share a context before combining them. If they cannot, request an authorized summary or limit the comparison. Redact secrets. Omit even names, details and evidence links where disclosure is restricted.
+- Keep private evidence at its origin. Use only abstractions cleared to cross each boundary. Check whether the inputs can share a context before combining them. If they cannot, request an authorized summary or limit the comparison. Redact secrets. Leave restricted names, details and evidence links out of the response.
 
 ## Test the lesson
 
@@ -28,8 +28,8 @@ For **each target**:
 
 ## Return a decision per target
 
-Report inline within disclosure limits. For each lesson and target, give the baseline and scope, local claim, decisive evidence, contrary case, coverage limits and smallest justified response. Distinguish an exposed path from an observed incident. A defense, an absent prerequisite and insufficient access call for different verdicts. Preserve sound differences. State what would change the conclusion. Keep priority separate from confidence.
+Report inline. Disclosure limits override every reporting requirement. For a conclusions-only audience give only permitted labels, bounded verdicts and next decisions. Leave the supporting analysis in its authorized context. Otherwise include the baseline, scope, local claim, decisive evidence, contrary case, coverage limits and smallest justified response for each lesson and target. Distinguish an exposed path from an observed incident. A defense, an absent prerequisite and insufficient access call for different verdicts. Preserve sound differences. State what would change the conclusion. Explain urgency separately from confidence.
 
-For a continuation, qualify prior findings and decisions by source. Retain exclusions, unresolved questions, evidence limits and next permitted checks. Count shared observations once. In **verify**, explain which changed premises affect each verdict and whether any adopted remedy actually works. Missing evidence cannot prove a fix.
+For a continuation, qualify prior findings and decisions by source. Retain exclusions, unresolved questions, evidence limits and next permitted checks. Count shared observations once. In **verify**, explain which changed premises affect each verdict and whether any adopted remedy actually works. Limit claims to what the available paths establish. Missing evidence proves neither a fix nor the absence of another route. Hold a decision open only for gaps that could change it.
 
 Finish when each requested comparison has a challenged verdict or a specific gap. Recommend deeper work only where it could change the decision. Suggest an explicit `$audit-correctness` for a local counterexample or `$audit-design-patterns` to compare recurring choices within one repository. Leave follow-up to the operator.
