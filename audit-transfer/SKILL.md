@@ -21,7 +21,7 @@ Default to **audit** for a new comparison. Use **verify** to recheck a previous 
 
 In **audit**, build the comparison below. In **verify**, recover as much of the same comparison as authorized before rechecking it. Keep earlier findings and decisions tied to their sources. Carry forward exclusions, open questions and evidence limits.
 
-Give each comparison a stable reference. Keep the scope, baseline, local promise, assumptions and verdict together with:
+Give each comparison a stable reference. Record the scope, baseline, local promise, assumptions and verdict. Preserve the following evidence and decisions with it.
 
 - The inputs, predictions and outcomes for the case and its distinguishing control.
 - Decisive evidence and any other material evidence for or against transfer, including separately protected paths that limit the conclusion.
