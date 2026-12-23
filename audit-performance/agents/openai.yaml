@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Performance"
+  short_description: "Find workload costs that impair useful completion"
+policy:
+  allow_implicit_invocation: false
