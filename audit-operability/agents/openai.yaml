@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Operability"
+  short_description: "Trace detection, intervention and confirmation after a handoff"
+policy:
+  allow_implicit_invocation: false
