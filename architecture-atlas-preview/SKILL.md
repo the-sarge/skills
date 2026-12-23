@@ -20,7 +20,7 @@ Resolve symbolic names with `git --no-lazy-fetch rev-parse --verify '<ref>^{comm
 
 - **Snapshot** — For “how does this work today?”, pin the requested tree or the current checkout's HEAD. Identify any local changes included separately. Show one path and its consequence, as in [a missing total on FreeBSD](../architecture-atlas/references/snapshot.md).
 - **History** — For releases, verify publication and the commit behind each tag. Check ancestry before describing one revision as the successor. When order explains the outcome, see [nettotalizer's release comparison](../architecture-atlas/references/nettotalizer.md) for a compact timing table.
-- **Proposals** — Identify each candidate by source, version and status. Hold the starting conditions fixed across candidates. Look for a case where the predictions differ and say if none is established. Give a local repair and a larger change equal scrutiny when both are in scope. A design can leave a decision unspecified. See [which search result wins](references/search.md).
+- **Proposals** — Identify each candidate by source, version and status. Look for a case where the predictions differ and say if none is established. Give a local repair and a larger change equal scrutiny when both are in scope. A design can leave a decision unspecified. See [which search result wins](references/search.md).
 - **Approved design** — Pin the code baseline and the accepted decision's exact version, scope and owner. Read the governing sections, including conditions and open qualification. If approval is missing, identify the gap and keep any requested proposal explicitly hypothetical. See [a library kiosk](../architecture-atlas/references/design.md) for a self-contained fictional example that separates a recorded effect from the message on screen.
 - **Experiment** — Pin the baseline and variant, the prediction, the condition actually delivered and the evidence for the effect. Identify the control and any limitation on inference. Work from existing results.
 - **Implementation comparison** — Align the original behavior, the approved change and the code now present for the same action. Include a migration state when it changes the answer. Show where intended ownership appears and what is known about the user’s outcome separately.
@@ -33,9 +33,11 @@ Check the current request against the recorded scope, audience and exclusions be
 
 ## 2. Trace before drawing
 
+Use [architecture views](../_shared/ARCHITECTURE-VIEWS.md) for comparisons, competing paths and transitions.
+
 For each design, trace the same action through the cited rules and responsible roles. Mark assumptions and gaps. For an experiment, follow the varied condition to the deciding consumer and look for independent evidence of the effect. Mark where the evidence stops.
 
-At each code endpoint, read that tree directly with `git --no-lazy-fetch show <sha>:<path>` and `git --no-lazy-fetch grep -n <pattern> <sha> -- <scope>`. Hold the input, starting state and environment constant across traces. Account for any difference needed to make the scenario possible.
+At each code endpoint, read that tree directly with `git --no-lazy-fetch show <sha>:<path>` and `git --no-lazy-fetch grep -n <pattern> <sha> -- <scope>`.
 
 1. Start at the real command, request, UI event or public call. Follow dispatch and the deciding branch through the consequential effect. Identify who may act, what actually changes and what records it.
 2. Follow the result, error or missing reply back through every consumer that can change what the user learns. Compare what the system knows with what this caller can see. Check the healthy path to isolate where a failure diverges.
@@ -50,7 +52,7 @@ For comparisons, use the available diff, decisions or observations to challenge 
 
 Open with the reader's question, a small system map and a key for the endpoints and arrows. Prefer editable Mermaid or text in Markdown. One shared map can orient both sides when structure stays put. A compact sequence or timing table can itself be the map.
 
-Use [architecture views](../_shared/ARCHITECTURE-VIEWS.md) for comparisons, competing paths and transitions. Keep planning tracks out of runtime diagrams. Cut any view that repeats an answer.
+Keep planning tracks out of runtime diagrams. Cut any view that repeats an answer.
 
 For a snapshot, explain the decisive step. For every atlas, include a compact responsibility-to-source map. For supplied designs or results alone, use the supplied labels and passages. Link directly to immutable file ranges or give a revision key and `path:lines` for local objects. Point planned guarantees to the exact decision section and owner. Preserve the source and status of each prediction.
 

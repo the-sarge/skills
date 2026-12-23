@@ -12,7 +12,7 @@ Start with a question the reader can answer from the view. Which step changes th
 
 ## Make the view checkable
 
-Hold the starting conditions fixed and name any difference needed for comparison. Use consistent names, direction and detail. Label what the arrows mean. Mark additions, removals and renames. Give each column or panel its own endpoint and status, even if copied alone. A proposed target stays hypothetical until accepted. An accepted rule can still await implementation and testing.
+Hold the input, starting state and environment constant across traces. Name any differences the comparison requires. Use consistent names, direction and detail. Label what the arrows mean. Mark additions, removals and renames. Give each column or panel its own endpoint and status, even if copied alone. A proposed target stays hypothetical until accepted. An accepted rule can still await implementation and testing.
 
 Attach short evidence keys to decisive steps. Map each key to a pinned source range, decision section and owner, or experiment and control. Distinguish a path through code, an observation, a guarantee and a prediction. Preserve dissent and visibly mark unknown transitions. Do not invent a missing step to connect two facts.
 
