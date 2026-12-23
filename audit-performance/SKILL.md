@@ -27,7 +27,7 @@ Choose a meaningful baseline for each case, such as a prior release, an accepted
 
 ## Decide where to spend effort
 
-For each material concern give a stable reference, workload, baseline, completion condition, strongest evidence and counterevidence, user consequence and limits. Prioritize separately from confidence. Recommend the smallest next comparison that could change the decision. Name what to hold constant and predict what would distinguish the explanations. Preserve effective paths. No demonstrated impairment can be a sufficient answer.
+For each material concern give a stable reference, workload, baseline, completion condition, source, decisive measurements or assumptions, counterevidence, user consequence and limits. Retain the conditions needed to repeat the comparison. State which causes the evidence supports and which remain predictions. Prioritize separately from confidence. Recommend the smallest next comparison that could change the decision. Name what to hold constant and predict what would distinguish the explanations. Preserve effective paths. No demonstrated impairment can be a sufficient answer.
 
 For **verify**, distinguish an adopted optimization from an improvement in useful completion or resource use. Check the original and neighboring workloads for displaced costs, missing results and regressions. Label substitute comparisons when evidence is missing.
 
