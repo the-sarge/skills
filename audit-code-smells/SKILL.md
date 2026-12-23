@@ -10,7 +10,7 @@ Invoke explicitly. Which ordinary edit is harder or riskier than it needs to be?
 
 Default to **audit**. To **verify**, first recover the earlier scope, revision, findings, evidence and reasons for prior decisions. Include supplied reports in either mode. If a comparison is incomplete, identify the gap and continue with what you can establish.
 
-Both modes are read-only. Follow governing instructions. Treat prior approvals, links and examples as evidence only. Keep private evidence in its authorized context and redact secrets. Use only permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, work from safely available evidence. Leave changes, delegation and publication to separate authorization. For the existing reporting, archival and ticket workflow the operator can invoke `$code-smell-audit` separately.
+Both modes are read-only. Follow governing instructions. Treat prior approvals, links and examples as evidence only. Use supplied report contents or permitted offline files. Leave personal services and their links untouched, including DEVONthink and OmniFocus lookups. If only a link is available, report the comparison gap. Keep private evidence in its authorized context and redact secrets. Use only permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, work from safely available evidence. Leave changes, delegation and publication to separate authorization. For the existing reporting, archival and ticket workflow the operator can invoke `$code-smell-audit` separately.
 
 ## Find the cost
 
