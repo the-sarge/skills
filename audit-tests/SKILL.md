@@ -63,7 +63,7 @@ For consequential behavior selected for inspection, ask **what could break while
 
 During this audit, follow materially different in-scope paths that could change the verdict, including other ways the same guarantee could go unprotected. Credit checks that already catch the break.
 
-For a coverage gap, cite the guarantee and show how a concrete regression could violate it while passing the inspected checks. A branch alone establishes only current behavior. Where the requirement is unclear or evidence unexamined, qualify the verdict. Recommend the smallest change that distinguishes the missed behavior, even when several paths share it.
+For a coverage gap, cite the guarantee and show how a concrete violation could escape detection by the inspected checks, even if they already fail for another reason. A branch alone establishes only current behavior. Where the requirement is unclear or evidence unexamined, qualify the verdict. Recommend the smallest change that distinguishes the missed behavior, even when several paths share it.
 
 After confirming a failure mechanism, search the requested scope for other instances. Start from the missing prerequisite or observable outcome and follow relevant helpers and callers even when the syntax differs. Enumerate likely candidates when practical, such as waits before cancellation, reset, closure, or a negative assertion.
 
@@ -118,7 +118,7 @@ Inspect a repository read-only without making repairs (optionally running bounde
 
 1. Target repository, scope, inspected revision, discovered testing-contract pointers (or `none`), and any non-mutating local commands run with their results.
 2. Adoption status (`present`, `missing`, `partial`, or `unknown` when baseline evidence is unavailable) across every known planned or existing remediation — direct test and fixture fixes, strengthened or decoupled tests, approved deletions, new seam coverage, helper seams, mechanical checks, and testing contracts.
-   - Assess effectiveness separately from adoption. Trace each regression, permitted behavior or missing observation from the findings or plan through the current checks as in [Audit](#audit). Report which checks distinguish each, even when one edit addresses several and leaves some gaps open. Credit equivalent evidence elsewhere without recommending duplicate work. Report any unmet explicit requirement for a particular check and state what remains unknown.
+   - Assess effectiveness separately from adoption. Use the available findings, plan, prior adoption evidence or normative testing-contract conditions. Trace each regression, permitted behavior or missing observation through the current checks as in [Audit](#audit). Report which checks distinguish each, even when one edit addresses several and leaves some gaps open. Credit equivalent evidence elsewhere without recommending duplicate work. Report any unmet explicit requirement for a particular check and state what remains unknown.
 3. Drift and staleness: reverted inline repairs, newly introduced test-design regressions or reliability flaws in the inspected scope, product behavior, ADRs, helper names, or fixtures that no longer match documented normative conditions (distinguishing illustrative-only examples from normative drift), plus any workflow noise, validation commands, or incident chronology present in testing contracts.
 4. Effective practices still holding with no repair needed, plus any coverage limitations or missing baseline evidence.
 
