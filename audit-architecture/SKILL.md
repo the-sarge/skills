@@ -22,7 +22,9 @@ Choose the narrowest mode the operator requests by name or in plain language. De
 
 A bare “should we change this?” asks for an `audit` judgment. Use `investigate` for a requested causal analysis or comparison, and `plan` for a requested target design or migration strategy. A request to **design** an experiment stays read-only. Only a current request to **run** it permits experimental changes.
 
-In `audit`, [follow consequential leads through Phase 3](references/discovery.md#3-challenge-independently) in this invocation before recommending further work. Stop at a narrower explanation when it accounts for the evidence and no material in-scope lead remains to check. No change is a successful outcome.
+In `audit`, [follow consequential leads through Phase 3](references/discovery.md#3-challenge-independently) in this invocation before recommending further work.
+
+In any mode, stop at a narrower explanation once it answers the question, you have supplied all requested deliverables and no material in-scope lead remains to check. No change is a successful outcome.
 
 ## Establish the boundary
 
