@@ -69,7 +69,7 @@ Tag each proposed documentation change with exactly one action. Leave product fi
 - **`Delete`:** show concrete evidence of obsolescence or redundancy. Name the remaining doc or code covering the behavior or establish that the feature is retired.
 - **`Add`:** a missing high-leverage entry-point, onboarding, or contract doc (never recommend speculative docs).
 
-Before recommending `Delete` or `Split`, trace how each affected audience will still reach needed guidance, including through published copies and incoming links. Code can establish behavior without serving that reader. Preserve useful repetition at independent decision points.
+Before recommending any edit that removes, moves, splits or consolidates guidance, show how each affected audience will still find what it needs in time, whatever the action tag. Check incoming links, section anchors and published copies or excerpts even when all files survive. Code can establish behavior without serving that reader. Preserve useful repetition at independent decision points. If continued access to needed guidance is uncertain, keep it and state what evidence is missing.
 
 ## Modes
 
@@ -82,21 +82,21 @@ Run read-only inspection across the target scope and report:
 3. Effective existing docs confirmed with no change needed.
 4. Uninspected paths, unavailable checks, and coverage limitations.
 
-**Complete when:** every applicable area in scope is accounted for, material reader decisions are traced or bounded by specific gaps, duplicate sightings are grouped, every `Delete` or `Split` shows how needed guidance survives, coverage limits are stated, and zero files or remote state were modified.
+**Complete when:** every applicable area in scope is accounted for, material reader decisions are traced or bounded by specific gaps, duplicate sightings are grouped, proposed edits preserve access to needed guidance, coverage limits are stated, and zero files or remote state were modified.
 
 ### Plan
 
-Reuse current audit evidence. Fill gaps in the affected reader paths by static inspection, including when a supplied audit gives only one example. Without a current audit, perform the audit statically first. Propose the smallest change set addressing confirmed mechanisms. Prioritize factual `Fix` items, then structural `Split` or `Delete` (with full safety trace), then targeted `Tighten` or high-value `Add`.
+Reuse current audit evidence. Fill gaps in the affected reader paths by static inspection, including when a supplied audit gives only one example. Without a current audit, perform the audit statically first. Propose the smallest change set addressing confirmed mechanisms. Prioritize factual `Fix` items, then structural `Split` or `Delete`, then targeted `Tighten` or high-value `Add`.
 
 State explicitly:
 
 - Target repository, inspected revision, scope, and any material working-tree differences informing the plan (the baseline `apply` must verify).
-- Every proposed file change, its action tag, and the confirmed finding it addresses (including obsolescence/redundancy proof and remaining-coverage trace for any `Delete`).
+- Every proposed file change, its action tag, the confirmed finding it addresses and how readers will reach any displaced guidance. For each `Delete`, include the evidence of obsolescence or redundancy and identify the remaining coverage or feature retirement.
 - What is explicitly left unchanged (including effective docs and frozen historical records), or a reasoned **no-change recommendation** when no edit is justified.
 - Any unresolved unknowns or coverage bounds rather than guessing across them.
 - The target repository's existing development workflow that an approved `apply` will route into.
 
-**Complete when:** baseline revision and working-tree state are recorded, every proposed change maps to confirmed evidence with an action tag (or no-change is justified), non-goals and unknowns are explicit, and zero files or remote state were modified.
+**Complete when:** baseline revision and working-tree state are recorded, every proposed change maps to confirmed evidence, carries one action tag and preserves access to needed guidance (or no change is justified), non-goals and unknowns are explicit, and zero files or remote state were modified.
 
 ### Apply
 
