@@ -120,7 +120,7 @@ Inspect a repository read-only without making repairs against a known plan or pr
 
 1. Target repository, inspected revision, and scope.
 2. Adoption status (`present`, `missing`, `partial`, or `unknown` when baseline evidence is unavailable) across every planned `Fix`, `Tighten`, `Split`, `Delete`, and `Add`.
-3. Effectiveness separately from adoption. Retrace the affected routes against the original reader need. Explain what readers can now establish or do, what still fails and what cannot be judged from available evidence.
+3. Effectiveness separately from adoption. Retrace the affected routes against the original reader need. Give the observation supporting each material conclusion about what readers can now establish or do and what still fails. Where evidence is missing, name the gap and leave that judgment open.
 4. Drift and regressions, including broken routes, newly stale paths, flags, links, or re-introduced mode-mixing or slop in touched docs.
 5. Effective docs still holding with no repair needed, plus any coverage limitations or unavailable checks.
 
