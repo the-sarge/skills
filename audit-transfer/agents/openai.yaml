@@ -1,0 +1,5 @@
+interface:
+  display_name: "Audit Transfer"
+  short_description: "Check a failure or design lesson in selected repositories"
+policy:
+  allow_implicit_invocation: false

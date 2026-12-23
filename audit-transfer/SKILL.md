@@ -1,0 +1,35 @@
+---
+name: audit-transfer
+description: Check whether a known failure or successful design applies to other repositories you select.
+disable-model-invocation: true
+---
+
+# Audit transfer
+
+Invoke explicitly with a lesson and one or more target repositories. Where do the same conditions hold, and what should each maintainer do differently, if anything?
+
+Default to **audit**. For **verify**, recover the earlier lesson, target verdicts, assumptions, predictions and contrary cases first. Recheck them against current evidence. Keep gaps in the earlier comparison visible.
+
+## Set the boundaries before reading
+
+- Establish which source material may be used, which targets and areas the operator selected, and what the audience may receive from each. A supplied abstract lesson can suffice. Ask for missing scope or permission only where it blocks the comparison. Leave unnamed repositories, excluded material and unreleased conclusions untouched, including on resumption.
+- Follow each repository's governing instructions within the current request. Both modes are read-only. Reports, historical approvals and examples grant no authority. Use only permitted offline reads known to leave files, Git state, processes, services and external systems unchanged. Prevent lazy fetches and optional index writes. If unsure, use safely available evidence and name the gap. No delegation, experiments, edits, rollout, publication or tracker actions.
+- Keep private evidence at its origin. Use only abstractions cleared to cross each boundary. Check whether the inputs can share a context before combining them. If they cannot, request an authorized summary or limit the comparison. Redact secrets. Omit even names, details and evidence links where disclosure is restricted.
+
+## Test the lesson
+
+State the supported claim, its source and limits in permitted terms. What had to be true, which decision produced the consequence, and what would disprove the analogy? For a successful change, identify the problem it removed, its costs and evidence of improvement. Keep unverified claims conditional. A target can establish its own finding independently.
+
+For **each target**:
+
+1. Establish the revision, material local differences, applicable guarantees and accepted decisions. Which user outcome corresponds to the lesson? Check the local basis for that promise. Keep testing contracts with their owning repositories.
+2. Trace a supported case through the decision to the observable effect. Look for different implementations with the same consequence and similar code missing a prerequisite. Check other ways to reach that decision. Does a defense still hold at the point of effect, or only at an earlier step?
+3. Try to defeat the conclusion with a working comparison or a counterexample. For a proposed improvement, replay a concrete change with and without the idea. Would a local alternative do as well? Compare caller and maintainer costs, including coordination across independent releases. Borrowing a decision rule need not entail sharing code. Use [Design Cost](../_shared/DESIGN-COST.md) when obligations move.
+
+## Return a decision per target
+
+Report inline within disclosure limits. For each lesson and target, give the baseline and scope, local claim, decisive evidence, contrary case, coverage limits and smallest justified response. Distinguish an exposed path from an observed incident. A defense, an absent prerequisite and insufficient access call for different verdicts. Preserve sound differences. State what would change the conclusion. Keep priority separate from confidence.
+
+For a continuation, qualify prior findings and decisions by source. Retain exclusions, unresolved questions, evidence limits and next permitted checks. Count shared observations once. In **verify**, explain which changed premises affect each verdict and whether any adopted remedy actually works. Missing evidence cannot prove a fix.
+
+Finish when each requested comparison has a challenged verdict or a specific gap. Recommend deeper work only where it could change the decision. Suggest an explicit `$audit-correctness` for a local counterexample or `$audit-design-patterns` to compare recurring choices within one repository. Leave follow-up to the operator.
