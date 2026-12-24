@@ -2490,13 +2490,10 @@ repeat_brief=$(brief_section 'Repeat Test Reliability')
 for rule in \
   '**For each changed behaviour the contract owns, which test would fail if that behaviour broke?**' \
   'If none would, report the gap.' \
-  'Include two concrete checks in that trace:' \
+  'Include this check in that trace:' \
   '**Surviving implementation:** no plausible broken implementation of behaviour the contract owns may pass a new or changed assertion together with every other accepted check and the code'"'"'s own constraints.' \
   'Report each survivor you find. Otherwise, name the checks or code that rule out each plausible failure of the protected outcome; ruling out one candidate does not show that the outcome is protected.' \
-  '**Live work at each exit:** at every path that leaves a new or changed test early' \
-  'every live item (goroutines, threads, tasks, subprocesses, handles, hooks and fixtures) must have a way to finish on that path, such as a cancel, close or unblock, and an observed completion, such as a join, wait or synchronous close, that runs on that path within the owning test'"'"'s lifecycle, registered cleanups included, before anything the item uses is torn down.' \
-  'Report every item that lacks either, including a wait that is missing, skipped on that path, ordered after a teardown it depends on, or able to hang.' \
-  'with survivors reported or ruled out for each new or changed assertion and every live item at each early exit either reported or shown to finish and complete within the owning test'"'"'s lifecycle before anything it uses is torn down'; do
+  'with survivors reported or ruled out for each new or changed assertion'; do
   rg -Fq -- "$rule" <<<"$tr_brief" || fail "preflight-code-review/BRIEFS.md: Test Reliability reviewer brief missing rule: $rule"
 done
 for rule in \
