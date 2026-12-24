@@ -2496,7 +2496,7 @@ for rule in \
   '**Live work at each exit:** at every path that leaves a new or changed test early' \
   'every live item (goroutines, threads, tasks, subprocesses, handles, hooks and fixtures) must have a way to finish on that path, such as a cancel, close or unblock, and an observed completion, such as a join, wait or synchronous close, that runs on that path within the owning test'"'"'s lifecycle, registered cleanups included, before anything the item uses is torn down.' \
   'Report every item that lacks either, including a wait that is missing, skipped on that path, ordered after a teardown it depends on, or able to hang.' \
-  'with survivors reported or ruled out for each new or changed assertion and every live item at each early exit shown to finish and complete before its dependencies are torn down'; do
+  'with survivors reported or ruled out for each new or changed assertion and every live item at each early exit either reported or shown to finish and complete within the owning test'"'"'s lifecycle before anything it uses is torn down'; do
   rg -Fq -- "$rule" <<<"$tr_brief" || fail "preflight-code-review/BRIEFS.md: Test Reliability reviewer brief missing rule: $rule"
 done
 for rule in \
