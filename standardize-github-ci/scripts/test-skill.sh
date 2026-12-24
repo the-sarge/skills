@@ -2484,9 +2484,12 @@ rg -Fq 'Every initial preparation dispatches Standards, Spec, Counterexample, Cl
 for rule in \
   '**For each changed behaviour the contract owns, which test would fail if that behaviour broke?**' \
   'If none would, report the gap.' \
-  '**Surviving implementation:** for each new or changed assertion, write down one broken implementation that would still satisfy it' \
-  '**Live work at each exit:** for each failure exit in a new or changed test' \
-  'with a surviving implementation reported or ruled out for each new or changed assertion and live work accounted for at each failure exit' \
+  'Include two concrete checks in that trace:' \
+  '**Surviving implementation:** for each new or changed assertion, look for one plausible broken implementation that would still satisfy it' \
+  'Report it unless another accepted check catches it, code rules it out, or the contract does not own the behaviour it breaks; name which.' \
+  '**Live work at each exit:** for each path that leaves a new or changed test early' \
+  'name what makes it finish there (a cancel, close or unblock) and the join or cleanup that waits for it before any teardown it depends on. Report any that nothing ends or whose join can block.' \
+  'with a plausible surviving implementation reported or ruled out for each new or changed assertion and live work accounted for at each early exit' \
   'The pinned diff is the whole PR.' \
   'With no earlier report, treat the whole diff as new.'; do
   rg -Fq -- "$rule" "$repo_root/preflight-code-review/BRIEFS.md" || fail "preflight-code-review/BRIEFS.md: missing rule: $rule"
