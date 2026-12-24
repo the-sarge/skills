@@ -2487,7 +2487,9 @@ for rule in \
   'Include two concrete checks in that trace:' \
   '**Surviving implementation:** for each new or changed assertion, look for one plausible broken implementation that would still satisfy it' \
   'Report it unless another accepted check catches it, code rules it out, or the contract does not own the behaviour it breaks; name which.' \
+  'If no plausible one exists, the assertion stands.' \
   '**Live work at each exit:** for each path that leaves a new or changed test early' \
+  'list the work still live at that point: goroutines, threads, tasks, subprocesses, handles, hooks and fixtures.' \
   'name what makes it finish there (a cancel, close or unblock) and the join or cleanup that waits for it before any teardown it depends on. Report any that nothing ends or whose join can block.' \
   'with a plausible surviving implementation reported or ruled out for each new or changed assertion and live work accounted for at each early exit' \
   'The pinned diff is the whole PR.' \
