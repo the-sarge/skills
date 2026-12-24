@@ -2481,12 +2481,25 @@ reject_retired_wording -F -e 'continue only for unresolved fix-now findings from
 require_merge_rule 'Before certifying, confirm a valid [Test Reliability](REVIEW-LOOP.md#repeat-test-reliability) report covers the exact candidate, directly or through a base update that carries review evidence forward.'
 rg -Fq 'Every initial preparation dispatches Standards, Spec, Counterexample, Claims and Test Reliability.' "$repo_root/preflight-code-review/SKILL.md" \
   || fail 'preflight-code-review/SKILL.md: initial preparation must dispatch all five reviewers'
+# Pin Test Reliability obligations inside the sections the assembler sends.
+brief_section() {
+  awk -v h="## $1" '$0 == h { on = 1; next } on && /^## / { exit } on' "$repo_root/preflight-code-review/BRIEFS.md"
+}
+tr_brief=$(brief_section 'Test Reliability reviewer brief')
+repeat_brief=$(brief_section 'Repeat Test Reliability')
 for rule in \
   '**For each changed behaviour the contract owns, which test would fail if that behaviour broke?**' \
   'If none would, report the gap.' \
+  'Include this check in that trace:' \
+  '**Surviving implementation:** no plausible broken implementation of behaviour the contract owns may pass a new or changed assertion together with every other accepted check and the code'"'"'s own constraints.' \
+  'Report each survivor you find. Otherwise, name the checks or code that rule out each plausible failure of the protected outcome; ruling out one candidate does not show that the outcome is protected.' \
+  'with survivors reported or ruled out for each new or changed assertion'; do
+  rg -Fq -- "$rule" <<<"$tr_brief" || fail "preflight-code-review/BRIEFS.md: Test Reliability reviewer brief missing rule: $rule"
+done
+for rule in \
   'The pinned diff is the whole PR.' \
   'With no earlier report, treat the whole diff as new.'; do
-  rg -Fq -- "$rule" "$repo_root/preflight-code-review/BRIEFS.md" || fail "preflight-code-review/BRIEFS.md: missing rule: $rule"
+  rg -Fq -- "$rule" <<<"$repeat_brief" || fail "preflight-code-review/BRIEFS.md: Repeat Test Reliability missing rule: $rule"
 done
 reject_retired_wording -F -e 'a justified omission' -e 'Select the specialist when' -e 'Test Reliability (conditional)' \
   -e 'add **Test Reliability** whenever' -e 'Omit it only when test evidence cannot change' \
