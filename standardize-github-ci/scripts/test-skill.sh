@@ -2490,6 +2490,7 @@ repeat_brief=$(brief_section 'Repeat Test Reliability')
 for rule in \
   '**For each changed behaviour the contract owns, which test would fail if that behaviour broke?**' \
   'If none would, report the gap.' \
+  '**Assume a pause:** the whole test process may stand still for 8 s at any point, and one disk step may take 40 s longer. Both are legal orderings. Apply both to every new or changed test and name each assertion that would then fail on a right product.' \
   'Include this check in that trace:' \
   '**Surviving implementation:** no plausible broken implementation of behaviour the contract owns may pass a new or changed assertion together with every other accepted check and the code'"'"'s own constraints.' \
   'Report each survivor you find. Otherwise, name the checks or code that rule out each plausible failure of the protected outcome; ruling out one candidate does not show that the outcome is protected.' \
